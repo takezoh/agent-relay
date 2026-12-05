@@ -38,8 +38,8 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
 
 | Tool | 引数 | 返すもの |
 |---|---|---|
-| `list_devices` | なし | `devices[]`: `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected` |
-| `list_bots` | `device_id`(必須) | `device_id`, `bots[]`: `bot_id`(Orca の UUID), `name`, `specialty`, `paused`, `seen_at`（`paused` でも配送は可能） |
+| `list_devices` | なし | `devices[]`: `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at` |
+| `list_bots` | `device_id`(必須) | `device_id`, `observed_at`, `bots[]`: `bot_id`(Orca の UUID), `name`, `specialty`, `paused`, `observed_at`（`paused` でも配送は可能） |
 | `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`, `accepted: true`, `idempotent_replay` |
 | `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） |
 | `get_message` | `message_id`(必須) | `message` |
@@ -144,7 +144,7 @@ Daemon には `{"type":"error","code":"illegal_transition"}` を返す。終端�
 
 | フレーム | 送信側 | 必須項目 | 意味 |
 |---|---|---|---|
-| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意。`paused` は `list_bots` に出すだけで配送は妨げない） | 接続のたびに 1 回。版と Bot snapshot |
+| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意。`paused` は `list_bots` に出すだけで配送は妨げない）, `observed_at`（任意） | 接続のたびに 1 回。版と Bot snapshot、その観測時刻 |
 | `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | Daemon が dispatch を受け取った（CLI 実行前） |
 | `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id`（`request_id` は同じ値の重複で任意） | Orca CLI が受理し messageId を返した＝Bot が持った |
 | `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | この試行では届かなかった |
@@ -160,8 +160,10 @@ Daemon には `{"type":"error","code":"illegal_transition"}` を返す。終端�
 受理して messageId を返した。Daemon は同一ソケットで `daemon` → `orca` の順に送る。
 `stage` の無い ack は Worker が `bad_frame` で捨てる。
 
-`hello` は接続のたびに 1 回だけ送るので、Bot の増減は Daemon が再接続したときに
-反映される。
+`hello` は接続のたびに 1 回だけ送るので、Bot の増減は Daemon が再接続したときに反映される。
+Daemon は接続のたびに `orca bot list --json` を読み直し、`observed_at` にその時刻を載せる。
+`observed_at` の無い `hello` は観測を主張しない（router は保存済みの一覧を残す）。規則は
+`protocol/README.md` の「Bot snapshot の観測時刻」。
 
 Device の同一性は WebSocket の tag / attachment（認証済み credential 由来）だけで
 決める。フレーム内の自己申告（`hello.device`）は表示用。
@@ -273,6 +275,10 @@ secret（`wrangler secret put`、リポジトリに書かない）:
    バイナリは `@cloudflare/workerd-linux-64` で配られるためテストは動く。
 7. **`deactivate()` を忘れた `fetchMock` 相当の差し替えはテストを汚す。** 上の 4 の方法では
    `afterEach` で必ず元の `fetch` に戻す。
+8. **`bots` テーブルの形を変えたらローカルの SQL 状態は作り直す。** `seen_at` を
+   `devices.bots_observed_at`（snapshot 単位）へ移したので、`wrangler dev --local` の
+   既存状態は `CREATE TABLE IF NOT EXISTS` では移行されない（未デプロイなので migration は
+   持たない。`.wrangler/state` を消して作り直す）。
 
 ## 設計書からの逸脱と理由
 

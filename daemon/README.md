@@ -159,7 +159,7 @@ Register-ScheduledTask -TaskName "AgentRelay" -Action $action -Trigger $trigger 
 
 | フレーム | 送信側 | 必須項目 | 意味 |
 |---|---|---|---|
-| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意） | 接続のたびに 1 回。版と Bot snapshot |
+| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意）, `observed_at`（任意） | 接続のたびに 1 回。版と Bot snapshot、その観測時刻 |
 | `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | Daemon が dispatch を受け取った（CLI 実行前） |
 | `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id`（`request_id` は同じ値の重複で任意） | Orca CLI が受理し messageId を返した＝Bot が持った |
 | `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | この試行では届かなかった |
@@ -175,8 +175,11 @@ Register-ScheduledTask -TaskName "AgentRelay" -Action $action -Trigger $trigger 
 受理して messageId を返した。Daemon は同一ソケットで `daemon` → `orca` の順に送る。
 `stage` の無い ack は Worker が `bad_frame` で捨てる。
 
-`hello` は接続のたびに 1 回だけ送るので、Bot の増減は Daemon が再接続したときに
-反映される。
+`hello` は接続のたびに 1 回だけ送るので、Bot の増減は Daemon が再接続したときに反映される。
+接続（と再接続）のたびに `orca bot list --json` を読み直し、`observed_at` にその完了時刻
+（RFC 3339）を載せる。読み取りに失敗したときは、キャッシュがあればその snapshot と本当の
+観測時刻を、無ければ `observed_at` 無しの hello を送る（空の一覧で Worker 側の snapshot を
+消さないため。規則は `protocol/README.md`）。
 
 Device の同一性は WebSocket の tag / attachment（認証済み credential 由来）だけで
 決める。フレーム内の自己申告（`hello.device`）は表示用。

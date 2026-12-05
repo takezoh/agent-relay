@@ -1,6 +1,7 @@
 {
   "type": "hello",
   "protocol": 1,
+  "observed_at": "2026-12-06T11:59:58Z",
   "device": {
     "client_id": "4f1c2a7e9b3d5a60.access",
     "name": "studio-mac",

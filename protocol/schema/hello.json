@@ -11,6 +11,11 @@
       "const": 1,
       "description": "Protocol revision. The single source of truth is protocol/version."
     },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When `orca bot list --json` finished, on the daemon's clock (RFC 3339). Omitting it claims no observation: the router keeps the snapshot and observed_at it already has."
+    },
     "device": {
       "type": "object",
       "additionalProperties": false,

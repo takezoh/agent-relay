@@ -60,19 +60,25 @@ type Bot struct {
 }
 
 // Hello is sent once per connection, immediately after the socket opens.
+//
+// ObservedAt is when `orca bot list --json` finished, on the daemon's clock
+// (RFC 3339). An empty value claims no observation: the router then keeps the
+// bot snapshot and observed_at it already has, so a failed `bot list` does not
+// replace a good snapshot with an empty one.
 type Hello struct {
-	Type     string `json:"type"`
-	Protocol int    `json:"protocol"`
-	Device   Device `json:"device"`
-	Bots     []Bot  `json:"bots"`
+	Type       string `json:"type"`
+	Protocol   int    `json:"protocol"`
+	ObservedAt string `json:"observed_at,omitempty"`
+	Device     Device `json:"device"`
+	Bots       []Bot  `json:"bots"`
 }
 
 // NewHello builds a hello frame with the current protocol version.
-func NewHello(device Device, bots []Bot) Hello {
+func NewHello(device Device, bots []Bot, observedAt string) Hello {
 	if bots == nil {
 		bots = []Bot{}
 	}
-	return Hello{Type: TypeHello, Protocol: Version, Device: device, Bots: bots}
+	return Hello{Type: TypeHello, Protocol: Version, ObservedAt: observedAt, Device: device, Bots: bots}
 }
 
 // Message is the dispatch payload. CreatedAt is carried by the Worker but the

@@ -67,10 +67,34 @@ describe("daemon frames from protocol/fixtures", () => {
     expect(frame.type).toBe("hello");
     if (frame.type !== "hello") throw new Error("not a hello");
     expect(frame.protocol).toBe(PROTOCOL_VERSION_FROM_FILE);
+    // The daemon's claim of when it read the bot list travels with the snapshot.
+    expect(frame.observed_at).toBe("2026-12-06T11:59:58Z");
     expect(frame.device).toMatchObject({ name: "studio-mac", platform: "darwin/arm64" });
     expect(frame.bots).toHaveLength(1);
     expect(frame.bots[0]).toMatchObject({ name: "Developer", specialty: "coding" });
     expect(frame.skipped_bots).toBe(0);
+  });
+
+  it("rejects a hello whose observed_at is not a time", () => {
+    const result = parseDaemonFrame(
+      JSON.stringify({
+        type: "hello",
+        protocol: 1,
+        observed_at: "yesterday",
+        device: {},
+        bots: [],
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, code: "bad_frame" });
+  });
+
+  it("accepts a hello that claims no observation", () => {
+    // A daemon that could not read `orca bot list` sends no observed_at; the
+    // router then keeps the snapshot it already has (discovery.spec.ts).
+    const frame = parse({ type: "hello", protocol: 1, device: {}, bots: [] });
+    expect(frame.type).toBe("hello");
+    if (frame.type !== "hello") throw new Error("not a hello");
+    expect(frame.observed_at).toBeUndefined();
   });
 
   it("distinguishes the two ack stages", () => {

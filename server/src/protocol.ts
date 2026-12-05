@@ -23,6 +23,12 @@ export type DaemonFrame =
   | {
       type: "hello";
       protocol?: number;
+      /**
+       * When `orca bot list --json` finished, on the daemon's clock. Absent
+       * means the daemon claims no observation: the router keeps the snapshot
+       * and observed_at it already has (protocol/README).
+       */
+      observed_at?: string;
       device?: DeviceInfo;
       bots: BotSnapshot[];
       /** Bots dropped because they did not parse. */
@@ -68,28 +74,11 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
 
   switch (type) {
     case "hello": {
-      const bots: BotSnapshot[] = [];
-      let skipped = 0;
-      const rawBots = Array.isArray(frame.bots) ? frame.bots.slice(0, MAX_BOTS) : [];
-      for (const candidate of rawBots) {
-        if (!candidate || typeof candidate !== "object") {
-          skipped += 1;
-          continue;
-        }
-        const bot = candidate as Record<string, unknown>;
-        if (typeof bot.bot_id !== "string" || typeof bot.name !== "string" || bot.name === "") {
-          skipped += 1;
-          continue;
-        }
-        bots.push({
-          bot_id: bot.bot_id,
-          name: bot.name,
-          ...(typeof bot.specialty === "string" && bot.specialty !== ""
-            ? { specialty: bot.specialty }
-            : {}),
-          ...(typeof bot.paused === "boolean" ? { paused: bot.paused } : {}),
-        });
+      const observedAt = frame.observed_at;
+      if (observedAt !== undefined && !isIsoTime(observedAt)) {
+        return fail("bad_frame", "hello.observed_at must be an RFC 3339 time.");
       }
+      const { bots, skipped } = parseBots(frame.bots);
       const device = frame.device;
       const deviceInfo: DeviceInfo = {};
       if (device && typeof device === "object") {
@@ -102,6 +91,7 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
         frame: {
           type: "hello",
           ...(typeof frame.protocol === "number" ? { protocol: frame.protocol } : {}),
+          ...(typeof observedAt === "string" ? { observed_at: observedAt } : {}),
           device: deviceInfo,
           bots,
           skipped_bots: skipped,
@@ -180,6 +170,41 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
 
 function fail(code: string, message: string): ParseResult {
   return { ok: false, code, message };
+}
+
+/** RFC 3339 as JavaScript parses it; the wire carries the daemon's clock. */
+export function isIsoTime(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && !Number.isNaN(Date.parse(value));
+}
+
+/**
+ * Parse a bot snapshot list. One bad row is skipped and counted, not fatal:
+ * a single malformed `orca bot list` line must not drop the whole inventory.
+ */
+function parseBots(raw: unknown): { bots: BotSnapshot[]; skipped: number } {
+  const bots: BotSnapshot[] = [];
+  let skipped = 0;
+  const candidates = Array.isArray(raw) ? raw.slice(0, MAX_BOTS) : [];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object") {
+      skipped += 1;
+      continue;
+    }
+    const bot = candidate as Record<string, unknown>;
+    if (typeof bot.bot_id !== "string" || typeof bot.name !== "string" || bot.name === "") {
+      skipped += 1;
+      continue;
+    }
+    bots.push({
+      bot_id: bot.bot_id,
+      name: bot.name,
+      ...(typeof bot.specialty === "string" && bot.specialty !== ""
+        ? { specialty: bot.specialty }
+        : {}),
+      ...(typeof bot.paused === "boolean" ? { paused: bot.paused } : {}),
+    });
+  }
+  return { bots, skipped };
 }
 
 export interface DispatchFrameMessage {

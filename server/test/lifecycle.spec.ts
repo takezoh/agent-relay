@@ -265,7 +265,12 @@ describe("message lifecycle through the daemon", () => {
 
       const reconnected = await connectDevice();
       try {
-        reconnected.send({ type: "hello", protocol: 1, bots: [] });
+        reconnected.send({
+          type: "hello",
+          protocol: 1,
+          observed_at: new Date().toISOString(),
+          bots: [],
+        });
         const dispatch = await reconnected.nextFrame(
           (frame) => frame.type === "dispatch" && (frame.message as Record<string, unknown>).message_id === secondId,
         );
@@ -293,6 +298,7 @@ describe("tool return shapes", () => {
         "device_id",
         "last_seen",
         "name",
+        "observed_at",
         "platform",
       ]);
       expect(deviceRow).toMatchObject({
@@ -309,8 +315,8 @@ describe("tool return shapes", () => {
       expect(Object.keys(bot!).sort()).toEqual([
         "bot_id",
         "name",
+        "observed_at",
         "paused",
-        "seen_at",
         "specialty",
       ]);
       expect(bot!.paused).toBe(false);

@@ -210,14 +210,26 @@ export const DEFAULT_BOTS = [
   { bot_id: BOT_REVIEWER, name: "Reviewer", paused: true },
 ];
 
-/** Send `hello` with a bot snapshot and wait for the router's welcome. */
+/**
+ * Send `hello` with a bot snapshot and wait for the router's welcome.
+ * `observedAt` is the daemon's claim of when it read the list. Pass null to
+ * claim no observation (the router then keeps the snapshot it has); an
+ * omitted argument means "observed now".
+ */
 export async function sayHello(
   device: OpenedSocket,
   bots: Array<{ bot_id: string; name: string; specialty?: string; paused?: boolean }> = DEFAULT_BOTS,
   deviceInfo: { name?: string; platform?: string } = { name: "test-laptop", platform: "linux" },
+  observedAt: string | null = new Date().toISOString(),
 ): Promise<Record<string, unknown>> {
   const before = device.frames.length;
-  device.send({ type: "hello", protocol: 1, device: deviceInfo, bots });
+  device.send({
+    type: "hello",
+    protocol: 1,
+    ...(observedAt === null ? {} : { observed_at: observedAt }),
+    device: deviceInfo,
+    bots,
+  });
   return device.nextFrame(
     (frame) => frame.type === "welcome" && device.frames.indexOf(frame) >= before,
   );

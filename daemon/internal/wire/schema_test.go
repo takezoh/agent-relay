@@ -85,7 +85,7 @@ func TestGeneratedFramesMatchSchema(t *testing.T) {
 		Name:          "studio-mac",
 		Platform:      "darwin/arm64",
 		DaemonVersion: "0.2.0",
-	}, []Bot{{BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer", Specialty: "coding", Paused: true}})
+	}, []Bot{{BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer", Specialty: "coding", Paused: true}}, "2026-12-06T11:59:58Z")
 
 	cases := []struct {
 		schema string
@@ -133,7 +133,7 @@ func TestVersionMatchesFile(t *testing.T) {
 	if fromFile != Version {
 		t.Fatalf("protocol/version = %d but wire.Version = %d", fromFile, Version)
 	}
-	if got := NewHello(Device{}, nil).Protocol; got != fromFile {
+	if got := NewHello(Device{}, nil, "").Protocol; got != fromFile {
 		t.Fatalf("hello.protocol = %d but protocol/version = %d", got, fromFile)
 	}
 }

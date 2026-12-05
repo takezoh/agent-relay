@@ -29,6 +29,14 @@ var (
 // Bot is re-exported so callers do not need to import orca for inventory work.
 type Bot = orca.Bot
 
+// Snapshot is one observation of the inventory: the bots and when the CLI
+// finished reading them. A zero ObservedAt means "never observed", and the
+// router must not be told a snapshot exists (protocol/README, hello.observed_at).
+type Snapshot struct {
+	Bots       []orca.Bot
+	ObservedAt time.Time
+}
+
 // Resolver caches the inventory with a TTL but always re-reads it when a
 // message is dispatched.
 type Resolver struct {
@@ -47,7 +55,7 @@ type Resolver struct {
 
 type listCall struct {
 	done chan struct{}
-	bots []orca.Bot
+	snap Snapshot
 	err  error
 }
 
@@ -60,21 +68,51 @@ func New(list func(ctx context.Context) ([]orca.Bot, error), ttl time.Duration) 
 }
 
 // Snapshot returns the cached inventory, refreshing it when the TTL expired.
-// Concurrent callers share one `bot list` invocation.
-func (r *Resolver) Snapshot(ctx context.Context) ([]orca.Bot, error) {
+// Concurrent callers share one `bot list` invocation. The returned ObservedAt
+// is when that list was read, not when this call was made: a cached snapshot
+// must not look fresher than it is.
+func (r *Resolver) Snapshot(ctx context.Context) (Snapshot, error) {
 	r.mu.Lock()
 	if r.bots != nil && r.Now().Sub(r.fetched) < r.TTL {
-		bots := r.bots
+		snap := Snapshot{Bots: r.bots, ObservedAt: r.fetched}
 		r.mu.Unlock()
-		return bots, nil
+		return snap, nil
 	}
+	r.mu.Unlock()
+	return r.fetchLocked(ctx)
+}
+
+// Refresh re-reads the list even if the cached snapshot is still inside the
+// TTL. This is the connect-time and on-demand path (`hello`, `bots_refresh`):
+// the router records the result as the observation it returns to remote
+// callers.
+func (r *Resolver) Refresh(ctx context.Context) (Snapshot, error) {
+	return r.fetchLocked(ctx)
+}
+
+// Cached returns the last successful snapshot without any I/O. When a read
+// fails, the daemon still connects with the last inventory it saw (and its
+// real ObservedAt) instead of claiming an empty bot list.
+func (r *Resolver) Cached() (Snapshot, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.bots == nil {
+		return Snapshot{}, false
+	}
+	return Snapshot{Bots: r.bots, ObservedAt: r.fetched}, true
+}
+
+// fetchLocked reads the list, sharing one in-flight call with concurrent
+// callers.
+func (r *Resolver) fetchLocked(ctx context.Context) (Snapshot, error) {
+	r.mu.Lock()
 	if call := r.inflight; call != nil {
 		r.mu.Unlock()
 		select {
 		case <-call.done:
-			return call.bots, call.err
+			return call.snap, call.err
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return Snapshot{}, ctx.Err()
 		}
 	}
 	call := &listCall{done: make(chan struct{})}
@@ -88,10 +126,14 @@ func (r *Resolver) Snapshot(ctx context.Context) ([]orca.Bot, error) {
 		r.bots = bots
 		r.fetched = r.Now()
 	}
-	call.bots, call.err = bots, err
+	call.snap = Snapshot{Bots: r.bots, ObservedAt: r.fetched}
+	call.err = err
+	if err != nil {
+		call.snap = Snapshot{}
+	}
 	close(call.done)
 	r.mu.Unlock()
-	return bots, err
+	return call.snap, err
 }
 
 // Resolve always re-reads the inventory and resolves the target against it.

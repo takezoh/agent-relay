@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 )
@@ -33,5 +34,15 @@ func TestRedactURLKeepsOnlySchemeAndHost(t *testing.T) {
 	}
 	if got := redactURL("ws://127.0.0.1:8787"); got != "ws://127.0.0.1:8787" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestObservedAtIsRFC3339OrAbsent(t *testing.T) {
+	if got := observedAt(time.Time{}); got != "" {
+		t.Fatalf("a zero time must be omitted (no observation claim), got %q", got)
+	}
+	when := time.Date(2026, 12, 6, 11, 59, 58, 0, time.FixedZone("JST", 9*60*60))
+	if got := observedAt(when); got != "2026-12-06T02:59:58Z" {
+		t.Fatalf("observedAt = %q, want the same instant in UTC", got)
 	}
 }

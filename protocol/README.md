@@ -41,7 +41,7 @@ fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）�
 
 | フレーム | 送信側 | 必須項目 | 意味 |
 |---|---|---|---|
-| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意） | 接続のたびに 1 回。版と Bot snapshot |
+| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意）, `observed_at`（任意） | 接続のたびに 1 回。版と Bot snapshot、その観測時刻 |
 | `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | Daemon が dispatch を受け取った（CLI 実行前） |
 | `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id`（`request_id` は同じ値の重複で任意） | Orca CLI が受理し messageId を返した＝Bot が持った |
 | `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | この試行では届かなかった |
@@ -56,6 +56,28 @@ fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）�
 `message_id` / `request_id` は `msg_` + 16 進 12 文字以上
 （`server/src/core/idempotency.ts` の `MESSAGE_ID_PATTERN`）。Daemon は受け取った
 値をそのまま返す。
+
+## Bot snapshot の観測時刻（`observed_at`）
+
+Bot 一覧の snapshot は「いつ観測したか」と一緒に device 単位で保持する
+（`devices.bots_observed_at`）。`observed_at` は **daemon が `orca bot list --json` を読み終えた
+時刻**（daemon の時計、RFC 3339）。router の受信時刻ではない: TTL キャッシュから送られた
+snapshot を「いま観測した」と偽らないため。
+
+| 契機 | 経路 |
+|---|---|
+| 接続・再接続 | `hello.observed_at`。daemon は接続のたびに `bot list` を読み直す |
+
+周期更新は実装しない（未決）。必要になった時点で周期と鮮度の閾値をまとめて決める。
+
+- `observed_at` は省略できる。省略した `hello` は**観測を主張しない**ので、router は保存済みの
+  Bot 一覧と `observed_at` をそのまま残す。daemon は `bot list` に失敗したとき、キャッシュが
+  あればその snapshot と本当の観測時刻を付け、無ければ `observed_at` 無しで hello を送る。
+  空の一覧で前の snapshot を消さないため。
+- router は未来の `observed_at` を router の now に丸める（時計の進んだ daemon が snapshot を
+  永久に fresh に見せないため）。
+- Bot 一覧は snapshot ごとに置き換える（前回あって今回無い Bot は消える）。配送時に daemon が
+  `orca bot list` を読み直して再解決するので、snapshot の古さが誤配送にはならない。
 
 ## ack の `stage`（3 段階のうち Daemon と Orca）
 

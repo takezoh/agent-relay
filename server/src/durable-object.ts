@@ -13,6 +13,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 
+import { clampObservedAt } from "./core/discovery.js";
 import { applyAck, applyNack } from "./core/messages.js";
 import {
   DEFAULT_ACK_TIMEOUT_SECONDS,
@@ -172,24 +173,29 @@ export class MessageRouter extends DurableObject<Env> {
             connected_at: device?.connected_at ?? now,
             last_seen: now,
           });
-          this.store.replaceBots(
-            attachment.deviceId,
-            frame.bots.map((bot) => ({
-              device_id: attachment.deviceId,
-              bot_id: bot.bot_id,
-              name: bot.name,
-              ...(bot.specialty ? { specialty: bot.specialty } : {}),
-              ...(bot.paused ? { paused: true } : {}),
-              seen_at: now,
-            })),
-          );
+          // A hello without observed_at claims no observation (the daemon could
+          // not read `orca bot list`): keep the stored snapshot and its time
+          // instead of replacing them with an empty list.
+          if (frame.observed_at !== undefined) {
+            this.store.recordBotsSnapshot(
+              attachment.deviceId,
+              frame.bots.map((bot) => ({
+                device_id: attachment.deviceId,
+                bot_id: bot.bot_id,
+                name: bot.name,
+                ...(bot.specialty ? { specialty: bot.specialty } : {}),
+                ...(bot.paused ? { paused: true } : {}),
+              })),
+              clampObservedAt(frame.observed_at, now),
+            );
+          }
           const queued = this.store.listQueued(attachment.deviceId, 1).length;
           send(ws, {
             type: "welcome",
             protocol: PROTOCOL_VERSION,
             device_id: attachment.deviceId,
             queued,
-            bots: frame.bots.length,
+            bots: this.store.listBots(attachment.deviceId).length,
           });
           await this.deliverQueued(attachment.deviceId);
           return;

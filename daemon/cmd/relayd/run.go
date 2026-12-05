@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
 	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 	"github.com/takezoh/agent-relay/daemon/internal/wss"
 )
@@ -135,11 +135,11 @@ func runCommand(args []string) error {
 	}()
 
 	if *registerTools {
-		bots, err := resolver.Snapshot(ctx)
+		snap, err := resolver.Snapshot(ctx)
 		if err != nil {
 			logf("skipping tool registration: %v", err)
 		} else {
-			for _, bot := range bots {
+			for _, bot := range snap.Bots {
 				if err := cli.EnsureTool(ctx, bot.Name, mcpServer.URL()); err != nil {
 					logf("tool registration for %s failed: %v", bot.Name, err)
 					continue
@@ -162,19 +162,26 @@ func runCommand(args []string) error {
 		MaxDelay:  cfg.ReconnectMax,
 		Log:       logf,
 		Hello: func(ctx context.Context) (wire.Hello, error) {
-			bots, err := resolver.Snapshot(ctx)
+			// Connect and reconnect both count as an observation trigger
+			// (protocol/README: hello / bots_refresh are the only ones), so the
+			// list is re-read here instead of served from the TTL cache. A
+			// failed read must not keep the socket down: the daemon then sends
+			// the last snapshot it saw, with that snapshot's real observed_at.
+			snap, err := resolver.Refresh(ctx)
 			if err != nil {
-				// A broken bot list must not keep the socket down; the next
-				// reconnect retries it.
 				logf("bot list failed during hello: %v", err)
-				bots = nil
+				if cached, ok := resolver.Cached(); ok {
+					snap = cached
+				} else {
+					snap = device.Snapshot{}
+				}
 			}
 			return wire.NewHello(wire.Device{
 				ClientID:      cfg.Token.ClientID.Value(),
 				Name:          cfg.DeviceName,
 				Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 				DaemonVersion: Version,
-			}, device.Payload(bots)), nil
+			}, device.Payload(snap.Bots), observedAt(snap.ObservedAt)), nil
 		},
 		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
 			out := engine.HandleDispatch(ctx, frame)
@@ -261,6 +268,16 @@ func normalizedToolName(name string) string {
 		name = localmcp.DefaultServerName
 	}
 	return strings.ReplaceAll(name, "-", "_")
+}
+
+// observedAt formats an observation time for the wire (RFC 3339, the daemon's
+// clock). A zero time means "never observed" and is sent as an absent field, so
+// the router keeps the snapshot it already has instead of an empty one.
+func observedAt(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // redactURL keeps the scheme and host (useful) and drops path/query (may carry

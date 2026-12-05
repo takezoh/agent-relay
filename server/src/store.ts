@@ -21,6 +21,10 @@ export interface DeviceRecord {
   platform?: string;
   connected_at: string;
   last_seen: string;
+  /** When the daemon said it read `orca bot list --json` (RFC 3339, its clock). */
+  bots_observed_at?: string;
+  /** The last on-demand re-read failed; cleared by the next observation. */
+  bots_refresh_error?: string;
 }
 
 export type SqlRow = Record<string, string | number | ArrayBuffer | null>;
@@ -45,7 +49,14 @@ export interface RelayStore {
   listDevices(): DeviceRecord[];
   upsertDevice(record: DeviceRecord): void;
   touchDevice(deviceId: string, now: string): void;
-  replaceBots(deviceId: string, bots: BotRecord[]): void;
+  /**
+   * Replace one device's bot snapshot and stamp when it was observed. Only
+   * called with a real observation: a failed `bot list` must not wipe the
+   * previous one (protocol/README, hello.observed_at).
+   */
+  recordBotsSnapshot(deviceId: string, bots: BotRecord[], observedAt: string): void;
+  /** Remember a failed on-demand re-read; the snapshot stays, marked stale. */
+  setBotsRefreshError(deviceId: string, error: string): void;
   listBots(deviceId: string): BotRecord[];
   getBot(deviceId: string, botId: string): BotRecord | null;
 }
@@ -84,7 +95,9 @@ export const SCHEMA: readonly string[] = [
      name TEXT,
      platform TEXT,
      connected_at TEXT NOT NULL,
-     last_seen TEXT NOT NULL
+     last_seen TEXT NOT NULL,
+     bots_observed_at TEXT,
+     bots_refresh_error TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS bots (
      device_id TEXT NOT NULL,
@@ -92,7 +105,6 @@ export const SCHEMA: readonly string[] = [
      name TEXT NOT NULL,
      specialty TEXT,
      paused INTEGER NOT NULL DEFAULT 0,
-     seen_at TEXT NOT NULL,
      PRIMARY KEY (device_id, bot_id)
    )`,
 ];
@@ -235,7 +247,8 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
     getDevice(deviceId) {
       const row = sql
         .exec<SqlRow>(
-          `SELECT device_id, client_id, name, platform, connected_at, last_seen
+          `SELECT device_id, client_id, name, platform, connected_at, last_seen,
+             bots_observed_at, bots_refresh_error
            FROM devices WHERE device_id = ?`,
           deviceId,
         )
@@ -246,7 +259,8 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
     listDevices() {
       return sql
         .exec<SqlRow>(
-          `SELECT device_id, client_id, name, platform, connected_at, last_seen
+          `SELECT device_id, client_id, name, platform, connected_at, last_seen,
+             bots_observed_at, bots_refresh_error
            FROM devices ORDER BY device_id`,
         )
         .toArray()
@@ -276,29 +290,38 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
       sql.exec(`UPDATE devices SET last_seen = ? WHERE device_id = ?`, now, deviceId);
     },
 
-    replaceBots(deviceId, bots) {
+    recordBotsSnapshot(deviceId, bots, observedAt) {
       sql.exec(`DELETE FROM bots WHERE device_id = ?`, deviceId);
       for (const bot of bots) {
         sql.exec(
-          `INSERT INTO bots (device_id, bot_id, name, specialty, paused, seen_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO bots (device_id, bot_id, name, specialty, paused)
+           VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(device_id, bot_id) DO UPDATE SET
              name = excluded.name, specialty = excluded.specialty,
-             paused = excluded.paused, seen_at = excluded.seen_at`,
+             paused = excluded.paused`,
           deviceId,
           bot.bot_id,
           bot.name,
           bot.specialty ?? null,
           bot.paused ? 1 : 0,
-          bot.seen_at,
         );
       }
+      sql.exec(
+        `UPDATE devices SET bots_observed_at = ?, bots_refresh_error = NULL
+         WHERE device_id = ?`,
+        observedAt,
+        deviceId,
+      );
+    },
+
+    setBotsRefreshError(deviceId, error) {
+      sql.exec(`UPDATE devices SET bots_refresh_error = ? WHERE device_id = ?`, error, deviceId);
     },
 
     listBots(deviceId) {
       return sql
         .exec<SqlRow>(
-          `SELECT device_id, bot_id, name, specialty, paused, seen_at
+          `SELECT device_id, bot_id, name, specialty, paused
            FROM bots WHERE device_id = ? ORDER BY name, bot_id`,
           deviceId,
         )
@@ -309,7 +332,7 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
     getBot(deviceId, botId) {
       const row = sql
         .exec<SqlRow>(
-          `SELECT device_id, bot_id, name, specialty, paused, seen_at
+          `SELECT device_id, bot_id, name, specialty, paused
            FROM bots WHERE device_id = ? AND bot_id = ?`,
           deviceId,
           botId,
@@ -370,6 +393,8 @@ function rowToDevice(row: SqlRow): DeviceRecord {
     ...(text(row, "platform") ? { platform: text(row, "platform") } : {}),
     connected_at: text(row, "connected_at") ?? "",
     last_seen: text(row, "last_seen") ?? "",
+    ...(text(row, "bots_observed_at") ? { bots_observed_at: text(row, "bots_observed_at") } : {}),
+    ...(text(row, "bots_refresh_error") ? { bots_refresh_error: text(row, "bots_refresh_error") } : {}),
   };
 }
 
@@ -380,6 +405,5 @@ function rowToBot(row: SqlRow): BotRecord {
     name: text(row, "name") ?? "",
     ...(text(row, "specialty") ? { specialty: text(row, "specialty") } : {}),
     paused: Number(row.paused) === 1,
-    seen_at: text(row, "seen_at") ?? "",
   };
 }

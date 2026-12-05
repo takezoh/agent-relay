@@ -58,14 +58,14 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "list_devices",
     title: "List devices",
     description:
-      "Devices (computers running the Orca daemon) visible to the authenticated caller, with when each was last seen.",
+      "Devices (computers running the Orca daemon) visible to the authenticated caller, with when each was last seen. connected is the socket state now; observed_at is when the daemon last read its bot list.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "list_bots",
     title: "List bots on a device",
     description:
-      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational. paused means the bot is not currently running: a paused bot is still started and delivered to, so it does not make the bot unreachable.",
+      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational. paused means the bot is not currently running: a paused bot is still started and delivered to, so it does not make the bot unreachable. observed_at is when the daemon read the list.",
     inputSchema: {
       type: "object",
       properties: {
@@ -170,6 +170,7 @@ function listDevices(ctx: ToolContext): ToolResult {
           connected_at: device.connected_at,
           last_seen: device.last_seen,
           connected: ctx.isDeviceConnected(device.device_id),
+          observed_at: device.bots_observed_at ?? null,
         },
       ]
     : [];
@@ -179,15 +180,18 @@ function listDevices(ctx: ToolContext): ToolResult {
 function listBots(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
   const scope = requireDeviceScope(ctx.principal, args.device_id);
   if (!scope.ok) return error(scope.code, scope.message, scope.status);
+  const device = ctx.store.getDevice(scope.deviceId);
+  const observedAt = device?.bots_observed_at ?? null;
   const bots = ctx.store.listBots(scope.deviceId);
   return ok({
     device_id: scope.deviceId,
+    observed_at: observedAt,
     bots: bots.map((bot) => ({
       bot_id: bot.bot_id,
       name: bot.name,
       specialty: bot.specialty ?? null,
       paused: bot.paused ?? false,
-      seen_at: bot.seen_at,
+      observed_at: observedAt,
     })),
   });
 }

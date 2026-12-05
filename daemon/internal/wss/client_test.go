@@ -75,7 +75,7 @@ func dispatchFrameInbound(messageID string, attempt int) wire.Inbound {
 }
 
 func testHello() wire.Hello {
-	return wire.NewHello(wire.Device{ClientID: "id", Name: "test-device", Platform: "linux", DaemonVersion: "test"}, []wire.Bot{{BotID: "b-1", Name: "Developer"}})
+	return wire.NewHello(wire.Device{ClientID: "id", Name: "test-device", Platform: "linux", DaemonVersion: "test"}, []wire.Bot{{BotID: "b-1", Name: "Developer"}}, "2026-12-06T11:59:58Z")
 }
 
 func readFrame(t *testing.T, conn *websocket.Conn) (map[string]any, error) {
