@@ -12,7 +12,7 @@ import (
 
 	"github.com/takezoh/agent-relay/daemon/internal/config"
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
-	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/adapters/orca"
 )
 
 type check struct {

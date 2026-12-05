@@ -16,14 +16,14 @@
 ## 構成
 
 ```text
+(リポジトリのルート) go.mod     module github.com/takezoh/agent-relay, go 1.26
+adapters/orca/               Orca CLI アダプタ（daemon から独立。daemon/internal を import しない）
 daemon/
-  go.mod                     module github.com/takezoh/agent-relay/daemon, go 1.26
   cmd/relayd/main.go         subcommand: run / inventory / doctor / version
   cmd/relayd/run.go          配線: config → outbox → orca CLI → resolver → engine → local MCP → wss
   cmd/relayd/inventory.go    `orca bot list --json` の表示
   cmd/relayd/doctor.go       設定と CLI の疎通検査（送信はしない）
   internal/config/           設定の読み込みと境界での検証。トークンは Secret 型で出力しない
-  internal/orca/             Orca CLI アダプタ（実行ファイル + 引数配列、JSON、timeout、終了コード）
   internal/wss/              Worker への WebSocket クライアント（再接続・heartbeat・失効で終了）
   internal/localmcp/         127.0.0.1 限定の Streamable HTTP MCP サーバー（send_message）
   internal/dispatch/         状態機械・outbox（ファイル永続）・返信の相関・ポーリング
@@ -222,19 +222,21 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
 
 ## テスト
 
+Go の module はリポジトリのルートにあるので、コマンドもルートで実行する
+（`daemon/` から `go test ./...` すると `daemon/` 配下だけになる）。
+
 ```sh
-cd daemon
 go vet ./...
 go test ./...
 go test -race ./...
-GOOS=windows GOARCH=amd64 go build ./cmd/relayd
+GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 ```
 
 85 ケース（サブテスト含む、skip なし）。fake で確かめていること:
 
 | 対象 | 内容 |
 |---|---|
-| `internal/orca` | 引数配列が固定（本文・件名が argv に出ない）、自分の Bot だけ `--chat new`、UUID 以外を拒否、`messageId` のパース、警告行の読み飛ばし、`toolNameTaken` を成功扱い、timeout は `unknown`、JSON 付き非ゼロ終了は `refused`、JSON 無し非ゼロ終了は `unknown`、起動失敗は `refused`、実スクリプトで `$(…)` や `;` がリテラルなまま渡ること |
+| `adapters/orca` | 引数配列が固定（本文・件名が argv に出ない）、自分の Bot だけ `--chat new`、UUID 以外を拒否、`messageId` のパース、警告行の読み飛ばし、`toolNameTaken` を成功扱い、timeout は `unknown`、JSON 付き非ゼロ終了は `refused`、JSON 無し非ゼロ終了は `unknown`、起動失敗は `refused`、実スクリプトで `$(…)` や `;` がリテラルなまま渡ること |
 | `internal/wss` | 実 WebSocket サーバーに対する hello → dispatch → ACK の往復、サーバー切断後の再接続、heartbeat の ping、401/403 で再試行せず終了、バックオフとジッタ、同じ dispatch を 2 回受けて Orca 送信が 1 回・ACK が 2 回 |
 | `internal/localmcp` | `send_message` の一覧と schema、既知 `reply_to` の受理、未知 `reply_to` の `isError`、必須入力の検証、トークン無し/誤りは 401、パス形式のトークン、非ループバックの RemoteAddr は 403、`0.0.0.0` の待受を拒否、トークンファイル 0600 |
 | `internal/dispatch` | 遷移表の全辺と不正遷移、重複配送の抑止（再起動を跨ぐものを含む）、`unknown` の記録と自動再送拒否、`failed` からの明示再試行、宛先解決失敗、空本文、返信の 3 キー照合、同一返信の冪等と上書き拒否、`requestId` 照合とポーリング |
@@ -290,4 +292,4 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
   の要否は未確認。
 - **二重実装の禁止**: Node 版（`src/`, `test/`, `package.json`）は削除済み。
   ルートの `package.json` の `npm test` は `npm --prefix server test`（server 側の vitest）を
-  呼ぶだけ。Daemon のテストは `cd daemon && go test ./...`。
+  呼ぶだけ。Go 側のテストはリポジトリのルートで `go test ./...`（daemon と adapters/orca の両方）。

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"text/tabwriter"
 
-	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/adapters/orca"
 )
 
 // inventoryCommand prints the bots Orca knows about, using the same adapter

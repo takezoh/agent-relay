@@ -14,8 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/config"
-	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 
@@ -116,7 +115,7 @@ func Resolve(bots []orca.Bot, botID, botName string) (orca.Bot, error) {
 		return orca.Bot{}, ErrMissingTarget
 	}
 	if botID != "" {
-		if !config.IsUUID(botID) {
+		if !orca.IsUUID(botID) {
 			return orca.Bot{}, fmt.Errorf("%w: bot_id %q is not a UUID", ErrBotNotFound, botID)
 		}
 		for _, bot := range bots {

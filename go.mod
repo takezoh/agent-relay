@@ -1,4 +1,4 @@
-module github.com/takezoh/agent-relay/daemon
+module github.com/takezoh/agent-relay
 
 go 1.26.0
 

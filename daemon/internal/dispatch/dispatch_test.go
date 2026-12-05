@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/takezoh/agent-relay/daemon/internal/device"
-	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 

@@ -15,7 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
-	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 

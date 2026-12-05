@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 

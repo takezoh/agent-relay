@@ -23,15 +23,19 @@ server/   Cloudflare Worker + Durable Object (SQLite)
 daemon/   デバイスに 1 つ。LLM を持たない（Go、単一バイナリ）
    ├─ cmd/relayd/          run / inventory / doctor
    ├─ internal/config/     設定と境界の検証（トークンは出力しない）
-   ├─ internal/orca/       Orca CLI を実行ファイル + 引数配列で起動（シェル無し）
    ├─ internal/wss/        WSS クライアント（再接続・heartbeat・失効）
    ├─ internal/localmcp/   127.0.0.1 限定の MCP サーバー（send_message）
    ├─ internal/dispatch/   状態機械・ファイル永続 outbox・返信の requestId 照合
    ├─ internal/device/     bot:<UUID> の解決（配送時に再解決）
    └─ internal/protocol/   Worker と共有するフレーム
+adapters/orca/   daemon が使う Orca CLI アダプタ。daemon/internal へは依存しない
         ▼
 Orca Runtime（Bot の一覧・受信・実行の正本）
 ```
+
+Go の module はリポジトリのルート（`github.com/takezoh/agent-relay`）。`daemon/internal/*` は
+`daemon/` の下からしか import できないので、`adapters/orca` から daemon の内部へ手が伸びないことは
+Go の `internal` 規則で強制される。
 
 登録単位は Device。Bot は Orca から動的発見し、配送時に UUID で再解決する。Bot 用の独自 Mailbox は作らない。
 
@@ -99,16 +103,14 @@ Cloudflare も wrangler も要らない。
 # Worker（TypeScript、vitest）
 cd server && npm test
 
-# Daemon（Go 1.26）
-cd daemon
+# Go 1.26（module はリポジトリのルート。daemon と adapters/orca をまとめて検査する）
 go vet ./... && go test ./... && go test -race ./...
-go build -o relayd ./cmd/relayd
+go build -o relayd ./daemon/cmd/relayd
 ```
 
 Daemon を、サーバ無しで流れだけ確認する:
 
 ```sh
-cd daemon
 ./relayd run --dry-run --url ws://example.invalid/ws/device
 # hello を作り、dispatch を受けたら `orca orchestration send …` の argv を stderr に出すだけ（送らない）
 ```
