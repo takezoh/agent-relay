@@ -28,7 +28,7 @@ Schema と fixtures で、Go の型は `daemon/internal/wire/`、TypeScript の�
 protocol/
   version                 版（1 つの整数）
   schema/*.json           JSON Schema draft 2020-12。全フレームが additionalProperties: false
-  fixtures/daemon-*.json  daemon → router の実例（Worker のパーサに通す）
+  fixtures/daemon-*.json  daemon → router の実例（Worker のパーサに通す。Go も schema 検証する）
   fixtures/worker-*.json  router → daemon の実例（Go の schema テストが読み、
                           dispatch は TS の生成関数とも突き合わせる）
   README.md               この文書（版・フレーム一覧・ack の意味）
@@ -100,6 +100,39 @@ ACK は 3 段階を区別する。Router 受付は `send_message` の応答（�
   取らない（未デプロイで、旧フレームを送る相手がいない）。
 - `protocol` は現状 daemon が値を検査せずに読むだけ（非互換を拒否する方針は未決）。
   版は `hello` / `welcome` でも突き合わせている。
+
+## 失敗の語彙（`retryable` / `unknown`）
+
+handoff §10 の error path を Worker の状態に写したもの。
+
+| 語彙 | Worker での表現 | 意味 |
+|---|---|---|
+| `retryable` | 状態 `queued` + `last_error`（独立した状態にしない） | まだ届いていないと分かっていて、再送すれば届きうる |
+| `unknown` | 独立した状態 `unknown` | 送ったかどうか分からない。自動では再送しない |
+| `failed` | 状態 `failed` | 送れないと確定した、または試行上限に達した |
+| `expired` | 状態 `expired` | 期限（`expires_at` / TTL）を過ぎた |
+
+`retryable` を独立状態にしない理由（1 行）: 既存実装がすでに「`queued` に戻す +
+`last_error`」でこれを表していて `get_message_status` も両方を返すため、状態を足すと
+`TRANSITIONS` と SQL の状態一覧が二重になるだけで新しい情報が増えない。
+
+`unknown` を独立状態にする理由: `failed`（送れないと確定）とも `expired`（期限切れ）とも
+違う「送ったか不明」を、`last_error` の文字列ではなく状態として返す必要がある。
+`unknown` から出られるのは `reply_received` だけ（返信は届いた証拠であり、再送はしない）。
+
+### `nack.code` の分類（Worker）
+
+`nack` は `reason`（人間向け）と `code`（安定した分類）を両方持つ。Worker は `code` で
+遷移を決め、`reason` は `last_error` に残すだけ。
+
+| `code` | 語彙 | Worker の遷移 |
+|---|---|---|
+| `unknown_outcome` | `unknown` | `dispatching -> unknown`（再送しない） |
+| `dispatch_expired` | `expired` | `dispatching -> expired`（再送しない） |
+| それ以外（`in_flight` / `bot_not_found` / `bot_list_failed` / `busy` / `cli_start_failed` / `empty_body` / `invalid_frame` / `internal_error` / Orca の error code …） | `retryable` | `attempts < RELAY_MAX_ATTEMPTS` なら `queued`、上限なら `failed` |
+
+`code` は schema で必須。無い `nack` は Worker が `bad_frame` で捨てる（分類できない
+フレームを「再送可能」と推測しない）。
 
 ## 両実装の突き合わせ
 

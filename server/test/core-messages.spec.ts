@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   IllegalAckError,
   applyAck,
+  applyNack,
+  classifyNack,
   createMessageRecord,
   enqueue,
   expiresAt,
@@ -14,6 +16,7 @@ import {
   markFailed,
   markReplyReceived,
   markRetry,
+  markUnknown,
   type MessageRecord,
 } from "../src/core/messages.js";
 import { MessageTransitionError } from "../src/core/state.js";
@@ -134,5 +137,82 @@ describe("expiry", () => {
     expect(isExpired(record, { now: "2026-12-06T23:59:59.000Z", ttl_seconds: 86400 })).toBe(false);
     expect(isExpired(record, { now: "2026-12-07T00:00:00.000Z", ttl_seconds: 86400 })).toBe(true);
     expect(expiresAt(record, 86400)).toBe("2026-12-07T00:00:00.000Z");
+  });
+});
+
+describe("nack classification (C-6/C-7)", () => {
+  const MAX = 5;
+
+  it("retries a retryable code while attempts remain, then fails", () => {
+    expect(classifyNack({ code: "bot_list_failed", attempts: 1, maxAttempts: MAX })).toBe(
+      "retryable",
+    );
+    const retried = applyNack(dispatching(), {
+      code: "bot_list_failed",
+      reason: "bot list failed",
+      now: T2,
+      maxAttempts: MAX,
+    });
+    expect(retried.state).toBe("queued");
+    expect(retried.last_error).toBe("bot list failed");
+
+    const atLimit = { ...dispatching(), attempts: MAX };
+    expect(classifyNack({ code: "bot_list_failed", attempts: MAX, maxAttempts: MAX })).toBe(
+      "exhausted",
+    );
+    expect(
+      applyNack(atLimit, { code: "bot_list_failed", reason: "again", now: T2, maxAttempts: MAX })
+        .state,
+    ).toBe("failed");
+  });
+
+  it("treats unknown_outcome as 'delivered unknown' and never retries it", () => {
+    expect(classifyNack({ code: "unknown_outcome", attempts: 1, maxAttempts: MAX })).toBe(
+      "unknown",
+    );
+    const unknown = applyNack(dispatching(), {
+      code: "unknown_outcome",
+      reason: "orca orchestration send timed out",
+      now: T2,
+      maxAttempts: MAX,
+    });
+    expect(unknown.state).toBe("unknown");
+    expect(unknown.last_error).toBe("orca orchestration send timed out");
+    // Even at the attempt limit it stays unknown, not failed: nobody knows.
+    expect(
+      applyNack(
+        { ...dispatching(), attempts: MAX },
+        { code: "unknown_outcome", reason: "again", now: T3, maxAttempts: MAX },
+      ).state,
+    ).toBe("unknown");
+  });
+
+  it("treats dispatch_expired as expired, whatever the attempt count", () => {
+    const expired = applyNack(dispatching(), {
+      code: "dispatch_expired",
+      reason: "dispatch expired at 2026-12-07T12:00:00Z",
+      now: T2,
+      maxAttempts: MAX,
+    });
+    expect(expired.state).toBe("expired");
+    expect(classifyNack({ code: "dispatch_expired", attempts: 1, maxAttempts: MAX })).toBe(
+      "expired",
+    );
+  });
+
+  it("lets a reply resolve an unknown message but never leaves it otherwise", () => {
+    const unknown = markUnknown(dispatching(), { reason: "cli_timeout", now: T2 });
+    expect(unknown.state).toBe("unknown");
+    const answered = markReplyReceived(unknown, {
+      orca_message_id: "msg_0219ae473770",
+      body: "late answer",
+      from_handle: "orca_session_id:aaa",
+      received_at: T3,
+      now: T3,
+    });
+    expect(answered.state).toBe("reply_received");
+    expect(() => markRetry(unknown, { reason: "retry?", now: T3 })).toThrow(
+      MessageTransitionError,
+    );
   });
 });

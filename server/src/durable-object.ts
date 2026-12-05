@@ -13,7 +13,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 
-import { applyAck } from "./core/messages.js";
+import { applyAck, applyNack } from "./core/messages.js";
 import {
   DEFAULT_DISPATCH_BATCH,
   DEFAULT_MAX_ATTEMPTS,
@@ -22,7 +22,6 @@ import {
   isExpired,
   markDispatching,
   markExpired,
-  markFailed,
   markReplyReceived,
   markRetry,
   type MessageRecord,
@@ -223,10 +222,12 @@ export class MessageRouter extends DurableObject<Env> {
             send(ws, { type: "error", code: "unknown_message", message: frame.message_id });
             return;
           }
-          const next =
-            record.attempts >= this.maxAttempts()
-              ? markFailed(record, { reason: frame.reason, now })
-              : markRetry(record, { reason: frame.reason, now });
+          const next = applyNack(record, {
+            code: frame.code,
+            reason: frame.reason,
+            now,
+            maxAttempts: this.maxAttempts(),
+          });
           this.store.updateMessage(next);
           await this.ensureAlarm();
           send(ws, {

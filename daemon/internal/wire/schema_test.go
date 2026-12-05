@@ -179,12 +179,16 @@ func TestDaemonFixturesMatchSchema(t *testing.T) {
 }
 
 // fixtureSchema maps a fixture file name to the schema it demonstrates:
-// daemon-ack-daemon.json and daemon-ack-orca.json are the two ack stages.
+// daemon-ack-daemon.json / daemon-ack-orca.json are the two ack stages, and
+// daemon-nack-*.json are nack frames with different codes.
 func fixtureSchema(name string) string {
 	base := strings.TrimSuffix(strings.TrimPrefix(name, "daemon-"), ".json")
-	switch base {
-	case "ack-daemon", "ack-orca":
+	switch {
+	case base == "ack-daemon" || base == "ack-orca":
 		return "ack.json"
+	case strings.HasPrefix(base, "nack-"):
+		// daemon-nack-unknown.json is the same schema with another code.
+		return "nack.json"
 	default:
 		return base + ".json"
 	}

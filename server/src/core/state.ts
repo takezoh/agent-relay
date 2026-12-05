@@ -5,7 +5,7 @@
  *        \         \           \  ^          \
  *         \         \           v  |(retry)   \
  *          \         \        queued            \
- *           `---------`----------`---------------`--> failed / expired
+ *           `---------`----------`-------`-------`--> unknown / failed / expired
  */
 
 export const MESSAGE_STATES = [
@@ -14,6 +14,7 @@ export const MESSAGE_STATES = [
   "dispatching",
   "delivered",
   "reply_received",
+  "unknown",
   "failed",
   "expired",
 ] as const;
@@ -26,12 +27,14 @@ export const STATES = {
   DISPATCHING: "dispatching",
   DELIVERED: "delivered",
   REPLY_RECEIVED: "reply_received",
+  UNKNOWN: "unknown",
   FAILED: "failed",
   EXPIRED: "expired",
 } as const satisfies Record<string, MessageState>;
 
 export const TERMINAL_STATES: readonly MessageState[] = [
   "reply_received",
+  "unknown",
   "failed",
   "expired",
 ];
@@ -40,9 +43,13 @@ export const TRANSITIONS: Readonly<Record<MessageState, readonly MessageState[]>
   accepted: ["queued", "failed", "expired"],
   queued: ["dispatching", "failed", "expired"],
   // dispatching -> queued is the retry path when the daemon NACKs or the
-  // socket dies between the frame and the ACK.
-  dispatching: ["delivered", "queued", "failed", "expired"],
+  // socket dies between the frame and the ACK. dispatching -> unknown is the
+  // path where nobody knows whether the message left (protocol/README).
+  dispatching: ["delivered", "queued", "unknown", "failed", "expired"],
   delivered: ["reply_received", "failed", "expired"],
+  // A reply is evidence that the message arrived, so it may resolve an
+  // unknown outcome. Nothing else leaves `unknown`: it is never resent.
+  unknown: ["reply_received"],
   reply_received: [],
   failed: [],
   expired: [],

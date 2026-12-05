@@ -157,6 +157,17 @@ export function markFailed(record: MessageRecord, input: { reason: string; now: 
   });
 }
 
+/**
+ * dispatching -> unknown: nobody can tell whether Orca got the message. It is
+ * never resent automatically; only a reply resolves it (protocol/README).
+ */
+export function markUnknown(record: MessageRecord, input: { reason: string; now: string }): MessageRecord {
+  return transition(record, STATES.UNKNOWN, {
+    now: input.now,
+    patch: { last_error: input.reason },
+  });
+}
+
 /** Any non-terminal -> expired. */
 export function markExpired(
   record: MessageRecord,
@@ -228,6 +239,53 @@ export function applyAck(
         });
       }
       return markDelivered(record, { orca_message_id: ack.orca_message_id, now: ack.now });
+  }
+}
+
+/**
+ * Nack codes that mean "the daemon cannot tell whether the message left".
+ * protocol/README §nack.code is the contract for this list.
+ */
+export const UNKNOWN_OUTCOME_CODES: readonly string[] = ["unknown_outcome"];
+
+/** Nack codes that mean the message's deadline passed before it was delivered. */
+export const EXPIRED_NACK_CODES: readonly string[] = ["dispatch_expired"];
+
+export type NackClass = "retryable" | "unknown" | "expired" | "exhausted";
+
+/**
+ * Classify one nack by its code (the reason is only for humans).
+ * `exhausted` is the retryable class at the attempt limit.
+ */
+export function classifyNack(input: {
+  code: string;
+  attempts: number;
+  maxAttempts: number;
+}): NackClass {
+  if (EXPIRED_NACK_CODES.includes(input.code)) return "expired";
+  if (UNKNOWN_OUTCOME_CODES.includes(input.code)) return "unknown";
+  return input.attempts >= input.maxAttempts ? "exhausted" : "retryable";
+}
+
+/**
+ * Apply one nack. The code picks the state; `reason` is only kept as
+ * `last_error`. Before C-6 the code was discarded and every nack was retried,
+ * including `unknown_outcome`, which the daemon refuses to resend.
+ */
+export function applyNack(
+  record: MessageRecord,
+  nack: { code: string; reason: string; now: string; maxAttempts: number },
+): MessageRecord {
+  const reason = nack.reason || `nack: ${nack.code}`;
+  switch (classifyNack({ code: nack.code, attempts: record.attempts, maxAttempts: nack.maxAttempts })) {
+    case "unknown":
+      return markUnknown(record, { reason, now: nack.now });
+    case "expired":
+      return markExpired(record, { reason, now: nack.now });
+    case "exhausted":
+      return markFailed(record, { reason, now: nack.now });
+    case "retryable":
+      return markRetry(record, { reason, now: nack.now });
   }
 }
 

@@ -23,7 +23,12 @@ describe("router alarm", () => {
       const first = await device.nextFrame((frame) => frame.type === "dispatch");
       expect(first.attempt).toBe(1);
 
-      device.send({ type: "nack", message_id: messageId, reason: "daemon restarting" });
+      device.send({
+        type: "nack",
+        message_id: messageId,
+        reason: "daemon restarting",
+        code: "bot_list_failed",
+      });
       const acked = await device.nextNewFrame(
         (frame) => frame.type === "ack_recorded" && frame.message_id === messageId,
       );
@@ -38,6 +43,70 @@ describe("router alarm", () => {
           (frame.message as Record<string, unknown>).message_id === messageId,
       );
       expect(second.attempt).toBe(2);
+      expect((await callTool("get_message_status", { message_id: messageId })).state).toBe(
+        "dispatching",
+      );
+    } finally {
+      device.close();
+      await device.closed;
+    }
+  });
+
+  it("marks an unknown_outcome nack as unknown and does not resend it", async () => {
+    const device = await connectDevice();
+    try {
+      await sayHello(device);
+      const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "maybe sent" });
+      const messageId = (sent.message as Record<string, unknown>).message_id as string;
+      await device.nextFrame((frame) => frame.type === "dispatch");
+
+      // The daemon could not tell whether the CLI sent it (C-6/C-7).
+      device.send({
+        type: "nack",
+        message_id: messageId,
+        reason: "orca orchestration send timed out; the outcome is unknown",
+        code: "unknown_outcome",
+      });
+      const acked = await device.nextNewFrame(
+        (frame) => frame.type === "ack_recorded" && frame.message_id === messageId,
+      );
+      expect(acked.state).toBe("unknown");
+      const status = await callTool("get_message_status", { message_id: messageId });
+      expect(status).toMatchObject({
+        state: "unknown",
+        terminal: true,
+        last_error: "orca orchestration send timed out; the outcome is unknown",
+      });
+
+      // Nothing may be re-dispatched, not even on the next alarm.
+      expect(await runDurableObjectAlarm(routerStub())).toBe(true);
+      expect(
+        device.frames.filter(
+          (frame) =>
+            frame.type === "dispatch" &&
+            (frame.message as Record<string, unknown>).message_id === messageId,
+        ),
+      ).toHaveLength(1);
+      expect((await callTool("get_message_status", { message_id: messageId })).state).toBe(
+        "unknown",
+      );
+    } finally {
+      device.close();
+      await device.closed;
+    }
+  });
+
+  it("refuses a nack without a code instead of guessing that it is retryable", async () => {
+    const device = await connectDevice();
+    try {
+      await sayHello(device);
+      const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "no code" });
+      const messageId = (sent.message as Record<string, unknown>).message_id as string;
+      await device.nextFrame((frame) => frame.type === "dispatch");
+
+      device.send({ type: "nack", message_id: messageId, reason: "no code" });
+      const error = await device.nextNewFrame((frame) => frame.type === "error");
+      expect(error.code).toBe("bad_frame");
       expect((await callTool("get_message_status", { message_id: messageId })).state).toBe(
         "dispatching",
       );

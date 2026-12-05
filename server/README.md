@@ -43,7 +43,7 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
 | `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`, `accepted: true`, `idempotent_replay` |
 | `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） |
 | `get_message` | `message_id`(必須) | `message` |
-| `get_message_status` | `message_id`(必須) | `message_id`, `state`, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `acks`, `updated_at`, `expires_at` |
+| `get_message_status` | `message_id`(必須) | `message_id`, `state`（`unknown` を含む）, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `acks`, `updated_at`, `expires_at` |
 
 `message`:
 
@@ -103,8 +103,8 @@ SQL トリガで INSERT を失敗させ、行が残らず `accepted` も返ら�
 ```text
 accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ reply_received
                   │            │  ▲          │
-                  │            ▼  │(nack)    │
-                  └────────────┴──┴──────────┴──▶ failed / expired
+                  │            ▼  │(retryable nack)
+                  └────────────┴──┴──────────┴──▶ unknown / failed / expired
 ```
 
 - `queued`: 配送対象。device が繋がっていなければ待つ（再接続で再送）
@@ -112,7 +112,17 @@ accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ re
 - `delivered`: Daemon が `orca orchestration send` の receipt（Orca の messageId）を返した＝**Bot が持った**
   （設計 F6。Bot の処理完了ではない）
 - `reply_received`: `requestId` = 送った messageId の返信が届いた（設計 F4 / F9）
-- `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）
+- `unknown`: 届いたか分からない（nack `unknown_outcome`、または ACK が来ないまま試行上限）。
+  自動では再送しない。`reply_received` にだけ進める
+- `failed` / `expired`: 試行上限（既定 5）／期限（`expires_at`、TTL 既定 24h、alarm で判定）
+
+nack は `code` で分類する（`reason` は `last_error` に残すだけ。契約は `protocol/README.md`）。
+
+| `code` | 遷移 |
+|---|---|
+| `unknown_outcome` | `unknown`（再送しない） |
+| `dispatch_expired` | `expired`（再送しない） |
+| それ以外（`in_flight` / `bot_not_found` / `cli_start_failed` / Orca の error code …） | 試行が残っていれば `queued`、上限なら `failed` |
 
 ACK は 3 段階を区別する（`acks.router_at` / `acks.daemon_at` / `acks.orca_at`）。
 

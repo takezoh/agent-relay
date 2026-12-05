@@ -195,8 +195,10 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
   この記録はディスクに残るので、Daemon を再起動しても二重配送にならない。
 - `sending` の重複フレームは `in_flight` で NACK。
 - `unknown` は「送ったか分からない」。`orca` の timeout、シグナル、JSON を
-  返さない非ゼロ終了がこれになる。**自動再送しない**（`unknown_outcome` で NACK）。
-  人が Orca 側を確認するか、Bot からの返信が届いて `reply_received` になるまで残る。
+  返さない非ゼロ終了がこれになる。**自動再送しない**（`nack` の `code` は
+  `unknown_outcome`）。Worker はこの `code` を見て行を `unknown` にし、再送しない
+  （契約: `protocol/README.md` §失敗の語彙）。人が Orca 側を確認するか、Bot からの
+  返信が届いて `reply_received` になるまで残る。
 - 明確な拒否（JSON の `error.code`、実行ファイルが起動しない）は `failed`。
   Worker が同じメッセージを再送すれば 1 回だけ再試行する。
 - `message_id` → `idempotency_key`（フレームに無ければ `message_id`）→

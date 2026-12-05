@@ -16,6 +16,7 @@ import ackDaemon from "../../protocol/fixtures/daemon-ack-daemon.json";
 import ackOrca from "../../protocol/fixtures/daemon-ack-orca.json";
 import hello from "../../protocol/fixtures/daemon-hello.json";
 import nack from "../../protocol/fixtures/daemon-nack.json";
+import nackUnknown from "../../protocol/fixtures/daemon-nack-unknown.json";
 import ping from "../../protocol/fixtures/daemon-ping.json";
 import reply from "../../protocol/fixtures/daemon-reply.json";
 import dispatchFixture from "../../protocol/fixtures/worker-dispatch.json";
@@ -40,6 +41,7 @@ const DAEMON_FIXTURES: Array<{ name: string; frame: unknown }> = [
   { name: "daemon-ack-daemon.json", frame: ackDaemon },
   { name: "daemon-ack-orca.json", frame: ackOrca },
   { name: "daemon-nack.json", frame: nack },
+  { name: "daemon-nack-unknown.json", frame: nackUnknown },
   { name: "daemon-reply.json", frame: reply },
   { name: "daemon-ping.json", frame: ping },
 ];
@@ -96,7 +98,13 @@ describe("daemon frames from protocol/fixtures", () => {
 
   it("reads a nack and a reply", () => {
     const failure = parse(nack);
-    expect(failure).toMatchObject({ type: "nack", message_id: "msg_0123456789ab" });
+    expect(failure).toMatchObject({
+      type: "nack",
+      message_id: "msg_0123456789ab",
+      code: "cli_timeout",
+    });
+    // The code is the classification, the reason is only for humans (C-7).
+    expect(parse(nackUnknown)).toMatchObject({ type: "nack", code: "unknown_outcome" });
 
     const answer = parse(reply);
     expect(answer).toMatchObject({
@@ -106,6 +114,13 @@ describe("daemon frames from protocol/fixtures", () => {
       body: "LGTM",
       from_handle: "orca_session_id:aaa",
     });
+  });
+
+  it("rejects a nack without a code", () => {
+    const result = parseDaemonFrame(
+      JSON.stringify({ type: "nack", message_id: "msg_0123456789ab", reason: "no code" }),
+    );
+    expect(result).toMatchObject({ ok: false, code: "bad_frame" });
   });
 
   it("accepts the JSON ping the daemon does not currently send", () => {

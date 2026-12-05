@@ -28,7 +28,7 @@ export type DaemonFrame =
     }
   | { type: "ack"; stage: "daemon"; message_id: string }
   | { type: "ack"; stage: "orca"; message_id: string; orca_message_id: string }
-  | { type: "nack"; message_id: string; reason: string }
+  | { type: "nack"; message_id: string; reason: string; code: string }
   | {
       type: "reply";
       request_id: string;
@@ -43,6 +43,7 @@ export type ParseResult =
   | { ok: false; code: string; message: string };
 
 const MAX_REASON_LENGTH = 500;
+const MAX_CODE_LENGTH = 100;
 const MAX_REPLY_BODY_BYTES = 64 * 1024;
 const MAX_BOTS = 500;
 
@@ -135,8 +136,15 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
       if (!isMessageId(messageId)) {
         return fail("bad_frame", "nack needs a relay message_id (msg_...).");
       }
+      // The code is what the router classifies the failure by (protocol/README,
+      // C-6/C-7). Without it the only safe reading would be "unknown", so a
+      // code-less nack is a broken frame rather than a retryable one.
+      const code = typeof frame.code === "string" ? frame.code.trim().slice(0, MAX_CODE_LENGTH) : "";
+      if (code === "") {
+        return fail("bad_frame", "nack needs a code (protocol/schema/nack.json).");
+      }
       const reason = typeof frame.reason === "string" ? frame.reason.slice(0, MAX_REASON_LENGTH) : "nack";
-      return { ok: true, frame: { type: "nack", message_id: messageId, reason } };
+      return { ok: true, frame: { type: "nack", message_id: messageId, reason, code } };
     }
 
     case "reply": {
