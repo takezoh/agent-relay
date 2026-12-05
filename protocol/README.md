@@ -101,6 +101,28 @@ ACK は 3 段階を区別する。Router 受付は `send_message` の応答（�
 - `protocol` は現状 daemon が値を検査せずに読むだけ（非互換を拒否する方針は未決）。
   版は `hello` / `welcome` でも突き合わせている。
 
+## ACK loss と `dispatching` の取り残し（C-7）
+
+`dispatch` を送ったのに `ack` も `nack` も来ない行は alarm が回収する。
+
+- 対象: `dispatching` のまま `RELAY_ACK_TIMEOUT_SECONDS`（既定 300 秒）以上
+  `updated_at` が古い行。`stage=daemon` の ack は `updated_at` を更新するので、
+  時計は daemon の受領から数え直される。
+- 試行が残っていれば `queued` に戻し、同じ alarm の中で再送する（`attempt` が増える）。
+  上限（`RELAY_MAX_ATTEMPTS`）に達していたら `unknown` にし、`delivered` とは言わない。
+- 再送は同じ `message_id` を運ぶので daemon 側は冪等（outbox の `message_id` が鍵）。
+  **Orca CLI を実行した後に ack が落ちた場合も二重配送しない**: daemon は outbox に
+  `delivered` の記録を持っているため、再送フレームには `ack`（`stage=orca`）だけを返し、
+  CLI を実行しない。固定しているテスト: daemon 側
+  `TestRedispatchAfterLostAckSendsOnceAndAcksTwice`、Worker 側
+  `server/test/recovery.spec.ts` の「re-queues and re-sends a dispatching message that
+  never got an ack」と「stops at RELAY_MAX_ATTEMPTS and leaves the unacked message unknown」。
+- ack timeout は daemon の `--send-timeout`（既定 120 秒）より長く取る。短いと、まだ CLI を
+  実行中の正当な試行を並行して再送してしまう（daemon が `in_flight` で nack するので二重配送には
+  ならないが、試行回数を無駄に消費する）。
+- 期限を過ぎた行は再送より先に `expired` になる（alarm は失効判定 → ACK loss 回収 →
+  `queued` の再送の順）。
+
 ## 失敗の語彙（`retryable` / `unknown`）
 
 handoff §10 の error path を Worker の状態に写したもの。

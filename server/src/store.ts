@@ -37,6 +37,8 @@ export interface RelayStore {
     limit?: number;
   }): MessageRecord[];
   listQueued(deviceId: string, limit: number): MessageRecord[];
+  /** `dispatching` rows whose last activity is at or before `updatedBeforeIso` (ACK loss). */
+  listOverdueDispatching(updatedBeforeIso: string, limit: number): MessageRecord[];
   /** Non-terminal rows older than `createdBeforeIso`, for the expiry sweep. */
   listExpirable(createdBeforeIso: string, limit: number): MessageRecord[];
   getDevice(deviceId: string): DeviceRecord | null;
@@ -210,6 +212,19 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
            WHERE state IN ('queued','dispatching','delivered') AND created_at <= ?
            ORDER BY created_at LIMIT ?`,
           createdBeforeIso,
+          Math.max(1, Math.trunc(limit)),
+        )
+        .toArray()
+        .map(rowToRecord);
+    },
+
+    listOverdueDispatching(updatedBeforeIso, limit) {
+      return sql
+        .exec<SqlRow>(
+          `SELECT * FROM messages
+           WHERE state = 'dispatching' AND updated_at <= ?
+           ORDER BY updated_at, id LIMIT ?`,
+          updatedBeforeIso,
           Math.max(1, Math.trunc(limit)),
         )
         .toArray()

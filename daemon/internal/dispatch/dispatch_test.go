@@ -622,3 +622,33 @@ func TestDispatchWithoutExpiryIsRefused(t *testing.T) {
 		t.Fatal("a frame without a deadline must not reach the Orca CLI")
 	}
 }
+
+func TestRedispatchAfterLostAckSendsOnceAndAcksTwice(t *testing.T) {
+	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	engine := newEngine(t, sender)
+	first := dispatchFixture(t)
+
+	if out := engine.HandleDispatch(context.Background(), first); out.Ack == nil || out.Duplicate {
+		t.Fatalf("first dispatch = %+v", out)
+	}
+
+	// The Worker lost the ack and re-sends the same message with a higher
+	// attempt (C-7). The daemon must not run the CLI again: the outbox already
+	// holds the delivery, so only the ack is repeated.
+	second := dispatchFixture(t)
+	second.Attempt = 2
+	out := engine.HandleDispatch(context.Background(), second)
+	if out.Ack == nil || !out.Duplicate {
+		t.Fatalf("re-dispatch should be a duplicate ack: %+v", out)
+	}
+	if out.Ack.Stage != wire.StageOrca || out.Ack.OrcaMessageID != orcaID {
+		t.Fatalf("duplicate ack = %+v", out.Ack)
+	}
+	if len(sender.calls) != 1 {
+		t.Fatalf("an ACK loss must not deliver twice, got %d sends", len(sender.calls))
+	}
+	rec, ok := engine.Store.Get(first.Message.MessageID)
+	if !ok || rec.State != StateDelivered || rec.Attempts != 1 {
+		t.Fatalf("outbox record = %+v", rec)
+	}
+}

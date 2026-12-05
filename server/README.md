@@ -190,7 +190,7 @@ npm run dev           # = wrangler dev --local（ローカルのみ。デプロ�
 | (e) 認証の拒否と許可 | `test/core-auth.spec.ts`、`test/auth-jwt.spec.ts`（JWKS を騙して RS256 署名を実検証、iss/aud/exp/改竄） |
 | (f) device ごとの可視範囲 | `test/visibility.spec.ts`（2 device で list_bots / list_messages / get_message / send_message） |
 | (g) 6 Tool の戻り値の形 | `test/lifecycle.spec.ts`、`test/mcp.spec.ts` |
-| 再送・失効（alarm） | `test/recovery.spec.ts` |
+| 再送・失効（alarm） | `test/recovery.spec.ts`（nack の code 分類、ACK loss の再送、`unknown` での停止、TTL） |
 
 ### テスト用の設定
 
@@ -222,7 +222,8 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
 |---|---|---|
 | `DEVICE_AUTH` | `reject` | `access-jwt` / `stub` / それ以外は拒否 |
 | `RELAY_TTL_SECONDS` | `86400` | `expired` にするまでの時間 |
-| `RELAY_MAX_ATTEMPTS` | `5` | NACK を `failed` にする試行回数 |
+| `RELAY_MAX_ATTEMPTS` | `5` | NACK / ACK loss を `failed`（ACK loss は `unknown`）にする試行回数 |
+| `RELAY_ACK_TIMEOUT_SECONDS` | `300` | ack が来ない `dispatching` を `queued` に戻すまでの時間（daemon の send timeout より長く） |
 | `RELAY_DISPATCH_BATCH` | `20` | 1 回の配送で送る件数 |
 
 secret（`wrangler secret put`、リポジトリに書かない）:
@@ -297,7 +298,7 @@ secret（`wrangler secret put`、リポジトリに書かない）:
 - アカウント横断の可視範囲、複数 device の束ね方。
 - `wrangler dev --local` を落として再起動する越しの永続化確認（DO の SQL は
   `evictDurableObject` と `reset()` で検証済み。プロセス再起動は V2 の検証記録を参照）。
-- ACK が来ないまま socket が落ちた `dispatching` の自動再送（現状は NACK と再接続時に
-  `queued` だけを再送する。ACK を失った行は TTL で `expired` になる）。設計の
-  「dispatching -> queued の retry」に timeout を足すのは Phase 2 の課題。
+- ACK が来ないまま socket が落ちた `dispatching` の回収は alarm で行う（`RELAY_ACK_TIMEOUT_SECONDS`
+  を過ぎたら `queued` に戻して再送し、`RELAY_MAX_ATTEMPTS` で `unknown` にする）。実 Worker で
+  socket を落として確かめるのは未実施（テストは alarm を直接叩いている）。
 - CI（この環境ではローカルのみ）。

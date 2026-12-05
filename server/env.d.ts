@@ -15,6 +15,7 @@ interface RelayEnv {
   readonly ACCESS_AUD?: string;
   readonly RELAY_TTL_SECONDS?: string;
   readonly RELAY_MAX_ATTEMPTS?: string;
+  readonly RELAY_ACK_TIMEOUT_SECONDS?: string;
   readonly RELAY_DISPATCH_BATCH?: string;
 }
 

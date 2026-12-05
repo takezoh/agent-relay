@@ -15,15 +15,18 @@ import { DurableObject } from "cloudflare:workers";
 
 import { applyAck, applyNack } from "./core/messages.js";
 import {
+  DEFAULT_ACK_TIMEOUT_SECONDS,
   DEFAULT_DISPATCH_BATCH,
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_TTL_SECONDS,
   IllegalAckError,
+  isAckOverdue,
   isExpired,
   markDispatching,
   markExpired,
   markReplyReceived,
   markRetry,
+  markUnknown,
   type MessageRecord,
 } from "./core/messages.js";
 import { MessageTransitionError } from "./core/state.js";
@@ -345,6 +348,20 @@ export class MessageRouter extends DurableObject<Env> {
       this.store.updateMessage(markExpired(record, { reason: "ttl", now }));
     }
 
+    // ACK loss (C-7): the dispatch went out and no ack came back. Re-queue it
+    // while attempts remain, and never call it delivered. The re-send keeps the
+    // message id, so the daemon deduplicates: if the Orca CLI did run, the
+    // daemon only repeats the ack and sends nothing twice.
+    const ackCutoff = new Date(Date.now() - this.ackTimeoutSeconds() * 1000).toISOString();
+    for (const record of this.store.listOverdueDispatching(ackCutoff, EXPIRY_SWEEP_LIMIT)) {
+      if (!isAckOverdue(record, { now, timeout_seconds: this.ackTimeoutSeconds() })) continue;
+      const next =
+        record.attempts >= this.maxAttempts()
+          ? markUnknown(record, { reason: "ack_timeout", now })
+          : markRetry(record, { reason: "ack_timeout", now });
+      this.store.updateMessage(next);
+    }
+
     const deviceRows = this.ctx.storage.sql
       .exec<SqlRow>(`SELECT DISTINCT device_id FROM messages WHERE state = 'queued'`)
       .toArray();
@@ -384,6 +401,11 @@ export class MessageRouter extends DurableObject<Env> {
   private maxAttempts(): number {
     const raw = Number(this.env.RELAY_MAX_ATTEMPTS);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_ATTEMPTS;
+  }
+
+  private ackTimeoutSeconds(): number {
+    const raw = Number(this.env.RELAY_ACK_TIMEOUT_SECONDS);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_ACK_TIMEOUT_SECONDS;
   }
 
   private dispatchBatch(): number {

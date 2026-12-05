@@ -193,6 +193,8 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
 
 - `delivered` の再配送フレームは**ACK を繰り返すだけ**で、2 回送らない。
   この記録はディスクに残るので、Daemon を再起動しても二重配送にならない。
+  Worker は ack を失った `dispatching` を期限で `queued` に戻して再送する（C-7）が、
+  その再送もこの経路に入るので、**Orca CLI を実行した後に ack が落ちても二重配送しない**。
 - `sending` の重複フレームは `in_flight` で NACK。
 - `unknown` は「送ったか分からない」。`orca` の timeout、シグナル、JSON を
   返さない非ゼロ終了がこれになる。**自動再送しない**（`nack` の `code` は

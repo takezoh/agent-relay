@@ -8,6 +8,7 @@ import {
   createMessageRecord,
   enqueue,
   expiresAt,
+  isAckOverdue,
   isExpired,
   markDaemonAck,
   markDelivered,
@@ -213,6 +214,27 @@ describe("nack classification (C-6/C-7)", () => {
     expect(answered.state).toBe("reply_received");
     expect(() => markRetry(unknown, { reason: "retry?", now: T3 })).toThrow(
       MessageTransitionError,
+    );
+  });
+});
+
+describe("ack timeout (ACK loss)", () => {
+  it("counts from the last activity, so the daemon ack restarts the clock", () => {
+    const sent = markDispatching(enqueue(fresh(), T1), T1);
+    expect(isAckOverdue(sent, { now: T2, timeout_seconds: 300 })).toBe(false);
+    expect(isAckOverdue(sent, { now: "2026-12-06T00:05:00.000Z", timeout_seconds: 300 })).toBe(
+      false,
+    );
+    expect(isAckOverdue(sent, { now: "2026-12-06T00:05:01.000Z", timeout_seconds: 300 })).toBe(
+      true,
+    );
+
+    const taken = markDaemonAck(sent, "2026-12-06T00:04:00.000Z");
+    expect(isAckOverdue(taken, { now: "2026-12-06T00:08:59.000Z", timeout_seconds: 300 })).toBe(
+      false,
+    );
+    expect(isAckOverdue(taken, { now: "2026-12-06T00:09:00.000Z", timeout_seconds: 300 })).toBe(
+      true,
     );
   });
 });

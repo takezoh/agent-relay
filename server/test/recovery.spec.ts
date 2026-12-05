@@ -9,6 +9,32 @@ import {
   sayHello,
 } from "./helpers.js";
 
+/**
+ * Make one row look as if its dispatch went out long ago (the ACK-loss case).
+ * `updated_at` is what the ack timeout measures (core/messages.ts
+ * isAckOverdue).
+ */
+async function ageDispatch(messageId: string): Promise<void> {
+  await runInDurableObject(routerStub(), (_instance, state) => {
+    state.storage.sql.exec(
+      `UPDATE messages SET updated_at = ? WHERE id = ?`,
+      "2020-01-01T00:00:00.000Z",
+      messageId,
+    );
+  });
+}
+
+function dispatchCount(
+  device: { frames: Record<string, unknown>[] },
+  messageId: string,
+): number {
+  return device.frames.filter(
+    (frame) =>
+      frame.type === "dispatch" &&
+      (frame.message as Record<string, unknown>).message_id === messageId,
+  ).length;
+}
+
 beforeEach(async () => {
   await reset();
 });
@@ -109,6 +135,90 @@ describe("router alarm", () => {
       expect(error.code).toBe("bad_frame");
       expect((await callTool("get_message_status", { message_id: messageId })).state).toBe(
         "dispatching",
+      );
+    } finally {
+      device.close();
+      await device.closed;
+    }
+  });
+
+  it("re-queues and re-sends a dispatching message that never got an ack", async () => {
+    const device = await connectDevice();
+    try {
+      await sayHello(device);
+      const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "ack lost" });
+      const messageId = (sent.message as Record<string, unknown>).message_id as string;
+      const first = await device.nextNewFrame((frame) => frame.type === "dispatch");
+      expect(first.attempt).toBe(1);
+
+      // No ack of any kind, and the dispatch is older than the ack timeout.
+      await ageDispatch(messageId);
+      expect(await runDurableObjectAlarm(routerStub())).toBe(true);
+
+      const second = await device.nextNewFrame(
+        (frame) =>
+          frame.type === "dispatch" &&
+          (frame.message as Record<string, unknown>).message_id === messageId,
+      );
+      expect(second.attempt).toBe(2);
+      const reused = await callTool("get_message_status", { message_id: messageId });
+      // A new attempt clears last_error (markDispatching), as for any retry.
+      expect(reused).toMatchObject({ state: "dispatching", attempts: 2, last_error: null });
+      // The retry reuses the message id, which is what makes the daemon
+      // idempotent (it only repeats the ack if it already sent the message).
+      expect((second.message as Record<string, unknown>).message_id).toBe(messageId);
+
+      // The daemon's orca ack then finishes the message normally.
+      device.send({
+        type: "ack",
+        stage: "orca",
+        message_id: messageId,
+        orca_message_id: "msg_0219ae473770",
+      });
+      await device.nextNewFrame(
+        (frame) => frame.type === "ack_recorded" && frame.stage === "orca",
+      );
+      expect((await callTool("get_message_status", { message_id: messageId })).state).toBe(
+        "delivered",
+      );
+    } finally {
+      device.close();
+      await device.closed;
+    }
+  });
+
+  it("stops at RELAY_MAX_ATTEMPTS and leaves the unacked message unknown", async () => {
+    const device = await connectDevice();
+    try {
+      await sayHello(device);
+      const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "never acked" });
+      const messageId = (sent.message as Record<string, unknown>).message_id as string;
+
+      // attempts 1..5 are re-sent; the 5th overdue row hits the limit.
+      for (let expected = 1; expected <= 5; expected += 1) {
+        const frame = await device.nextNewFrame(
+          (candidate) =>
+            candidate.type === "dispatch" &&
+            (candidate.message as Record<string, unknown>).message_id === messageId,
+        );
+        expect(frame.attempt).toBe(expected);
+        await ageDispatch(messageId);
+        await runDurableObjectAlarm(routerStub());
+      }
+
+      const status = await callTool("get_message_status", { message_id: messageId });
+      expect(status).toMatchObject({
+        state: "unknown",
+        terminal: true,
+        attempts: 5,
+        last_error: "ack_timeout",
+      });
+      // Nothing is sent again, and the router does not pretend it was delivered.
+      expect(dispatchCount(device, messageId)).toBe(5);
+      await runDurableObjectAlarm(routerStub());
+      expect(dispatchCount(device, messageId)).toBe(5);
+      expect((await callTool("get_message_status", { message_id: messageId })).state).toBe(
+        "unknown",
       );
     } finally {
       device.close();

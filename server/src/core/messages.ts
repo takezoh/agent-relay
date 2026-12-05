@@ -52,6 +52,13 @@ export interface MessageRecord {
 export const DEFAULT_TTL_SECONDS = 24 * 60 * 60;
 export const DEFAULT_MAX_ATTEMPTS = 5;
 export const DEFAULT_DISPATCH_BATCH = 20;
+/**
+ * How long a `dispatching` row may stay without any ack before the alarm
+ * re-queues it. It must stay larger than the daemon's own send timeout
+ * (default 120s), otherwise a slow but legitimate CLI run is retried in
+ * parallel.
+ */
+export const DEFAULT_ACK_TIMEOUT_SECONDS = 5 * 60;
 
 export interface NewMessage {
   id: string;
@@ -298,6 +305,22 @@ export function isExpired(
   const now = Date.parse(input.now);
   if (Number.isNaN(created) || Number.isNaN(now)) return false;
   return now - created >= input.ttl_seconds * 1000;
+}
+
+/**
+ * ACK-loss decision: a `dispatching` row whose last activity (`updated_at`) is
+ * older than the ack timeout never got its daemon or orca ack. A daemon-stage
+ * ack refreshes `updated_at`, so the clock restarts when the daemon takes the
+ * frame over.
+ */
+export function isAckOverdue(
+  record: MessageRecord,
+  input: { now: string; timeout_seconds: number },
+): boolean {
+  const updated = Date.parse(record.updated_at);
+  const now = Date.parse(input.now);
+  if (Number.isNaN(updated) || Number.isNaN(now)) return false;
+  return now - updated >= input.timeout_seconds * 1000;
 }
 
 export function expiresAt(record: MessageRecord, ttlSeconds: number): string | null {

@@ -34,6 +34,9 @@ new_sqlite_classes = ["MessageRouter"]
 DEVICE_AUTH = "reject"
 RELAY_TTL_SECONDS = "86400"
 RELAY_MAX_ATTEMPTS = "5"
+# How long a `dispatching` row may go without any ack before the alarm re-queues
+# it. Keep it above the daemon send timeout (default 120s).
+RELAY_ACK_TIMEOUT_SECONDS = "300"
 RELAY_DISPATCH_BATCH = "20"
 
 # Secrets (set with `wrangler secret put`, never in this file):
