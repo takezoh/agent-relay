@@ -1,0 +1,453 @@
+// Package dispatch owns the daemon's message state machine and its outbox.
+//
+// The Durable Object is the authority for message state; the daemon keeps just
+// enough local state to keep three promises:
+//
+//  1. a dispatch frame is never turned into two Orca messages (deduplication
+//     survives a restart, because the outbox is a file);
+//  2. an irreversible send whose result is unknown is recorded as `unknown`
+//     and never retried automatically;
+//  3. a reply is only accepted for a recipient the daemon itself dispatched to
+//     (Local MCP `send_message(reply_to)` is checked against these records).
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/device"
+	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/orca"
+	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/protocol"
+)
+
+// State is a local message state. It is a subset of the Worker's states plus
+// `unknown`, which the daemon owns because only it sees the CLI's fate.
+type State string
+
+// Local states.
+const (
+	StateReceived      State = "received"
+	StateSending       State = "sending"
+	StateDelivered     State = "delivered"
+	StateUnknown       State = "unknown"
+	StateFailed        State = "failed"
+	StateReplyReceived State = "reply_received"
+)
+
+// transitions is the only allowed state graph.
+var transitions = map[State][]State{
+	StateReceived: {StateSending, StateFailed},
+	StateSending:  {StateDelivered, StateUnknown, StateFailed},
+	// A retry needs an explicit dispatch frame from the Worker (failed ->
+	// sending); nothing is retried on a timer.
+	StateFailed: {StateSending, StateReplyReceived},
+	// A reply is evidence that the message did arrive, so it may resolve an
+	// unknown outcome. It never causes a resend.
+	StateUnknown:       {StateReplyReceived},
+	StateDelivered:     {StateReplyReceived},
+	StateReplyReceived: {},
+}
+
+// Errors returned by the engine.
+var (
+	ErrUnknownState      = errors.New("unknown state")
+	ErrIllegalTransition = errors.New("illegal state transition")
+	ErrUnknownReplyTo    = errors.New("reply_to does not match any dispatched message")
+	ErrEmptyContent      = errors.New("content is empty")
+	ErrReplyConflict     = errors.New("a different reply is already recorded")
+)
+
+// CanTransition reports whether from -> to is allowed.
+func CanTransition(from, to State) bool {
+	for _, allowed := range transitions[from] {
+		if allowed == to {
+			return true
+		}
+	}
+	return false
+}
+
+// Transition moves a record to next or fails without changing it.
+func Transition(rec *Record, next State, now time.Time) error {
+	if _, ok := transitions[rec.State]; !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownState, rec.State)
+	}
+	if !CanTransition(rec.State, next) {
+		return fmt.Errorf("%w: %s -> %s", ErrIllegalTransition, rec.State, next)
+	}
+	rec.State = next
+	rec.UpdatedAt = now
+	return nil
+}
+
+// Reply is a bot's answer, accepted only for a dispatched message.
+type Reply struct {
+	OrcaMessageID string    `json:"orca_message_id,omitempty"`
+	Body          string    `json:"body"`
+	FromHandle    string    `json:"from_handle,omitempty"`
+	Kind          string    `json:"kind,omitempty"`
+	ReceivedAt    time.Time `json:"received_at"`
+}
+
+// Record is one outbound message and everything the daemon knows about it.
+//
+// The three ids are kept together so a replay can be recognised:
+//
+//	IdempotencyKey (Worker's key, defaults to MessageID)
+//	  -> MessageID (the Worker's message id, the record key)
+//	  -> OrcaMessageID / RequestID (what Orca returns and echoes on the reply)
+type Record struct {
+	MessageID      string    `json:"message_id"`
+	IdempotencyKey string    `json:"idempotency_key,omitempty"`
+	BotID          string    `json:"bot_id,omitempty"`
+	BotName        string    `json:"bot_name,omitempty"`
+	Subject        string    `json:"subject,omitempty"`
+	Body           string    `json:"body,omitempty"`
+	ReplyTo        string    `json:"reply_to,omitempty"`
+	State          State     `json:"state"`
+	Attempts       int       `json:"attempts"`
+	OrcaMessageID  string    `json:"orca_message_id,omitempty"`
+	RequestID      string    `json:"request_id,omitempty"`
+	Reply          *Reply    `json:"reply,omitempty"`
+	LastError      string    `json:"last_error,omitempty"`
+	LastCode       string    `json:"last_code,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// Key returns the correlation key Orca echoes on the reply.
+func (r *Record) Key() string {
+	if r.RequestID != "" {
+		return r.RequestID
+	}
+	return r.MessageID
+}
+
+// Clone copies the record so callers cannot mutate stored state by accident.
+func (r *Record) Clone() *Record {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if r.Reply != nil {
+		reply := *r.Reply
+		out.Reply = &reply
+	}
+	return &out
+}
+
+// Outcome is what the engine produced for one dispatch frame.
+type Outcome struct {
+	// Frame is the protocol frame to send back (protocol.Ack or
+	// protocol.Nack), or nil when the frame was ignored.
+	Frame any
+	// Ack and Nack are typed views of Frame.
+	Ack  *protocol.Ack
+	Nack *protocol.Nack
+	// DryRunArgs is set instead of sending when the engine is in dry-run mode.
+	DryRunArgs []string
+	// Record is the stored record after handling.
+	Record *Record
+	// Duplicate reports that this frame was already delivered and only the
+	// ack was repeated.
+	Duplicate bool
+	// Err is a local persistence problem. It does not change the frame: an
+	// ack means Orca accepted the message even if the outbox could not be
+	// written.
+	Err error
+}
+
+// Engine handles dispatch frames and accepted replies.
+type Engine struct {
+	// Resolve re-reads `orca bot list` and pins the target (never a cached
+	// name). Required.
+	Resolve func(ctx context.Context, botID, botName string) (orca.Bot, error)
+	// Send invokes `orca orchestration send` and classifies the outcome.
+	Send func(ctx context.Context, req orca.SendRequest) (orca.SendResult, error)
+	// Store is the outbox. Required.
+	Store Store
+	// SelfBotID is this device's own bot UUID.
+	SelfBotID string
+	// DryRun plans the call without running the CLI and without persisting.
+	DryRun bool
+	// ReplyHint appends the reply contract to the outgoing body. It is how a
+	// bot learns the `reply_to` value for the Local MCP tool. Nil disables it.
+	ReplyHint func(rec *Record) string
+	// Now is injectable for tests.
+	Now func() time.Time
+}
+
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}
+
+// HandleDispatch validates one `dispatch` frame, resolves the recipient anew,
+// sends it through Orca and returns the frame to answer with.
+func (e *Engine) HandleDispatch(ctx context.Context, frame protocol.Inbound) Outcome {
+	if frame.Type != protocol.TypeDispatch {
+		return Outcome{}
+	}
+	if e.Store == nil {
+		return nackOutcome("", "daemon has no outbox", "internal_error")
+	}
+	msg := protocol.Message{}
+	if frame.Message != nil {
+		msg = *frame.Message
+	}
+	messageID := strings.TrimSpace(msg.MessageID)
+	if messageID == "" {
+		return nackOutcome("", "frame has no message_id", "invalid_frame")
+	}
+
+	now := e.now()
+	if existing, ok := e.Store.Get(messageID); ok {
+		switch existing.State {
+		case StateDelivered, StateReplyReceived:
+			// Already sent: repeat the ack so the Worker can move on. This is
+			// the duplicate-prevention path and it survives a restart.
+			ack := protocol.NewAck(messageID, existing.OrcaMessageID)
+			return Outcome{Frame: ack, Ack: &ack, Record: existing, Duplicate: true}
+		case StateSending:
+			return nackOutcome(messageID, "another attempt for this message is in flight", "in_flight")
+		case StateUnknown:
+			return nackOutcome(messageID, "a previous attempt has an unknown outcome; not resending automatically", "unknown_outcome")
+		case StateFailed, StateReceived:
+			if err := Transition(existing, StateSending, now); err != nil {
+				return nackOutcome(messageID, err.Error(), "illegal_transition")
+			}
+			return e.send(ctx, existing, now)
+		default:
+			return nackOutcome(messageID, "unrecognised record state "+string(existing.State), "unknown_state")
+		}
+	}
+
+	rec := &Record{
+		MessageID:      messageID,
+		IdempotencyKey: firstNonEmpty(msg.IdempotencyKey, messageID),
+		BotID:          strings.TrimSpace(msg.BotID),
+		BotName:        strings.TrimSpace(msg.BotName),
+		Subject:        msg.Subject,
+		Body:           msg.Body,
+		ReplyTo:        msg.ReplyTo,
+		State:          StateReceived,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := Transition(rec, StateSending, now); err != nil {
+		return nackOutcome(messageID, err.Error(), "illegal_transition")
+	}
+	return e.send(ctx, rec, now)
+}
+
+func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
+	if strings.TrimSpace(rec.Body) == "" {
+		rec.State = StateFailed
+		rec.LastCode = "empty_body"
+		rec.LastError = "the message has no body"
+		rec.UpdatedAt = now
+		return e.persistNack(rec, "the message has no body", "empty_body")
+	}
+
+	bot, err := e.Resolve(ctx, rec.BotID, rec.BotName)
+	if err != nil {
+		// Nothing was sent: the record goes back to failed so a later frame
+		// with a corrected recipient (or the bot reappearing) can retry.
+		rec.State = StateFailed
+		rec.LastCode = resolveCode(err)
+		rec.LastError = err.Error()
+		rec.UpdatedAt = now
+		return e.persistNack(rec, err.Error(), resolveCode(err))
+	}
+	rec.BotID = bot.ID
+	rec.BotName = bot.Name
+
+	body := rec.Body
+	if hint := e.replyHint(rec); hint != "" && !strings.Contains(body, hint) {
+		body = strings.TrimRight(body, "\n") + "\n\n" + hint
+	}
+	req := orca.SendRequest{BotUUID: bot.ID, Subject: rec.Subject, Body: body}
+	if strings.TrimSpace(req.Subject) == "" {
+		req.Subject = "Muse: " + rec.MessageID
+	}
+	if e.DryRun {
+		return Outcome{
+			Record:     rec,
+			DryRunArgs: dryRunArgs(bot.ID, req.Subject, e.SelfBotID),
+		}
+	}
+
+	rec.Attempts++
+	result, sendErr := e.Send(ctx, req)
+	switch orca.OutcomeOf(sendErr) {
+	case orca.OutcomeDelivered:
+		rec.OrcaMessageID = result.MessageID
+		rec.RequestID = result.MessageID
+		rec.LastCode = ""
+		rec.LastError = ""
+		if err := Transition(rec, StateDelivered, now); err != nil {
+			return nackOutcome(rec.MessageID, err.Error(), "illegal_transition")
+		}
+		ack := protocol.NewAck(rec.MessageID, rec.OrcaMessageID)
+		out := Outcome{Frame: ack, Ack: &ack, Record: rec}
+		out.Err = e.persist(rec)
+		return out
+
+	case orca.OutcomeUnknown:
+		// The CLI may or may not have delivered. Record it, refuse automatic
+		// retries, and let later evidence (a reply) resolve it.
+		rec.State = StateUnknown
+		rec.LastCode = codeOf(sendErr)
+		rec.LastError = errText(sendErr)
+		rec.UpdatedAt = now
+		return e.persistNack(rec, errText(sendErr), "unknown_outcome")
+
+	default: // refused: Orca stated that it did not accept the message
+		rec.State = StateFailed
+		rec.LastCode = codeOf(sendErr)
+		rec.LastError = errText(sendErr)
+		rec.UpdatedAt = now
+		return e.persistNack(rec, errText(sendErr), rec.LastCode)
+	}
+}
+
+func (e *Engine) replyHint(rec *Record) string {
+	if e.ReplyHint == nil {
+		return ""
+	}
+	return e.ReplyHint(rec)
+}
+
+// ReplyOutcome is the result of accepting a bot reply.
+type ReplyOutcome struct {
+	Record    *Record
+	Duplicate bool
+}
+
+// RecordReply accepts `send_message(reply_to=..., content=...)` from a bot.
+// A reply_to that the daemon never dispatched to is refused.
+func (e *Engine) RecordReply(ctx context.Context, replyTo, content, kind string) (ReplyOutcome, error) {
+	replyTo = strings.TrimSpace(replyTo)
+	if replyTo == "" {
+		return ReplyOutcome{}, ErrUnknownReplyTo
+	}
+	if e.Store == nil {
+		return ReplyOutcome{}, errors.New("daemon has no outbox")
+	}
+	return e.recordReply(ctx, replyTo, &Reply{Kind: kind, ReceivedAt: e.now()}, content)
+}
+
+// recordReply applies a reply to the record behind lookup (an id or token).
+func (e *Engine) recordReply(_ context.Context, lookup string, reply *Reply, content string) (ReplyOutcome, error) {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return ReplyOutcome{}, ErrEmptyContent
+	}
+	rec, ok := e.Store.FindByReplyTo(strings.TrimSpace(lookup))
+	if !ok {
+		return ReplyOutcome{}, fmt.Errorf("%w: %q", ErrUnknownReplyTo, lookup)
+	}
+	now := e.now()
+	if rec.State == StateReplyReceived {
+		if rec.Reply != nil && rec.Reply.Body == content {
+			return ReplyOutcome{Record: rec, Duplicate: true}, nil
+		}
+		return ReplyOutcome{}, ErrReplyConflict
+	}
+	if err := Transition(rec, StateReplyReceived, now); err != nil {
+		return ReplyOutcome{}, err
+	}
+	reply.Body = content
+	if reply.ReceivedAt.IsZero() {
+		reply.ReceivedAt = now
+	}
+	rec.Reply = reply
+	rec.UpdatedAt = now
+	if err := e.Store.Put(rec); err != nil {
+		return ReplyOutcome{Record: rec}, fmt.Errorf("outbox: %w", err)
+	}
+	return ReplyOutcome{Record: rec}, nil
+}
+
+// PendingReplies lists delivered records that have no reply yet, oldest first.
+func (e *Engine) PendingReplies() []*Record {
+	if e.Store == nil {
+		return nil
+	}
+	var out []*Record
+	for _, rec := range e.Store.List() {
+		if rec.State == StateDelivered && rec.Reply == nil {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func (e *Engine) persist(rec *Record) error {
+	if err := e.Store.Put(rec); err != nil {
+		return fmt.Errorf("outbox: %w", err)
+	}
+	return nil
+}
+
+func (e *Engine) persistNack(rec *Record, reason, code string) Outcome {
+	n := protocol.NewNack(rec.MessageID, reason, code)
+	out := Outcome{Frame: n, Nack: &n, Record: rec}
+	out.Err = e.persist(rec)
+	return out
+}
+
+func nackOutcome(messageID, reason, code string) Outcome {
+	n := protocol.NewNack(messageID, reason, code)
+	return Outcome{Frame: n, Nack: &n}
+}
+
+func dryRunArgs(botID, subject, selfBotID string) []string {
+	args := []string{"orchestration", "send", "--to", "bot:" + botID, "--type", "question", "--subject", subject, "--body-file", "-", "--json"}
+	if selfBotID != "" && strings.EqualFold(selfBotID, botID) {
+		args = append(args, "--chat", "new")
+	}
+	return args
+}
+
+func resolveCode(err error) string {
+	switch {
+	case errors.Is(err, device.ErrBotNotFound):
+		return "bot_not_found"
+	case errors.Is(err, device.ErrAmbiguousBot):
+		return "ambiguous_bot"
+	case errors.Is(err, device.ErrMissingTarget):
+		return "missing_target"
+	default:
+		return "bot_list_failed"
+	}
+}
+
+func codeOf(err error) string {
+	var sendErr *orca.SendError
+	if errors.As(err, &sendErr) && sendErr.Code != "" {
+		return sendErr.Code
+	}
+	return "send_failed"
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

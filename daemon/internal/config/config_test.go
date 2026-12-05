@@ -1,0 +1,188 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func env(m map[string]string) func(string) string {
+	return func(key string) string { return m[key] }
+}
+
+func TestSecretNeverPrints(t *testing.T) {
+	token := Token{ClientID: NewSecret("client-id-value"), ClientSecret: NewSecret("super-secret-value")}
+	rendered := fmt.Sprintf("%v %+v %#v %s", token.ClientSecret, token.ClientSecret, token.ClientSecret, token.ClientSecret.Value())
+	if strings.Contains(rendered, "super-secret-value") && !strings.HasSuffix(rendered, "super-secret-value") {
+		t.Fatalf("secret leaked through fmt: %s", rendered)
+	}
+	// Value() is the only way to read it.
+	if token.ClientSecret.Value() != "super-secret-value" {
+		t.Fatal("Value() must return the secret")
+	}
+	if token.ClientSecret.String() != "[redacted]" {
+		t.Fatalf("String() = %q", token.ClientSecret.String())
+	}
+	raw, err := json.Marshal(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "super-secret-value") || strings.Contains(string(raw), "client-id-value") {
+		t.Fatalf("secret leaked through JSON: %s", raw)
+	}
+	if strings.Contains(fmt.Sprintf("%v", token.ClientSecret), "super") {
+		t.Fatalf("secret leaked through %%v: %s", token.ClientSecret)
+	}
+}
+
+func TestLoadDefaultsAndEnv(t *testing.T) {
+	cfg, err := Load(Flags{}, env(map[string]string{
+		EnvURL:          "wss://bridge.example.com/ws/device",
+		EnvClientID:     "id",
+		EnvClientSecret: "secret",
+		EnvStateDir:     "/tmp/bridge-state",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MCPAddr != DefaultMCPAddr {
+		t.Fatalf("MCPAddr = %q", cfg.MCPAddr)
+	}
+	if cfg.Heartbeat != DefaultHeartbeat || cfg.SendTimeout != DefaultSendTimeout {
+		t.Fatalf("defaults not applied: %+v", cfg)
+	}
+	if cfg.TokenSource != "environment" {
+		t.Fatalf("TokenSource = %q", cfg.TokenSource)
+	}
+	if cfg.MCPTokenPath != filepath.Join("/tmp/bridge-state", DefaultMCPTokenName) {
+		t.Fatalf("MCPTokenPath = %q", cfg.MCPTokenPath)
+	}
+	if cfg.ToolName != DefaultToolName {
+		t.Fatalf("ToolName = %q", cfg.ToolName)
+	}
+}
+
+func TestFlagsWinOverEnvironment(t *testing.T) {
+	cfg, err := Load(Flags{
+		URL:        "ws://127.0.0.1:8787",
+		DeviceName: "flag-device",
+		MCPAddr:    "127.0.0.1:9999",
+		Heartbeat:  5 * time.Second,
+	}, env(map[string]string{
+		EnvURL:        "wss://env.example/ws/device",
+		EnvDeviceName: "env-device",
+		EnvMCPAddr:    "127.0.0.1:1111",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DeviceName != "flag-device" || cfg.MCPAddr != "127.0.0.1:9999" || cfg.Heartbeat != 5*time.Second {
+		t.Fatalf("flags did not win: %+v", cfg)
+	}
+	if cfg.WorkerURL != "ws://127.0.0.1:8787/ws/device" {
+		t.Fatalf("default path not added: %q", cfg.WorkerURL)
+	}
+}
+
+func TestLoadRejectsBadSettings(t *testing.T) {
+	cases := []struct {
+		name string
+		vals map[string]string
+		want string
+	}{
+		{"missing url", map[string]string{}, EnvURL},
+		{"http url", map[string]string{EnvURL: "https://example.com/ws"}, "wss"},
+		{"half token", map[string]string{EnvURL: "wss://x/y", EnvClientID: "id"}, "together"},
+		{"bad self bot", map[string]string{EnvURL: "wss://x/y", EnvSelfBotID: "Developer"}, "UUID"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(Flags{}, env(tc.vals))
+			if err == nil {
+				t.Fatalf("expected an error mentioning %q", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsNonLoopbackMCPAddr(t *testing.T) {
+	_, err := Load(Flags{MCPAddr: "0.0.0.0:8765"}, env(map[string]string{EnvURL: "wss://x/y"}))
+	if err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("expected a loopback error, got %v", err)
+	}
+}
+
+func TestLoadTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token.json")
+	if err := os.WriteFile(path, []byte(`{"client_id":"file-id","client_secret":"file-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(Flags{TokenFile: path, URL: "wss://x/y"}, env(nil))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Token.Present() || cfg.Token.ClientSecret.Value() != "file-secret" {
+		t.Fatalf("token not loaded: %+v", cfg)
+	}
+	if !strings.HasPrefix(cfg.TokenSource, "file:") {
+		t.Fatalf("TokenSource = %q", cfg.TokenSource)
+	}
+}
+
+func TestLoadTokenFileTooOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token.json")
+	if err := os.WriteFile(path, []byte(`{"client_id":"a","client_secret":"b"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(Flags{TokenFile: path, URL: "wss://x/y"}, env(nil))
+	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("expected a permissions error, got %v", err)
+	}
+}
+
+func TestLoadTokenFileAndEnvConflict(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token.json")
+	if err := os.WriteFile(path, []byte(`{"client_id":"a","client_secret":"b"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(Flags{TokenFile: path, URL: "wss://x/y"}, env(map[string]string{
+		EnvClientID: "id", EnvClientSecret: "secret",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("expected an ambiguity error, got %v", err)
+	}
+}
+
+func TestNormalizeWorkerURL(t *testing.T) {
+	if got := NormalizeWorkerURL("wss://bridge.example.com"); got != "wss://bridge.example.com/ws/device" {
+		t.Fatalf("got %q", got)
+	}
+	if got := NormalizeWorkerURL("wss://bridge.example.com/custom"); got != "wss://bridge.example.com/custom" {
+		t.Fatalf("path must be preserved: %q", got)
+	}
+}
+
+func TestIsUUID(t *testing.T) {
+	if !IsUUID("c915bfa1-c423-4deb-96f3-3552d45f0222") {
+		t.Fatal("valid UUID rejected")
+	}
+	for _, bad := range []string{"", "Developer", "c915bfa1-c423-4deb-96f3-3552d45f022", "c915bfa1-c423-4deb-96f3-3552d45f022z"} {
+		if IsUUID(bad) {
+			t.Fatalf("%q accepted as a UUID", bad)
+		}
+	}
+}

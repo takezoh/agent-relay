@@ -1,0 +1,323 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  AccessJwtError,
+  clearAccessJwksCache,
+  createAccessJwtVerifier,
+  parseAccessJwt,
+} from "../src/access-jwt.js";
+import { fetchAs } from "./helpers.js";
+
+const TEAM = "jwt-test.cloudflareaccess.com";
+const AUD = "aud-jwt";
+const KID = "test-kid-1";
+const ORIGIN = `https://${TEAM}`;
+
+interface JwkWithKid extends JsonWebKey {
+  kid?: string;
+}
+
+interface KeyMaterial {
+  privateKey: CryptoKey;
+  jwk: JwkWithKid;
+}
+
+function b64url(data: Uint8Array | string): string {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function generateKey(kid: string): Promise<KeyMaterial> {
+  const pair = (await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const jwk = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JwkWithKid;
+  jwk.kid = kid;
+  jwk.alg = "RS256";
+  jwk.use = "sig";
+  return { privateKey: pair.privateKey, jwk };
+}
+
+async function signToken(
+  key: KeyMaterial,
+  claims: Record<string, unknown>,
+  options: { kid?: string; alg?: string } = {},
+): Promise<string> {
+  const header = { alg: options.alg ?? "RS256", kid: options.kid ?? KID, typ: "JWT" };
+  const signingInput = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(claims))}`;
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    key.privateKey,
+    new TextEncoder().encode(signingInput),
+  );
+  return `${signingInput}.${b64url(new Uint8Array(signature))}`;
+}
+
+function claimsAt(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    iss: ORIGIN,
+    aud: [AUD],
+    iat: now,
+    nbf: now - 1,
+    exp: now + 300,
+    common_name: "service-token-1",
+    type: "app",
+    ...overrides,
+  };
+}
+
+/**
+ * Outbound fetch is patched in the test isolate: the Worker under test shares
+ * the isolate, so this stands in for the Access JWKS endpoint without touching
+ * the network. `@cloudflare/vitest-plugin` 1.10.3 no longer exports `fetchMock`.
+ */
+type OutboundHandler = (url: string) => Response;
+
+const outbound = new Map<string, OutboundHandler>();
+let originalFetch: typeof fetch;
+
+function patchOutbound(): void {
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    for (const [prefix, handler] of outbound) {
+      if (url.startsWith(prefix)) return Promise.resolve(handler(url));
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+}
+
+function mockJwks(keys: JwkWithKid[], origin = ORIGIN): void {
+  outbound.set(origin, () =>
+    new Response(JSON.stringify({ keys }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+}
+
+function mockJwksFailure(status: number, origin = ORIGIN): void {
+  outbound.set(origin, () => new Response("boom", { status }));
+}
+
+let primary: KeyMaterial;
+
+beforeAll(async () => {
+  primary = await generateKey(KID);
+});
+
+beforeEach(() => {
+  clearAccessJwksCache();
+  outbound.clear();
+  patchOutbound();
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  outbound.clear();
+});
+
+async function verifier() {
+  return createAccessJwtVerifier({ teamDomain: TEAM, audience: AUD });
+}
+
+async function expectAccessError(promise: Promise<unknown>, code: string): Promise<void> {
+  let caught: unknown;
+  try {
+    await promise;
+    caught = undefined;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught, `expected rejection with ${code}`).toBeInstanceOf(AccessJwtError);
+  expect((caught as AccessJwtError).code).toBe(code);
+}
+
+describe("Access JWT verification", () => {
+  it("accepts a token signed by the team key and returns the service token id", async () => {
+    mockJwks([primary.jwk]);
+    const jwt = await signToken(primary, claimsAt());
+    const identity = await (await verifier())(jwt);
+    expect(identity).toEqual({ clientId: "service-token-1", via: "access-jwt" });
+  });
+
+  it("falls back to email, then sub, for a user token", async () => {
+    mockJwks([primary.jwk]);
+    const withEmail = await signToken(primary, claimsAt({ common_name: undefined, email: "a@b.c" }));
+    expect((await (await verifier())(withEmail)).clientId).toBe("a@b.c");
+
+    clearAccessJwksCache();
+    mockJwks([primary.jwk]);
+    const withSub = await signToken(
+      primary,
+      claimsAt({ common_name: undefined, email: undefined, sub: "user-uuid" }),
+    );
+    expect((await (await verifier())(withSub)).clientId).toBe("user-uuid");
+  });
+
+  it("rejects a wrong audience", async () => {
+    mockJwks([primary.jwk]);
+    const jwt = await signToken(primary, claimsAt({ aud: ["someone-else"] }));
+    await expectAccessError((await verifier())(jwt), "wrong_audience");
+  });
+
+  it("rejects a wrong issuer", async () => {
+    mockJwks([primary.jwk]);
+    const jwt = await signToken(primary, claimsAt({ iss: "https://evil.example.com" }));
+    await expectAccessError((await verifier())(jwt), "wrong_issuer");
+  });
+
+  it("rejects an expired token and a token that is not valid yet", async () => {
+    mockJwks([primary.jwk]);
+    const now = Math.floor(Date.now() / 1000);
+    const expired = await signToken(primary, claimsAt({ exp: now - 120, iat: now - 600 }));
+    await expectAccessError((await verifier())(expired), "expired_token");
+
+    const future = await signToken(primary, claimsAt({ nbf: now + 600, exp: now + 900 }));
+    await expectAccessError((await verifier())(future), "not_yet_valid");
+  });
+
+  it("rejects a bad signature even when the claims are valid", async () => {
+    mockJwks([primary.jwk]);
+    const impostor = await generateKey(KID);
+    const jwt = await signToken(impostor, claimsAt(), { kid: KID });
+    await expectAccessError((await verifier())(jwt), "bad_signature");
+  });
+
+  it("rejects a token whose signature was tampered with", async () => {
+    mockJwks([primary.jwk]);
+    const jwt = await signToken(primary, claimsAt());
+    const tampered = `${jwt.slice(0, -4)}AAAA`;
+    await expectAccessError((await verifier())(tampered), "bad_signature");
+  });
+
+  it("rejects unsupported algorithms and missing ids", async () => {
+    mockJwks([primary.jwk]);
+    await expectAccessError(
+      (await verifier())(await signToken(primary, claimsAt(), { alg: "none" })),
+      "unsupported_algorithm",
+    );
+    await expectAccessError((await verifier())("not-a-jwt"), "malformed_token");
+  });
+
+  it("refetches once for a rotated key and refuses unknown kids", async () => {
+    mockJwks([primary.jwk]);
+    const rotated = await generateKey("test-kid-2");
+    const rotateJwt = await signToken(rotated, claimsAt(), { kid: "test-kid-2" });
+
+    // First call warms the cache with the old key, then rotation is picked up.
+    await (await verifier())(await signToken(primary, claimsAt()));
+    mockJwks([primary.jwk, rotated.jwk]);
+    expect((await (await verifier())(rotateJwt)).clientId).toBe("service-token-1");
+
+    clearAccessJwksCache();
+    mockJwks([primary.jwk]);
+    const unknownKid = await signToken(primary, claimsAt(), { kid: "nope" });
+    await expectAccessError((await verifier())(unknownKid), "unknown_key");
+  });
+
+  it("reports an unreachable or empty JWKS", async () => {
+    mockJwksFailure(500);
+    const jwt = await signToken(primary, claimsAt());
+    await expectAccessError((await verifier())(jwt), "jwks_unreachable");
+
+    clearAccessJwksCache();
+    mockJwks([]);
+    await expectAccessError((await verifier())(jwt), "jwks_empty");
+  });
+
+  it("parses the JWT segments without trusting them", async () => {
+    const jwt = await signToken(primary, claimsAt());
+    const parsed = parseAccessJwt(jwt);
+    expect(parsed.header.kid).toBe(KID);
+    expect(parsed.claims.iss).toBe(ORIGIN);
+    expect(parsed.signature.length).toBeGreaterThan(0);
+  });
+});
+
+describe("worker boundary with Access JWT", () => {
+  const accessEnv = {
+    DEVICE_AUTH: "access-jwt" as const,
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCESS_AUD: AUD,
+  };
+
+  function initializeRequest(headers: Record<string, string> = {}) {
+    return {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    } satisfies RequestInit;
+  }
+
+  it("accepts a valid Access JWT", async () => {
+    mockJwks([primary.jwk]);
+    const jwt = await signToken(primary, claimsAt());
+    const response = await fetchAs("/mcp", initializeRequest({ "cf-access-jwt-assertion": jwt }), accessEnv);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { result: { serverInfo: { name: string } } };
+    expect(body.result.serverInfo.name).toBe("muse-orca-bridge");
+  });
+
+  it("refuses a missing, expired or wrongly-audienced JWT", async () => {
+    mockJwks([primary.jwk]);
+    const missing = await fetchAs("/mcp", initializeRequest(), accessEnv);
+    expect(missing.status).toBe(401);
+
+    const now = Math.floor(Date.now() / 1000);
+    const expired = await signToken(primary, claimsAt({ exp: now - 120 }));
+    const denied = await fetchAs(
+      "/mcp",
+      initializeRequest({ "cf-access-jwt-assertion": expired }),
+      accessEnv,
+    );
+    expect(denied.status).toBe(403);
+    const body = (await denied.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("invalid_access_jwt");
+
+    const wrongAud = await signToken(primary, claimsAt({ aud: ["other"] }));
+    const deniedAud = await fetchAs(
+      "/mcp",
+      initializeRequest({ "cf-access-jwt-assertion": wrongAud }),
+      accessEnv,
+    );
+    expect(deniedAud.status).toBe(403);
+  });
+
+  it("refuses access-jwt mode when the team domain or AUD is missing", async () => {
+    const jwt = await signToken(primary, claimsAt());
+    const response = await fetchAs(
+      "/mcp",
+      initializeRequest({ "cf-access-jwt-assertion": jwt }),
+      { DEVICE_AUTH: "access-jwt", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "" },
+    );
+    expect(response.status).toBe(401);
+    const body = (await response.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("device_auth_unconfigured");
+  });
+
+  it("refuses stub credentials when DEVICE_AUTH is reject", async () => {
+    const response = await fetchAs(
+      "/mcp",
+      initializeRequest({
+        "cf-access-client-id": "test-client-id",
+        "cf-access-client-secret": "test-client-secret",
+      }),
+      { DEVICE_AUTH: "reject" },
+    );
+    expect(response.status).toBe(401);
+    const body = (await response.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("device_auth_unconfigured");
+  });
+});

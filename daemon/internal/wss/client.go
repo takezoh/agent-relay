@@ -1,0 +1,397 @@
+// Package wss is the daemon's WebSocket client for the Worker.
+//
+// One connection at a time. It reconnects with exponential backoff and jitter,
+// sends a hello frame on open, keeps the link alive with protocol pings, and
+// stops for good when the credential is rejected (design: 失効時は終了, since a
+// revoked Service Token will not start working again by retrying).
+package wss
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/protocol"
+)
+
+// Errors that stop the reconnect loop.
+var (
+	// ErrUnauthorized means the Worker rejected the Service Token (401/403 or
+	// a policy-violation close). Retrying cannot fix it; the operator must.
+	ErrUnauthorized = errors.New("worker rejected the device credential")
+	// ErrNotConnected means Send was called while the socket is down.
+	ErrNotConnected = errors.New("not connected to the worker")
+)
+
+// Conn is the socket surface the client needs; tests substitute a fake.
+type Conn interface {
+	Read(ctx context.Context) ([]byte, error)
+	Write(ctx context.Context, data []byte) error
+	Ping(ctx context.Context) error
+	Close(code websocket.StatusCode, reason string) error
+}
+
+// Dialer opens one connection.
+type Dialer func(ctx context.Context, url string, headers http.Header) (Conn, error)
+
+// StatusError reports an HTTP status from the upgrade request.
+type StatusError struct {
+	Code int
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("handshake returned HTTP %d", e.Code) }
+
+// Options configures a Client.
+type Options struct {
+	URL     string
+	Headers http.Header
+	// Hello builds the frame sent immediately after each open.
+	Hello func(ctx context.Context) (protocol.Hello, error)
+	// OnFrame handles one inbound frame and may return a frame to answer with.
+	OnFrame func(ctx context.Context, frame protocol.Inbound) (any, error)
+
+	Heartbeat    time.Duration
+	PingTimeout  time.Duration
+	WriteTimeout time.Duration
+
+	BaseDelay time.Duration
+	MaxDelay  time.Duration
+	// Jitter spreads retries; it receives the raw delay and returns the delay
+	// to actually wait for. Nil uses +-20%.
+	Jitter func(time.Duration) time.Duration
+
+	// Dial is injectable. Nil uses the real WebSocket dialer.
+	Dial Dialer
+	// Log receives connection events. Nil discards them.
+	Log func(format string, args ...any)
+}
+
+// Client owns the connection and the reconnect loop.
+type Client struct {
+	opts Options
+	dial Dialer
+	log  func(string, ...any)
+
+	mu   sync.Mutex
+	conn Conn
+}
+
+// New validates the options and returns a client.
+func New(opts Options) (*Client, error) {
+	if strings.TrimSpace(opts.URL) == "" {
+		return nil, errors.New("worker URL is empty")
+	}
+	if opts.Hello == nil {
+		return nil, errors.New("hello builder is required")
+	}
+	if opts.Heartbeat <= 0 {
+		opts.Heartbeat = 30 * time.Second
+	}
+	if opts.PingTimeout <= 0 {
+		opts.PingTimeout = 10 * time.Second
+	}
+	if opts.WriteTimeout <= 0 {
+		opts.WriteTimeout = 15 * time.Second
+	}
+	if opts.BaseDelay <= 0 {
+		opts.BaseDelay = time.Second
+	}
+	if opts.MaxDelay <= 0 {
+		opts.MaxDelay = 60 * time.Second
+	}
+	if opts.Jitter == nil {
+		opts.Jitter = defaultJitter
+	}
+	logf := opts.Log
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	dial := opts.Dial
+	if dial == nil {
+		dial = DefaultDialer
+	}
+	if opts.Headers == nil {
+		opts.Headers = http.Header{}
+	}
+	return &Client{opts: opts, dial: dial, log: logf}, nil
+}
+
+// Run connects and reconnects until ctx is cancelled or the credential is
+// rejected. The returned error is ctx.Err() on shutdown.
+func (c *Client) Run(ctx context.Context) error {
+	attempt := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		started := time.Now()
+		err := c.connectOnce(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, ErrUnauthorized) {
+			c.log("device credential rejected; not retrying: %v", err)
+			return ErrUnauthorized
+		}
+		if err != nil {
+			c.log("connection closed: %v", err)
+		}
+		if time.Since(started) >= 30*time.Second {
+			attempt = 0
+		}
+		attempt++
+		delay := Backoff(attempt, c.opts.BaseDelay, c.opts.MaxDelay, c.opts.Jitter)
+		c.log("reconnecting in %s", delay.Round(time.Millisecond))
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// Backoff computes the wait before attempt number `attempt` (1-based).
+func Backoff(attempt int, base, max time.Duration, jitter func(time.Duration) time.Duration) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt > 16 {
+		attempt = 16
+	}
+	delay := base
+	for i := 1; i < attempt; i++ {
+		delay *= 2
+		if delay >= max {
+			delay = max
+			break
+		}
+	}
+	if delay > max {
+		delay = max
+	}
+	if jitter != nil {
+		delay = jitter(delay)
+	}
+	if delay < 0 {
+		return 0
+	}
+	if delay > max {
+		return max
+	}
+	return delay
+}
+
+func defaultJitter(d time.Duration) time.Duration {
+	spread := int64(d) / 5 // +-20%
+	if spread <= 0 {
+		return d
+	}
+	offset := rand.Int64N(2*spread+1) - spread
+	return d + time.Duration(offset)
+}
+
+// Send writes one frame on the current connection. Safe to call from other
+// goroutines (the reply poller uses it).
+func (c *Client) Send(frame any) error {
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return fmt.Errorf("encode frame: %w", err)
+	}
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil {
+		return ErrNotConnected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), c.opts.WriteTimeout)
+	defer cancel()
+	if err := conn.Write(ctx, raw); err != nil {
+		return fmt.Errorf("write frame: %w", err)
+	}
+	return nil
+}
+
+// Connected reports whether a socket is currently open.
+func (c *Client) Connected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn != nil
+}
+
+func (c *Client) connectOnce(ctx context.Context) error {
+	conn, err := c.dial(ctx, c.opts.URL, c.opts.Headers)
+	if err != nil {
+		if isUnauthorized(err) {
+			return fmt.Errorf("%w: %v", ErrUnauthorized, err)
+		}
+		return fmt.Errorf("dial: %w", err)
+	}
+	c.setConn(conn)
+	defer func() {
+		c.setConn(nil)
+		_ = conn.Close(websocket.StatusNormalClosure, "daemon reconnecting")
+	}()
+
+	c.log("connected to %s", c.opts.URL)
+
+	hello, err := c.opts.Hello(ctx)
+	if err != nil {
+		return fmt.Errorf("hello: %w", err)
+	}
+	if err := c.writeJSON(ctx, conn, hello); err != nil {
+		return fmt.Errorf("hello: %w", err)
+	}
+
+	hbCtx, stopHeartbeat := context.WithCancel(ctx)
+	defer stopHeartbeat()
+	heartbeatErr := make(chan error, 1)
+	go c.heartbeat(hbCtx, conn, heartbeatErr)
+
+	readErr := make(chan error, 1)
+	go func() { readErr <- c.readLoop(ctx, conn) }()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-heartbeatErr:
+		return err
+	case err := <-readErr:
+		return err
+	}
+}
+
+func (c *Client) heartbeat(ctx context.Context, conn Conn, out chan<- error) {
+	ticker := time.NewTicker(c.opts.Heartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(ctx, c.opts.PingTimeout)
+			err := conn.Ping(pingCtx)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				_ = conn.Close(websocket.StatusPolicyViolation, "heartbeat failed")
+				out <- fmt.Errorf("heartbeat: %w", err)
+				return
+			}
+		}
+	}
+}
+
+func (c *Client) readLoop(ctx context.Context, conn Conn) error {
+	for {
+		raw, err := conn.Read(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if isUnauthorized(err) {
+				return fmt.Errorf("%w: %v", ErrUnauthorized, err)
+			}
+			return fmt.Errorf("read: %w", err)
+		}
+		var frame protocol.Inbound
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			c.log("ignoring frame that is not JSON: %v", err)
+			continue
+		}
+		if c.opts.OnFrame == nil {
+			continue
+		}
+		reply, err := c.opts.OnFrame(ctx, frame)
+		if err != nil {
+			c.log("frame %q failed: %v", frame.Type, err)
+			continue
+		}
+		if reply == nil {
+			continue
+		}
+		if err := c.writeJSON(ctx, conn, reply); err != nil {
+			return fmt.Errorf("write reply: %w", err)
+		}
+	}
+}
+
+func (c *Client) writeJSON(ctx context.Context, conn Conn, frame any) error {
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return fmt.Errorf("encode: %w", err)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, c.opts.WriteTimeout)
+	defer cancel()
+	return conn.Write(writeCtx, raw)
+}
+
+func (c *Client) setConn(conn Conn) {
+	c.mu.Lock()
+	c.conn = conn
+	c.mu.Unlock()
+}
+
+func isUnauthorized(err error) bool {
+	var status *StatusError
+	if errors.As(err, &status) {
+		return status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden
+	}
+	if code := websocket.CloseStatus(err); code == websocket.StatusPolicyViolation {
+		return true
+	}
+	return false
+}
+
+// DefaultDialer dials with the Access Service Token headers.
+func DefaultDialer(ctx context.Context, url string, headers http.Header) (Conn, error) {
+	conn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: headers})
+	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			return nil, &StatusError{Code: resp.StatusCode}
+		}
+		if resp != nil {
+			return nil, fmt.Errorf("handshake returned HTTP %d: %w", resp.StatusCode, err)
+		}
+		return nil, err
+	}
+	conn.SetReadLimit(8 << 20)
+	return &wsConn{conn: conn}, nil
+}
+
+// wsConn adapts coder/websocket to Conn.
+type wsConn struct {
+	conn *websocket.Conn
+}
+
+func (w *wsConn) Read(ctx context.Context) ([]byte, error) {
+	typ, data, err := w.conn.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if typ != websocket.MessageText {
+		return nil, fmt.Errorf("unexpected websocket message type %d", typ)
+	}
+	return data, nil
+}
+
+func (w *wsConn) Write(ctx context.Context, data []byte) error {
+	return w.conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (w *wsConn) Ping(ctx context.Context) error { return w.conn.Ping(ctx) }
+
+func (w *wsConn) Close(code websocket.StatusCode, reason string) error {
+	return w.conn.Close(code, reason)
+}

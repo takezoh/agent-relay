@@ -1,0 +1,421 @@
+// Package config loads and validates the daemon's settings.
+//
+// Validation happens at this boundary: a configuration that cannot work is
+// rejected before any connection or CLI call, and the Service Token's value is
+// never written to logs or JSON (Secret prints as [redacted]).
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Defaults used when neither a flag nor an environment variable says otherwise.
+const (
+	DefaultMCPAddr       = "127.0.0.1:8765"
+	DefaultHeartbeat     = 30 * time.Second
+	DefaultSnapshotTTL   = 5 * time.Minute
+	DefaultSendTimeout   = 120 * time.Second
+	DefaultReplyPoll     = 20 * time.Second
+	DefaultCheckTimeout  = 30 * time.Second
+	DefaultReconnectBase = 1 * time.Second
+	DefaultReconnectMax  = 60 * time.Second
+	DefaultToolName      = "muse_bridge"
+	DefaultMCPTokenName  = "mcp-token"
+	DefaultStateDirName  = "muse-orca-bridge"
+)
+
+// Environment variable names. They match the Node prototype and the root
+// README so an existing deployment keeps working.
+const (
+	EnvURL          = "MUSE_BRIDGE_WS_URL"
+	EnvDeviceName   = "MUSE_BRIDGE_DEVICE_NAME"
+	EnvClientID     = "MUSE_BRIDGE_CLIENT_ID"
+	EnvClientSecret = "MUSE_BRIDGE_CLIENT_SECRET"
+	EnvTokenFile    = "MUSE_BRIDGE_TOKEN_FILE"
+	EnvStateDir     = "MUSE_BRIDGE_STATE_DIR"
+	EnvOrcaBin      = "ORCA_BIN"
+	EnvSelfBotID    = "MUSE_BRIDGE_SELF_BOT_ID"
+	EnvOrcaFrom     = "MUSE_BRIDGE_ORCA_FROM"
+	EnvMCPAddr      = "MUSE_BRIDGE_MCP_ADDR"
+	EnvReplyPollMS  = "MUSE_BRIDGE_REPLY_POLL_MS"
+	EnvToolName     = "MUSE_BRIDGE_MCP_TOOL_NAME"
+)
+
+// Secret is a string that is never rendered by String, GoString or JSON.
+type Secret struct {
+	v string
+}
+
+// NewSecret wraps a value so it cannot leak through fmt.
+func NewSecret(v string) Secret { return Secret{v: v} }
+
+// Value reveals the secret. Call it only where the value is consumed.
+func (s Secret) Value() string { return s.v }
+
+// Set reports whether a value was configured.
+func (s Secret) Set() bool { return s.v != "" }
+
+// String implements fmt.Stringer without exposing the value.
+func (s Secret) String() string { return "[redacted]" }
+
+// GoString implements fmt.GoStringer without exposing the value.
+func (s Secret) GoString() string { return "[redacted]" }
+
+// MarshalJSON keeps the value out of any accidental JSON dump.
+func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
+
+// Token is a Cloudflare Access Service Token pair.
+type Token struct {
+	ClientID     Secret
+	ClientSecret Secret
+}
+
+// Present reports whether a complete pair was configured.
+func (t Token) Present() bool { return t.ClientID.Set() && t.ClientSecret.Set() }
+
+// Headers returns the Access Service Token headers. The value stays in memory.
+func (t Token) Headers() map[string]string {
+	if !t.Present() {
+		return nil
+	}
+	return map[string]string{
+		"CF-Access-Client-Id":     t.ClientID.Value(),
+		"CF-Access-Client-Secret": t.ClientSecret.Value(),
+	}
+}
+
+// TokenDocument is the on-disk form of a Service Token. It exists so the
+// token can be kept outside the environment (a file with mode 0600).
+type TokenDocument struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// Config is the daemon's resolved configuration.
+type Config struct {
+	// WorkerURL is the Worker's /ws/device endpoint.
+	WorkerURL string
+	// DeviceName is a human label; the device id itself comes from the token.
+	DeviceName string
+	// Token authenticates the device. Empty means "not configured".
+	Token Token
+	// TokenSource records where the token came from ("environment", "file:...").
+	TokenSource string
+	// StateDir holds the outbox, the MCP token and other local state.
+	StateDir string
+	// OrcaBin is the Orca CLI executable (never a shell string).
+	OrcaBin string
+	// SelfBotID is this device's own bot UUID; only then is --chat new added.
+	SelfBotID string
+	// OrcaFrom is the Orca terminal handle the daemon reports as its sender.
+	OrcaFrom string
+	// MCPAddr is the loopback address of the Local MCP server.
+	MCPAddr string
+	// MCPTokenPath is where the loopback token is written (mode 0600).
+	MCPTokenPath string
+	// ToolName is the fixed name registered with `orca bot tools add`.
+	ToolName string
+
+	Heartbeat     time.Duration
+	SnapshotTTL   time.Duration
+	SendTimeout   time.Duration
+	CheckTimeout  time.Duration
+	ReplyPoll     time.Duration
+	ReconnectBase time.Duration
+	ReconnectMax  time.Duration
+}
+
+// Flags are the command-line overrides; zero values fall through to the
+// environment and then to the defaults.
+type Flags struct {
+	URL           string
+	DeviceName    string
+	TokenFile     string
+	StateDir      string
+	OrcaBin       string
+	SelfBotID     string
+	OrcaFrom      string
+	MCPAddr       string
+	ToolName      string
+	Heartbeat     time.Duration
+	SnapshotTTL   time.Duration
+	SendTimeout   time.Duration
+	ReplyPoll     time.Duration
+	ReconnectBase time.Duration
+	ReconnectMax  time.Duration
+}
+
+// Load resolves flags, then environment, then defaults, and validates the
+// result. getenv is injected so tests never touch the real environment.
+func Load(flags Flags, getenv func(string) string) (Config, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	pick := func(flagValue, envName string) string {
+		if strings.TrimSpace(flagValue) != "" {
+			return strings.TrimSpace(flagValue)
+		}
+		return strings.TrimSpace(getenv(envName))
+	}
+
+	cfg := Config{
+		WorkerURL:     pick(flags.URL, EnvURL),
+		DeviceName:    pick(flags.DeviceName, EnvDeviceName),
+		OrcaBin:       firstNonEmpty(flags.OrcaBin, getenv(EnvOrcaBin), "orca"),
+		SelfBotID:     pick(flags.SelfBotID, EnvSelfBotID),
+		OrcaFrom:      pick(flags.OrcaFrom, EnvOrcaFrom),
+		MCPAddr:       firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
+		ToolName:      firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
+		Heartbeat:     firstDuration(flags.Heartbeat, DefaultHeartbeat),
+		SnapshotTTL:   firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
+		SendTimeout:   firstDuration(flags.SendTimeout, DefaultSendTimeout),
+		ReplyPoll:     firstDuration(flags.ReplyPoll, defaultReplyPoll(getenv)),
+		CheckTimeout:  DefaultCheckTimeout,
+		ReconnectBase: firstDuration(flags.ReconnectBase, DefaultReconnectBase),
+		ReconnectMax:  firstDuration(flags.ReconnectMax, DefaultReconnectMax),
+	}
+
+	stateDir := pick(flags.StateDir, EnvStateDir)
+	if stateDir == "" {
+		stateDir = DefaultStateDir()
+	}
+	cfg.StateDir = stateDir
+	cfg.MCPTokenPath = filepath.Join(stateDir, DefaultMCPTokenName)
+
+	if cfg.DeviceName == "" {
+		if host, err := os.Hostname(); err == nil {
+			cfg.DeviceName = host
+		}
+	}
+
+	token, source, err := loadToken(pick(flags.TokenFile, EnvTokenFile), getenv)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Token = token
+	cfg.TokenSource = source
+
+	cfg.WorkerURL = NormalizeWorkerURL(cfg.WorkerURL)
+	return cfg, cfg.Validate()
+}
+
+// NormalizeWorkerURL adds the default /ws/device path when the URL has none.
+func NormalizeWorkerURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/ws/device"
+	}
+	return u.String()
+}
+
+// DefaultStateDir is the per-user state directory.
+func DefaultStateDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, DefaultStateDirName)
+}
+
+func defaultReplyPoll(getenv func(string) string) time.Duration {
+	raw := strings.TrimSpace(getenv(EnvReplyPollMS))
+	if raw == "" {
+		return DefaultReplyPoll
+	}
+	ms, err := time.ParseDuration(raw + "ms")
+	if err != nil || ms <= 0 {
+		return DefaultReplyPoll
+	}
+	return ms
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func firstDuration(v, fallback time.Duration) time.Duration {
+	if v <= 0 {
+		return fallback
+	}
+	return v
+}
+
+func loadToken(tokenFile string, getenv func(string) string) (Token, string, error) {
+	envID := strings.TrimSpace(getenv(EnvClientID))
+	envSecret := strings.TrimSpace(getenv(EnvClientSecret))
+
+	if tokenFile != "" && (envID != "" || envSecret != "") {
+		return Token{}, "", errors.New("set either " + EnvTokenFile + " or " + EnvClientID + "/" + EnvClientSecret + ", not both")
+	}
+	if tokenFile != "" {
+		doc, err := ReadTokenFile(tokenFile)
+		if err != nil {
+			return Token{}, "", err
+		}
+		return Token{ClientID: NewSecret(doc.ClientID), ClientSecret: NewSecret(doc.ClientSecret)},
+			"file:" + tokenFile, nil
+	}
+	if envID == "" && envSecret == "" {
+		return Token{}, "", nil
+	}
+	if envID == "" || envSecret == "" {
+		return Token{}, "", errors.New(EnvClientID + " and " + EnvClientSecret + " must be set together")
+	}
+	return Token{ClientID: NewSecret(envID), ClientSecret: NewSecret(envSecret)}, "environment", nil
+}
+
+// ReadTokenFile reads a 0600 JSON token file and refuses loose permissions on
+// Unix (a token readable by other accounts is a leaked token).
+func ReadTokenFile(path string) (TokenDocument, error) {
+	var doc TokenDocument
+	info, err := os.Stat(path)
+	if err != nil {
+		return doc, fmt.Errorf("token file: %w", err)
+	}
+	if info.IsDir() {
+		return doc, fmt.Errorf("token file %s is a directory", path)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return doc, fmt.Errorf("token file %s is mode %04o; chmod 600 it", path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return doc, fmt.Errorf("token file: %w", err)
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return doc, fmt.Errorf("token file %s: %w", path, err)
+	}
+	if strings.TrimSpace(doc.ClientID) == "" || strings.TrimSpace(doc.ClientSecret) == "" {
+		return doc, fmt.Errorf("token file %s needs client_id and client_secret", path)
+	}
+	return doc, nil
+}
+
+// Validate collects every problem instead of reporting only the first, so
+// `doctor` can show the whole list.
+func (c Config) Validate() error {
+	var problems []error
+	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
+
+	if c.WorkerURL == "" {
+		add("%s is required (e.g. wss://bridge.example.com/ws/device)", EnvURL)
+	} else {
+		u, err := url.Parse(c.WorkerURL)
+		switch {
+		case err != nil:
+			add("worker URL %q is not a URL: %v", c.WorkerURL, err)
+		case u.Scheme != "wss" && u.Scheme != "ws":
+			add("worker URL %q must use wss:// (or ws:// for a local Worker)", c.WorkerURL)
+		case u.Host == "":
+			add("worker URL %q has no host", c.WorkerURL)
+		}
+	}
+
+	if c.Token.ClientID.Set() != c.Token.ClientSecret.Set() {
+		add("Service Token needs both client id and client secret")
+	}
+
+	if c.SelfBotID != "" && !IsUUID(c.SelfBotID) {
+		add("%s must be a bot UUID, not %q", EnvSelfBotID, c.SelfBotID)
+	}
+
+	if c.MCPAddr == "" {
+		add("Local MCP address is empty")
+	} else if host, _, err := net.SplitHostPort(c.MCPAddr); err != nil {
+		add("Local MCP address %q must be host:port: %v", c.MCPAddr, err)
+	} else if !isLoopbackHost(host) {
+		add("Local MCP address %q must be loopback (127.0.0.1); the server is not exposed to the network", c.MCPAddr)
+	}
+
+	if c.StateDir == "" {
+		add("state directory is empty")
+	}
+	if strings.TrimSpace(c.OrcaBin) == "" {
+		add("ORCA_BIN is empty")
+	}
+	if c.Heartbeat <= 0 {
+		add("heartbeat must be positive")
+	}
+	if c.SendTimeout <= 0 {
+		add("send timeout must be positive")
+	}
+	if c.ReconnectBase <= 0 || c.ReconnectMax <= 0 {
+		add("reconnect delays must be positive")
+	}
+	if c.ReconnectMax < c.ReconnectBase {
+		add("reconnect max delay is smaller than the base delay")
+	}
+	if c.ToolName != "" && strings.Contains(c.ToolName, "-") {
+		// Orca normalises '-' to '_' in tool namespace; keep the configured
+		// name identical to what the bot sees.
+		add("tool name %q must not contain '-' (Orca normalises it to '_')", c.ToolName)
+	}
+	return errors.Join(problems...)
+}
+
+// IsUUID reports whether s looks like a lowercase or uppercase UUID.
+func IsUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			isDigit := r >= '0' && r <= '9'
+			isHex := (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+			if !isDigit && !isHex {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// EnsureStateDir creates the state directory with mode 0700 and returns it.
+func (c Config) EnsureStateDir() (string, error) {
+	if err := os.MkdirAll(c.StateDir, 0o700); err != nil {
+		return "", fmt.Errorf("state directory %s: %w", c.StateDir, err)
+	}
+	return c.StateDir, nil
+}
+
+// Redact hides a token-like value in diagnostics.
+func Redact(value string) string {
+	if value == "" {
+		return ""
+	}
+	return "[redacted]"
+}

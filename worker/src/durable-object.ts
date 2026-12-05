@@ -1,0 +1,454 @@
+/**
+ * MessageRouter — one SQLite-backed Durable Object that owns every device, bot
+ * snapshot and message, and holds each device's daemon connection through the
+ * WebSocket Hibernation API.
+ *
+ * Why one router rather than one DO per device: `list_devices` and the daemon
+ * connection lifecycle are cross-device concerns, and a single instance makes
+ * the authorisation boundary one place (`device_id` from the socket attachment).
+ *
+ * Wire frames: src/protocol.ts. Device isolation: every message query is scoped
+ * by the device id carried in the socket tag/attachment, never by frame content.
+ */
+
+import { DurableObject } from "cloudflare:workers";
+
+import { applyAck } from "./core/messages.js";
+import {
+  DEFAULT_DISPATCH_BATCH,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_TTL_SECONDS,
+  IllegalAckError,
+  isExpired,
+  markDispatching,
+  markExpired,
+  markFailed,
+  markReplyReceived,
+  markRetry,
+  type MessageRecord,
+} from "./core/messages.js";
+import { MessageTransitionError } from "./core/state.js";
+import type { Principal } from "./core/authorization.js";
+import { handleJsonRpc, parseJsonRpcBody } from "./mcp.js";
+import { encodeFrame, parseDaemonFrame, type RouterFrame } from "./protocol.js";
+import { createSqlStore, SCHEMA, type BridgeStore, type SqlRow } from "./store.js";
+import type { ToolContext } from "./tools.js";
+
+export const ROUTER_NAME = "router";
+export const MAX_MCP_BODY_BYTES = 1024 * 1024;
+export const ALARM_INTERVAL_MS = 5 * 60 * 1000;
+export const EXPIRY_SWEEP_LIMIT = 200;
+
+interface SocketAttachment {
+  deviceId: string;
+  clientId: string;
+  connectedAt: string;
+}
+
+export class MessageRouter extends DurableObject<Env> {
+  private readonly store: BridgeStore;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    ctx.blockConcurrencyWhile(async () => {
+      for (const statement of SCHEMA) sql.exec(statement);
+    });
+    this.store = createSqlStore(sql);
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/ws") return this.openSocket(request);
+    if (url.pathname === "/mcp" && request.method === "POST") return this.handleMcp(request);
+    return json({ error: { code: "not_found", message: `No op ${url.pathname}.` } }, 404);
+  }
+
+  // ------------------------------------------------------------------- MCP
+
+  private async handleMcp(request: Request): Promise<Response> {
+    const principal = principalFromHeaders(request.headers);
+    if (!principal) {
+      return json(
+        { error: { code: "missing_device", message: "The Worker must set x-bridge-device." } },
+        400,
+      );
+    }
+    const body = await request.text();
+    if (body.length > MAX_MCP_BODY_BYTES) {
+      return json({ error: { code: "body_too_large", message: "Max 1 MiB." } }, 413);
+    }
+    const now = new Date().toISOString();
+    this.store.touchDevice(principal.deviceId, now);
+
+    const ctx = this.toolContext(principal, now);
+    const parsed = parseJsonRpcBody(body);
+    if (!parsed.ok) return json(parsed.response, 200);
+
+    const response = await handleJsonRpc(parsed.message, ctx);
+    if (response === null) {
+      return new Response(null, { status: 202, headers: { "mcp-protocol-version": "2025-06-18" } });
+    }
+    return json(response, 200, { "mcp-protocol-version": "2025-06-18" });
+  }
+
+  private toolContext(principal: Principal, now: string): ToolContext {
+    return {
+      store: this.store,
+      principal,
+      now,
+      ttlSeconds: this.ttlSeconds(),
+      isDeviceConnected: (deviceId) => this.openSockets(deviceId).length > 0,
+      wakeDevice: (deviceId) => {
+        this.ctx.waitUntil(this.deliverQueued(deviceId));
+      },
+    };
+  }
+
+  // --------------------------------------------------------------- sockets
+
+  private openSocket(request: Request): Response {
+    const deviceId = request.headers.get("x-bridge-device") ?? "";
+    const clientId = request.headers.get("x-bridge-client") ?? "";
+    if (!deviceId) {
+      return json({ error: { code: "missing_device", message: "No verified device." } }, 400);
+    }
+    if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {
+      return json(
+        { error: { code: "upgrade_required", message: "Connect with a WebSocket upgrade." } },
+        426,
+      );
+    }
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server, [deviceId]);
+    const now = new Date().toISOString();
+    const attachment: SocketAttachment = { deviceId, clientId, connectedAt: now };
+    server.serializeAttachment(attachment);
+    this.store.upsertDevice({
+      device_id: deviceId,
+      client_id: clientId,
+      connected_at: now,
+      last_seen: now,
+    });
+    this.ctx.waitUntil(this.deliverQueued(deviceId));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const attachment = readAttachment(ws);
+    if (!attachment) {
+      send(ws, { type: "error", code: "unbound_socket", message: "No device attachment." });
+      return;
+    }
+    const parsed = parseDaemonFrame(typeof message === "string" ? message : "");
+    if (!parsed.ok) {
+      send(ws, { type: "error", code: parsed.code, message: parsed.message });
+      return;
+    }
+    const now = new Date().toISOString();
+    const frame = parsed.frame;
+    this.store.touchDevice(attachment.deviceId, now);
+
+    try {
+      switch (frame.type) {
+        case "hello": {
+          const device = this.store.getDevice(attachment.deviceId);
+          this.store.upsertDevice({
+            device_id: attachment.deviceId,
+            client_id: attachment.clientId,
+            ...(frame.device?.name ? { name: frame.device.name } : {}),
+            ...(frame.device?.platform ? { platform: frame.device.platform } : {}),
+            connected_at: device?.connected_at ?? now,
+            last_seen: now,
+          });
+          this.store.replaceBots(
+            attachment.deviceId,
+            frame.bots.map((bot) => ({
+              device_id: attachment.deviceId,
+              bot_id: bot.bot_id,
+              name: bot.name,
+              ...(bot.specialty ? { specialty: bot.specialty } : {}),
+              seen_at: now,
+            })),
+          );
+          const queued = this.store.listQueued(attachment.deviceId, 1).length;
+          send(ws, {
+            type: "welcome",
+            protocol: 1,
+            device_id: attachment.deviceId,
+            queued,
+            bots: frame.bots.length,
+          });
+          await this.deliverQueued(attachment.deviceId);
+          return;
+        }
+
+        case "ping":
+          send(ws, { type: "pong" });
+          return;
+
+        case "ack": {
+          const record = this.store.getMessage(attachment.deviceId, frame.message_id);
+          if (!record) {
+            send(ws, { type: "error", code: "unknown_message", message: frame.message_id });
+            return;
+          }
+          const next = applyAck(record, {
+            stage: frame.stage,
+            now,
+            ...(frame.stage === "orca" ? { orca_message_id: frame.orca_message_id } : {}),
+          });
+          this.store.updateMessage(next);
+          send(ws, {
+            type: "ack_recorded",
+            stage: frame.stage,
+            message_id: next.id,
+            state: next.state,
+          });
+          return;
+        }
+
+        case "nack": {
+          const record = this.store.getMessage(attachment.deviceId, frame.message_id);
+          if (!record) {
+            send(ws, { type: "error", code: "unknown_message", message: frame.message_id });
+            return;
+          }
+          const next =
+            record.attempts >= this.maxAttempts()
+              ? markFailed(record, { reason: frame.reason, now })
+              : markRetry(record, { reason: frame.reason, now });
+          this.store.updateMessage(next);
+          await this.ensureAlarm();
+          send(ws, {
+            type: "ack_recorded",
+            stage: "daemon",
+            message_id: next.id,
+            state: next.state,
+          });
+          return;
+        }
+
+        case "reply": {
+          const record = this.store.getMessage(attachment.deviceId, frame.request_id);
+          if (!record) {
+            send(ws, { type: "error", code: "unknown_message", message: frame.request_id });
+            return;
+          }
+          const next = markReplyReceived(record, {
+            orca_message_id: frame.orca_message_id,
+            body: frame.body,
+            from_handle: frame.from_handle,
+            received_at: now,
+            now,
+          });
+          this.store.updateMessage(next);
+          send(ws, {
+            type: "ack_recorded",
+            stage: "orca",
+            message_id: next.id,
+            state: next.state,
+          });
+          return;
+        }
+      }
+    } catch (error) {
+      if (error instanceof MessageTransitionError || error instanceof IllegalAckError) {
+        send(ws, { type: "error", code: "illegal_transition", message: error.message });
+        return;
+      }
+      send(ws, {
+        type: "error",
+        code: "router_error",
+        message: error instanceof Error ? error.message : "unknown router error",
+      });
+    }
+  }
+
+  override async webSocketClose(ws: WebSocket): Promise<void> {
+    const attachment = readAttachment(ws);
+    if (attachment) this.store.touchDevice(attachment.deviceId, new Date().toISOString());
+    closeQuietly(ws, 1000, "closed");
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    closeQuietly(ws, 1011, "socket error");
+  }
+
+  // -------------------------------------------------------------- dispatch
+
+  private openSockets(deviceId: string): WebSocket[] {
+    return this.ctx
+      .getWebSockets(deviceId)
+      .filter((socket) => socket.readyState === 1 /* OPEN */);
+  }
+
+  /**
+   * Send every queued message for one device. If the device is offline the rows
+   * stay queued (that is the offline path: reconnect replays them).
+   */
+  private async deliverQueued(deviceId: string): Promise<{ dispatched: number }> {
+    const sockets = this.openSockets(deviceId);
+    if (sockets.length === 0) {
+      await this.ensureAlarm();
+      return { dispatched: 0 };
+    }
+    const queued = this.store.listQueued(deviceId, this.dispatchBatch());
+    let dispatched = 0;
+    for (const record of queued) {
+      const now = new Date().toISOString();
+      const next = markDispatching(record, now);
+      this.store.updateMessage(next);
+      const frame = encodeFrame({
+        type: "dispatch",
+        message: {
+          message_id: next.id,
+          bot_id: next.bot_id,
+          bot_name: next.bot_name ?? null,
+          subject: next.subject ?? null,
+          body: next.body,
+          reply_to: next.reply_to ?? null,
+          created_at: next.created_at,
+        },
+        attempt: next.attempts,
+      });
+      let sent = false;
+      for (const socket of sockets) {
+        try {
+          socket.send(frame);
+          sent = true;
+        } catch {
+          // try the next socket; if none works the message goes back to queued
+        }
+      }
+      if (!sent) {
+        this.store.updateMessage(markRetry(next, { reason: "socket_send_failed", now }));
+        break;
+      }
+      dispatched += 1;
+    }
+    await this.ensureAlarm();
+    return { dispatched };
+  }
+
+  // ----------------------------------------------------------------- alarm
+
+  override async alarm(): Promise<void> {
+    const now = new Date().toISOString();
+    const cutoff = new Date(Date.now() - this.ttlSeconds() * 1000).toISOString();
+    for (const record of this.store.listExpirable(cutoff, EXPIRY_SWEEP_LIMIT)) {
+      if (!isExpired(record, { now, ttl_seconds: this.ttlSeconds() })) continue;
+      this.store.updateMessage(markExpired(record, { reason: "ttl", now }));
+    }
+
+    const deviceRows = this.ctx.storage.sql
+      .exec<SqlRow>(`SELECT DISTINCT device_id FROM messages WHERE state = 'queued'`)
+      .toArray();
+    for (const row of deviceRows) {
+      if (typeof row.device_id === "string") await this.deliverQueued(row.device_id);
+    }
+
+    if (this.hasLiveWork()) {
+      await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);
+    }
+  }
+
+  private hasLiveWork(): boolean {
+    const row = this.ctx.storage.sql
+      .exec<SqlRow>(
+        `SELECT COUNT(*) AS n FROM messages
+         WHERE state IN ('queued','dispatching','delivered','accepted')`,
+      )
+      .toArray()[0];
+    return typeof row?.n === "number" && row.n > 0;
+  }
+
+  private async ensureAlarm(): Promise<void> {
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null) {
+      await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);
+    }
+  }
+
+  // -------------------------------------------------------------- settings
+
+  private ttlSeconds(): number {
+    const raw = Number(this.env.BRIDGE_TTL_SECONDS);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TTL_SECONDS;
+  }
+
+  private maxAttempts(): number {
+    const raw = Number(this.env.BRIDGE_MAX_ATTEMPTS);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_ATTEMPTS;
+  }
+
+  private dispatchBatch(): number {
+    const raw = Number(this.env.BRIDGE_DISPATCH_BATCH);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DISPATCH_BATCH;
+  }
+}
+
+/** Exported for tests: records as the router sees them. */
+export type { MessageRecord };
+
+function principalFromHeaders(headers: Headers): Principal | null {
+  const deviceId = headers.get("x-bridge-device") ?? "";
+  const clientId = headers.get("x-bridge-client") ?? "";
+  const via = headers.get("x-bridge-via");
+  if (!deviceId) return null;
+  return {
+    deviceId,
+    clientId,
+    via: via === "stub" ? "stub" : "access-jwt",
+  };
+}
+
+function readAttachment(ws: WebSocket): SocketAttachment | null {
+  try {
+    const raw: unknown = ws.deserializeAttachment();
+    if (!raw || typeof raw !== "object") return null;
+    const attachment = raw as Record<string, unknown>;
+    if (typeof attachment.deviceId !== "string" || attachment.deviceId === "") return null;
+    return {
+      deviceId: attachment.deviceId,
+      clientId: typeof attachment.clientId === "string" ? attachment.clientId : "",
+      connectedAt:
+        typeof attachment.connectedAt === "string"
+          ? attachment.connectedAt
+          : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function send(ws: WebSocket, frame: RouterFrame): void {
+  try {
+    ws.send(encodeFrame(frame));
+  } catch {
+    // A closed socket is not an error the router can act on; the message state
+    // already reflects that delivery has not been acknowledged.
+  }
+}
+
+function closeQuietly(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // already closed
+  }
+}
+
+function json(
+  body: Record<string, unknown>,
+  status: number,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...extraHeaders },
+  });
+}

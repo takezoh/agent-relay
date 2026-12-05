@@ -1,0 +1,253 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/takezoh/agent-relay/daemon/internal/config"
+	"github.com/takezoh/agent-relay/daemon/internal/device"
+	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
+	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
+	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wss"
+)
+
+// configFlags are the settings shared by run and doctor.
+type configFlags struct {
+	values config.Flags
+}
+
+func (cf *configFlags) add(fs *flag.FlagSet) {
+	fs.StringVar(&cf.values.URL, "url", "", "Worker WebSocket URL (env "+config.EnvURL+")")
+	fs.StringVar(&cf.values.DeviceName, "device-name", "", "label shown in the Worker (env "+config.EnvDeviceName+")")
+	fs.StringVar(&cf.values.TokenFile, "token-file", "", "JSON Service Token file, mode 0600 (env "+config.EnvTokenFile+")")
+	fs.StringVar(&cf.values.StateDir, "state-dir", "", "state directory (env "+config.EnvStateDir+")")
+	fs.StringVar(&cf.values.OrcaBin, "orca", "", "Orca CLI executable (env "+config.EnvOrcaBin+")")
+	fs.StringVar(&cf.values.SelfBotID, "self-bot-id", "", "this device's own bot UUID (env "+config.EnvSelfBotID+")")
+	fs.StringVar(&cf.values.OrcaFrom, "orca-from", "", "Orca terminal handle for reply polling (env "+config.EnvOrcaFrom+")")
+	fs.StringVar(&cf.values.MCPAddr, "mcp-addr", "", "loopback address for the local MCP server (env "+config.EnvMCPAddr+")")
+	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
+	fs.DurationVar(&cf.values.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
+	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
+	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI call (default 120s)")
+	fs.DurationVar(&cf.values.ReplyPoll, "reply-poll", 0, "mailbox polling interval (default 20s)")
+	fs.DurationVar(&cf.values.ReconnectBase, "reconnect-base", 0, "first reconnect delay (default 1s)")
+	fs.DurationVar(&cf.values.ReconnectMax, "reconnect-max", 0, "largest reconnect delay (default 60s)")
+}
+
+func (cf *configFlags) load() (config.Config, error) {
+	return config.Load(cf.values, os.Getenv)
+}
+
+func logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "[relayd] "+format+"\n", args...)
+}
+
+func runCommand(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	cf := &configFlags{}
+	cf.add(fs)
+	dryRun := fs.Bool("dry-run", false, "plan Orca calls without running them")
+	registerTools := fs.Bool("register-tools", false, "register the local MCP tool with every bot (off by default; it changes bot settings)")
+	outboxLimit := fs.Int("outbox-limit", dispatch.DefaultStoreLimit, "how many messages the local outbox keeps")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := cf.load()
+	if err != nil {
+		return err
+	}
+	if _, err := cfg.EnsureStateDir(); err != nil {
+		return err
+	}
+	if cfg.OrcaFrom == "" {
+		logf("warning: %s is not set, so bot replies are not read from the Orca mailbox; only send_message can answer", config.EnvOrcaFrom)
+	}
+
+	store, err := dispatch.NewFileStore(filepath.Join(cfg.StateDir, "outbox.json"), *outboxLimit)
+	if err != nil {
+		return err
+	}
+
+	cli := orca.New(cfg.OrcaBin)
+	cli.Timeout = cfg.SendTimeout
+	cli.CheckPeriod = cfg.CheckTimeout
+	cli.From = cfg.OrcaFrom
+	cli.SelfBotID = cfg.SelfBotID
+	cli.ToolName = cfg.ToolName
+
+	resolver := device.New(cli.BotList, cfg.SnapshotTTL)
+	engine := &dispatch.Engine{
+		Resolve:   resolver.Resolve,
+		Send:      cli.SendDetailed,
+		Store:     store,
+		SelfBotID: cfg.SelfBotID,
+		DryRun:    *dryRun,
+		ReplyHint: replyHint(cfg.ToolName),
+		Now:       time.Now,
+	}
+
+	mcpServer, err := localmcp.New(localmcp.Options{
+		Addr:       cfg.MCPAddr,
+		TokenPath:  cfg.MCPTokenPath,
+		ServerName: normalizedToolName(cfg.ToolName),
+		Version:    Version,
+		Accept: func(ctx context.Context, replyTo, content, kind string) (localmcp.Accepted, error) {
+			out, err := engine.RecordReply(ctx, replyTo, content, kind)
+			if err != nil {
+				return localmcp.Accepted{}, err
+			}
+			return localmcp.Accepted{
+				MessageID: out.Record.MessageID,
+				RequestID: out.Record.RequestID,
+				State:     string(out.Record.State),
+				Duplicate: out.Duplicate,
+			}, nil
+		},
+		Log: logf,
+	})
+	if err != nil {
+		return err
+	}
+	if err := mcpServer.Listen(); err != nil {
+		return err
+	}
+	defer mcpServer.Close()
+
+	ctx, stop := signalContext()
+	defer stop()
+	go func() {
+		if err := mcpServer.Serve(ctx); err != nil && ctx.Err() == nil {
+			logf("local MCP server stopped: %v", err)
+		}
+	}()
+
+	if *registerTools {
+		bots, err := resolver.Snapshot(ctx)
+		if err != nil {
+			logf("skipping tool registration: %v", err)
+		} else {
+			for _, bot := range bots {
+				if err := cli.EnsureTool(ctx, bot.Name, mcpServer.URL()); err != nil {
+					logf("tool registration for %s failed: %v", bot.Name, err)
+					continue
+				}
+				logf("tool %s registered with %s", cfg.ToolName, bot.Name)
+			}
+		}
+	}
+
+	headers := http.Header{}
+	for name, value := range cfg.Token.Headers() {
+		headers.Set(name, value)
+	}
+
+	client, err := wss.New(wss.Options{
+		URL:       cfg.WorkerURL,
+		Headers:   headers,
+		Heartbeat: cfg.Heartbeat,
+		BaseDelay: cfg.ReconnectBase,
+		MaxDelay:  cfg.ReconnectMax,
+		Log:       logf,
+		Hello: func(ctx context.Context) (protocol.Hello, error) {
+			bots, err := resolver.Snapshot(ctx)
+			if err != nil {
+				// A broken bot list must not keep the socket down; the next
+				// reconnect retries it.
+				logf("bot list failed during hello: %v", err)
+				bots = nil
+			}
+			return protocol.NewHello(protocol.Device{
+				ClientID:      cfg.Token.ClientID.Value(),
+				Name:          cfg.DeviceName,
+				Platform:      runtime.GOOS + "/" + runtime.GOARCH,
+				DaemonVersion: Version,
+			}, device.Payload(bots)), nil
+		},
+		OnFrame: func(ctx context.Context, frame protocol.Inbound) (any, error) {
+			out := engine.HandleDispatch(ctx, frame)
+			if out.Err != nil {
+				logf("outbox write failed: %v", out.Err)
+			}
+			if out.DryRunArgs != nil {
+				logf("[dry-run] %s: %s", frame.Message.MessageID, strings.Join(out.DryRunArgs, " "))
+				return nil, nil
+			}
+			switch {
+			case out.Ack != nil:
+				if out.Duplicate {
+					logf("duplicate dispatch %s: re-acked (orca %s)", out.Ack.MessageID, out.Ack.OrcaMessageID)
+				} else {
+					logf("delivered %s -> orca %s", out.Ack.MessageID, out.Ack.OrcaMessageID)
+				}
+			case out.Nack != nil:
+				logf("nack %s: %s (%s)", out.Nack.MessageID, out.Nack.Reason, out.Nack.Code)
+			}
+			return out.Frame, nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	if cfg.OrcaFrom != "" {
+		go func() {
+			err := dispatch.PollReplies(ctx, cli, engine, cfg.OrcaFrom,
+				func(reply protocol.Reply) error { return client.Send(reply) },
+				cfg.ReplyPoll, logf)
+			if err != nil && ctx.Err() == nil {
+				logf("reply polling stopped: %v", err)
+			}
+		}()
+	}
+
+	logf("device %q via %s (token: %s), state %s", cfg.DeviceName, redactURL(cfg.WorkerURL), cfg.TokenSource, cfg.StateDir)
+	logf("local MCP endpoint: http://%s/t/<token>/mcp (token in %s)", cfg.MCPAddr, cfg.MCPTokenPath)
+
+	err = client.Run(ctx)
+	if errors.Is(err, wss.ErrUnauthorized) {
+		return errors.New("the Worker rejected the Service Token (401/403); issue a new token and restart")
+	}
+	if ctx.Err() != nil {
+		logf("shutting down")
+		return nil
+	}
+	return err
+}
+
+// replyHint is the reply contract appended to each dispatched body: it is how
+// a bot learns the reply_to value the local MCP tool accepts.
+func replyHint(toolName string) func(*dispatch.Record) string {
+	tool := "mcp__" + normalizedToolName(toolName) + "__" + localmcp.DefaultToolName
+	return func(rec *dispatch.Record) string {
+		return fmt.Sprintf("---\n[agent-relay] To reply, call %s with reply_to=%q and your answer in content.", tool, rec.MessageID)
+	}
+}
+
+func normalizedToolName(name string) string {
+	if strings.TrimSpace(name) == "" {
+		name = localmcp.DefaultServerName
+	}
+	return strings.ReplaceAll(name, "-", "_")
+}
+
+// redactURL keeps the scheme and host (useful) and drops path/query (may carry
+// a token in a hand-written URL).
+func redactURL(raw string) string {
+	if i := strings.Index(raw, "://"); i >= 0 {
+		rest := raw[i+3:]
+		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+			return raw[:i+3] + rest[:j]
+		}
+	}
+	return raw
+}

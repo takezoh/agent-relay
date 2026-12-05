@@ -1,0 +1,294 @@
+# Local Daemon（Go）
+
+デバイスに 1 つ置く常駐プロセス。Worker と WSS でつながり、`dispatch` を
+`orca orchestration send` に変え、Bot からの返信をループバックの MCP tool
+`send_message` で受ける。LLM は持たない。
+
+設計と実機確認の記録:
+
+- `docs/design/design-20261206-muse-bridge.md`（配送・返信の相関 F2/F4/F9、宛先解決、避ける設計）
+- `docs/design/design-20261206-tech-selection.md`（Daemon は Go で合意）
+- `docs/design/verify-20261206-local-mcp.md`（Go MCP を Bot から呼べたこと、stdio の落とし穴）
+
+このディレクトリは Node の試作を置き換えたもの。**デプロイも push もしていない。**
+実 Service Token の発行・保存、Cloudflare への接続、他の Bot への配送は行っていない。
+
+## 構成
+
+```text
+daemon/
+  go.mod                     module github.com/takezoh/orca-remote-mcp-muse/daemon, go 1.26
+  cmd/bridge/main.go         subcommand: run / inventory / doctor / version
+  cmd/bridge/run.go          配線: config → outbox → orca CLI → resolver → engine → local MCP → wss
+  cmd/bridge/inventory.go    `orca bot list --json` の表示
+  cmd/bridge/doctor.go       設定と CLI の疎通検査（送信はしない）
+  internal/config/           設定の読み込みと境界での検証。トークンは Secret 型で出力しない
+  internal/orca/             Orca CLI アダプタ（実行ファイル + 引数配列、JSON、timeout、終了コード）
+  internal/wss/              Worker への WebSocket クライアント（再接続・heartbeat・失効で終了）
+  internal/localmcp/         127.0.0.1 限定の Streamable HTTP MCP サーバー（send_message）
+  internal/dispatch/         状態機械・outbox（ファイル永続）・返信の相関・ポーリング
+  internal/device/           Bot 一覧の TTL 付き snapshot と配送時の再解決
+  internal/protocol/         Worker と共有するフレーム
+```
+
+依存は 2 つだけ: `github.com/modelcontextprotocol/go-sdk`（MCP）と
+`github.com/coder/websocket`（WS）。TLS は stdlib。単一バイナリになる
+（linux/amd64 で約 14 MB、windows/amd64 へはクロスビルド 1 コマンド）。
+
+## 設定
+
+フラグが環境変数より優先。どちらも無ければ既定値。`run` と `doctor` は
+同じ設定を読む。
+
+| フラグ | 環境変数 | 意味 | 既定 |
+|---|---|---|---|
+| `--url` | `MUSE_BRIDGE_WS_URL` | Worker の `/ws/device`（`wss://`。ローカル Worker だけ `ws://`） | 必須 |
+| `--device-name` | `MUSE_BRIDGE_DEVICE_NAME` | Device の表示名 | ホスト名 |
+| `--token-file` | `MUSE_BRIDGE_TOKEN_FILE` | Service Token の JSON ファイル（0600） | なし |
+| なし | `MUSE_BRIDGE_CLIENT_ID` / `MUSE_BRIDGE_CLIENT_SECRET` | Service Token を環境変数で渡す | なし |
+| `--state-dir` | `MUSE_BRIDGE_STATE_DIR` | outbox と loopback トークンの置き場 | `os.UserConfigDir()/muse-orca-bridge` |
+| `--orca` | `ORCA_BIN` | Orca CLI の実体 | `orca` |
+| `--self-bot-id` | `MUSE_BRIDGE_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` | なし |
+| `--orca-from` | `MUSE_BRIDGE_ORCA_FROM` | Daemon が名乗る Orca terminal handle（返信ポーリングを有効にする） | なし |
+| `--mcp-addr` | `MUSE_BRIDGE_MCP_ADDR` | Local MCP の待受（ループバックのみ） | `127.0.0.1:8765` |
+| `--tool-name` | `MUSE_BRIDGE_MCP_TOOL_NAME` | Bot に登録する MCP サーバー名（`-` 不可） | `muse_bridge` |
+| `--heartbeat` | なし | WS ping の間隔 | 30s |
+| `--snapshot-ttl` | なし | Bot 一覧 snapshot の有効期間 | 5m |
+| `--send-timeout` | なし | Orca CLI 1 回の上限 | 120s |
+| `--reply-poll` | `MUSE_BRIDGE_REPLY_POLL_MS` | mailbox のポーリング間隔 | 20s |
+| `--reconnect-base` / `--reconnect-max` | なし | 再接続の指数バックオフ | 1s / 60s |
+| `--dry-run` | なし | CLI を起動せず argv を stderr に出す | off |
+| `--register-tools` | なし | `orca bot tools add` を全 Bot に適用する | **off** |
+| `--outbox-limit` | なし | outbox に残すメッセージ数 | 2000 |
+
+検証は境界で行う。URL の scheme / host、トークンの pair（片方だけなら拒否）、
+`self-bot-id` の UUID 形式、MCP addr のループバック、状態ディレクトリの作成、
+バックオフの大小関係。`doctor` は全項目を並べて出す（最初の 1 件で止めない）。
+
+### 秘密の置き場
+
+- Service Token: 環境変数、または `--token-file` の JSON
+  `{"client_id":"…","client_secret":"…"}`。Unix では 0600 以外を拒否する
+  （Windows は ACL を見ないので、利用者の責任でユーザー専用の場所に置く）。
+- loopback トークン: `run` の起動時に 256 bit を生成し、`<state-dir>/mcp-token`
+  に JSON（`token`, `url`, `created_at`）で **0600** 書く。
+- `config.Secret` は `String` / `GoString` / `MarshalJSON` が `[redacted]` を返す。
+  ログ・`doctor`・エラーには値ではなく出所（`environment` / `file:…`）だけを出す。
+
+## 起動
+
+```sh
+cd daemon
+go build -o bridge ./cmd/bridge
+
+# 設定の検査（送信しない）
+./bridge doctor --url wss://bridge.example.com/ws/device --token-file ~/.config/muse/token.json
+
+# Bot 一覧（読み取りのみ）
+./bridge inventory
+./bridge inventory --json
+
+# 常駐（Ctrl-C / SIGTERM で終了）
+./bridge run --url wss://bridge.example.com/ws/device --token-file ~/.config/muse/token.json
+
+# 何も送らずに配送計画だけ見る
+./bridge run --dry-run --url ws://127.0.0.1:8787/ws/device
+```
+
+`run` の起動時に stderr へ出すもの: 接続先の host（path/query は伏せる）、
+トークンの出所、state dir、Local MCP の URL（トークンは `<token>` と伏せる）と
+トークンファイルのパス。stdout は診断に使わない。
+
+## 常駐化（例。**自動登録はしない**）
+
+どちらも例示であり、このリポジトリは OS の設定を書き換えない。
+
+### Linux（systemd, user unit）
+
+`~/.config/systemd/user/muse-bridge.service`:
+
+```ini
+[Unit]
+Description=Muse ↔ Orca bridge daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/bin/bridge run --token-file %h/.config/muse/token.json --url wss://bridge.example.com/ws/device
+Restart=on-failure
+RestartSec=5
+# 秘密は EnvironmentFile ではなく 0600 のファイルに置く
+Environment=MUSE_BRIDGE_STATE_DIR=%h/.local/state/muse-orca-bridge
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now muse-bridge.service   # ← 人が実行する
+journalctl --user -u muse-bridge -f
+```
+
+### Windows（タスクスケジューラ）
+
+```powershell
+# 例: ログオン時に起動するタスク。管理者権限は不要（HKCU の資格情報を使う場合）
+$action  = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\muse\bridge.exe" `
+  -Argument "run --token-file `"$env:APPDATA\muse\token.json`" --url wss://bridge.example.com/ws/device"
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+  -StartWhenAvailable
+Register-ScheduledTask -TaskName "MuseOrcaBridge" -Action $action -Trigger $trigger -Settings $settings
+```
+
+- 秘密は `%APPDATA%\muse\token.json`（ユーザー専用 ACL）に置き、引数や環境変数に
+  実際の値は書かない。DPAPI で暗号化する場合は復号した値を
+  `MUSE_BRIDGE_CLIENT_ID` / `MUSE_BRIDGE_CLIENT_SECRET` に渡す小さなラッパーが要る
+  （未実装。下の「残作業」）。
+- タスクの登録・自動更新はこの実装では行わない。
+
+## Worker と共有するフレーム
+
+`worker/src/durable-object.js` と同じ。詳細は `internal/protocol/frames.go`。
+
+```text
+daemon → Worker  {"type":"hello","protocol":1,"device":{…},"bots":[{bot_id,name,specialty,paused}]}
+daemon → Worker  {"type":"ack","message_id":"msg_…","orca_message_id":"msg_…","request_id":"msg_…"}
+daemon → Worker  {"type":"nack","message_id":"msg_…","reason":"…","code":"…"}
+daemon → Worker  {"type":"reply","request_id":"msg_…","orca_message_id":"msg_…","body":"…","from_handle":"…"}
+Worker → daemon  {"type":"dispatch","message":{message_id,bot_id,bot_name,subject,body,reply_to},"attempt":n}
+```
+
+`hello` は接続のたびに送る。Bot の増減は Worker 側では次の再接続で反映される
+（下の「残作業」）。
+
+## 状態機械（outbox）
+
+`<state-dir>/outbox.json`（0600、temp + rename で原子的に書く）。
+
+```text
+received ──▶ sending ──▶ delivered ──▶ reply_received
+                  │            │
+                  ├──▶ failed ──┘（Worker の再送フレームで sending へ戻れる）
+                  └──▶ unknown ──▶ reply_received（返信は届いた証拠）
+```
+
+- `delivered` の再配送フレームは**ACK を繰り返すだけ**で、2 回送らない。
+  この記録はディスクに残るので、Daemon を再起動しても二重配送にならない。
+- `sending` の重複フレームは `in_flight` で NACK。
+- `unknown` は「送ったか分からない」。`orca` の timeout、シグナル、JSON を
+  返さない非ゼロ終了がこれになる。**自動再送しない**（`unknown_outcome` で NACK）。
+  人が Orca 側を確認するか、Bot からの返信が届いて `reply_received` になるまで残る。
+- 明確な拒否（JSON の `error.code`、実行ファイルが起動しない）は `failed`。
+  Worker が同じメッセージを再送すれば 1 回だけ再試行する。
+- `message_id` → `idempotency_key`（フレームに無ければ `message_id`）→
+  `request_id`（Orca の `messageId`）の対応を 1 レコードに保持する。
+- `send_message(reply_to=…)` は `message_id` / `request_id` / `idempotency_key` の
+  どれでも照合する。**記録に無い値は拒否する。**
+
+## Local MCP（Bot からの返信）
+
+- 待受は 127.0.0.1 のみ。`--mcp-addr` がループバックでなければ起動しない。
+- transport は **Streamable HTTP**（stdio ではない）。stdio は Orca が子プロセスを
+  持ち、`bot tools rm` の後も残った（`verify-20261206-local-mcp.md` §6）。常駐する
+  Daemon がソケットの持ち主である方が寿命と一致する。応答は SSE（V1 で実機確認した
+  経路と同じ既定）で、セッションは持たない（stateless）。
+- 認証は起動時に生成する loopback トークン。`Authorization: Bearer <token>` か、
+  URL の `/t/<token>/mcp` のどちらか。
+  **URL 形式を用意している理由**: `orca bot tools add <url>` はヘッダを指定できない
+  （検証 V1 の usage に header 引数が無い）。Orca に渡す URL は
+  `http://127.0.0.1:8765/t/<token>/mcp` になる。
+- tool は 1 つ:
+
+  | 名前 | 引数 | 返すもの |
+  |---|---|---|
+  | `send_message` | `reply_to`（必須）, `content`（必須）, `kind`（任意） | `accepted`, `message_id`, `request_id`, `state`, `duplicate` |
+
+  Bot から見える名前は `mcp__muse_bridge__send_message`（`-` は `_` に正規化される）。
+- Bot が `reply_to` を知る手段として、Daemon は配送本文の末尾に返信規約を付ける:
+
+  ```text
+  ---
+  [muse-bridge] To reply, call mcp__muse_bridge__send_message with reply_to="msg_…" and your answer in content.
+  ```
+
+  これは設計 F4/F9（`payload.requestId` で返信が返る）とは別経路の補助。返信の
+  取得は mailbox ポーリング（`--orca-from` を設定した場合）でも行う。
+- 不正な入力（`reply_to` 空、`content` 空、64 KiB 超）は tool の `isError` として
+  Bot に返す。プロセスは落とさない。
+
+## テスト
+
+```sh
+cd daemon
+go vet ./...
+go test ./...
+go test -race ./...
+GOOS=windows GOARCH=amd64 go build ./cmd/bridge
+```
+
+85 ケース（サブテスト含む、skip なし）。fake で確かめていること:
+
+| 対象 | 内容 |
+|---|---|
+| `internal/orca` | 引数配列が固定（本文・件名が argv に出ない）、自分の Bot だけ `--chat new`、UUID 以外を拒否、`messageId` のパース、警告行の読み飛ばし、`toolNameTaken` を成功扱い、timeout は `unknown`、JSON 付き非ゼロ終了は `refused`、JSON 無し非ゼロ終了は `unknown`、起動失敗は `refused`、実スクリプトで `$(…)` や `;` がリテラルなまま渡ること |
+| `internal/wss` | 実 WebSocket サーバーに対する hello → dispatch → ACK の往復、サーバー切断後の再接続、heartbeat の ping、401/403 で再試行せず終了、バックオフとジッタ、同じ dispatch を 2 回受けて Orca 送信が 1 回・ACK が 2 回 |
+| `internal/localmcp` | `send_message` の一覧と schema、既知 `reply_to` の受理、未知 `reply_to` の `isError`、必須入力の検証、トークン無し/誤りは 401、パス形式のトークン、非ループバックの RemoteAddr は 403、`0.0.0.0` の待受を拒否、トークンファイル 0600 |
+| `internal/dispatch` | 遷移表の全辺と不正遷移、重複配送の抑止（再起動を跨ぐものを含む）、`unknown` の記録と自動再送拒否、`failed` からの明示再試行、宛先解決失敗、空本文、返信の 3 キー照合、同一返信の冪等と上書き拒否、`requestId` 照合とポーリング |
+| `internal/device` | TTL キャッシュ、配送時の毎回再読み、同名の曖昧、不在、UUID 以外 |
+| `internal/config` | Secret が fmt/JSON に出ない、フラグ > 環境 > 既定、URL/トークン/UUID/loopback の検証、トークンファイルの権限 |
+
+## Go へ移植して保持した挙動（Node 版から）
+
+1. `orca bot list --json` を**配送のたび**に読み直し、`bot:<uuid>` 以外を `--to` に
+   渡さない（名前のキャッシュで送らない）。
+2. Orca CLI は実行ファイル + 引数配列。シェル文字列連結をしない。本文は stdin
+   （`--body-file -`）。
+3. `dispatch` の `message_id` を重複排除し、同じメッセージを 2 回送らない。ACK には
+   Orca の `messageId` を載せる（これが返信の `requestId` になる）。
+4. 宛先が自分自身の Bot のときだけ `--chat new` を付ける（設計 F3）。
+5. 再接続は指数バックオフ（1s → 60s 上限）+ ジッタ。切断中は送らず、Worker 側の
+   `queued` が待つ。
+6. 返信の照合は `payload.requestId` = 送った `messageId`（設計 F4/F9）。
+7. `--from` は名乗りであって認証ではない（設計 F10）。権限判定に使わない。
+
+Node 版から増えたもの: Local MCP サーバー、ファイル永続の outbox と `unknown`、
+`EnsureTool`、`inventory` / `doctor`、heartbeat、失効時の終了。
+
+## 設計からの逸脱・実装上の判断
+
+| 判断 | 理由 |
+|---|---|
+| 返信規約を本文末尾に付ける | Bot が `send_message(reply_to=…)` に使う値を知る手段が他に無い。F4/F9 の mailbox 相関は併存させる。本文を変えたくない場合は `Engine.ReplyHint` に nil を渡す（`run` では常に付く） |
+| `--register-tools` は既定 off | `bot tools add` は Bot の設定を書き換える。同意なく全 Bot に適用しない（誤爆を避ける）。`doctor` は実行するコマンドを表示するだけ |
+| MCP のトークンを URL パスにも置く | Orca の URL source 登録にヘッダ指定が無い。ループバック限定 + 0600 ファイルという前提は変えない |
+| `unknown` から `reply_received` への遷移を許す | 返信が届いたことは配送された証拠。再送はしないので二重配送の危険は無い |
+| `idempotency_key` はフレームに無ければ `message_id` | Worker の dispatch フレームは key を運ばない。対応関係は outbox に残す |
+| `bot list` の不正行は捨てる（エラーにしない） | Node 版と同じ。1 行の欠損で全配送を止めない |
+| ポーリングの無効時は警告を出す | `send_message` 経路だけでは返信が Worker に届かないため、設定漏れを黙らせない |
+
+## 残作業・実機で必要な確認
+
+- **Windows 常駐**: タスクスケジューラ / サービスとしての起動、ログオン前起動、
+  再起動後の outbox と loopback トークンの扱い。この環境ではクロスビルドまでしか
+  確認していない。
+- **Service Token の置き場**: Windows の DPAPI / 資格情報マネージャに置く場合の
+  復号ラッパー（未実装）。Linux は 0600 ファイルで確認済み。
+- **Worker との疎通**: 実 Worker / DO は未デプロイなので、`hello` → `dispatch` →
+  `ack` → `reply` は fake の WS サーバーでしか通していない。
+- **Bot からの実呼び出し**: `orca bot tools add <url> --name muse_bridge --bot <name>`
+  と Bot からの `send_message` は未実施（他の Bot を起こさない約束のため）。
+  `--register-tools` の実行はオーナーの了承後に行う。
+- **返信ポーリング**: `--orca-from` に渡す terminal handle の用意（その handle を
+  持つ端末でしか `orca orchestration check --terminal` は実行できない）。
+- **Bot 増減の反映**: 現在は再接続時の `hello` でのみ Worker に snapshot を送る。
+  接続を保ったままの差分送信は未実装（Worker 側にフレームが無い）。
+- **mailbox の消費**: `--peek` で読むため、返信は Orca 側に残る。消費（`--ack` 等）
+  の要否は未確認。
+- **二重実装の禁止**: Node 版（`src/`, `test/`, `package.json`）は削除済み。
+  ルートの `package.json` の `npm test` は削除した `daemon/test/` をまだ指している
+  （Worker 側も同時に vitest へ移行中のため、ルートの test スクリプトは Worker の
+  持ち主が決める）。Daemon のテストは `cd daemon && go test ./...`。

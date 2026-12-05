@@ -1,0 +1,154 @@
+# Muse ↔ Orca Bots ブリッジ
+
+Muse（および任意の MCP クライアント）から、手元の Orca の Bot へ依頼を送り、返信を受け取るための骨格。
+設計と実機確認の記録は `docs/design/design-20261206-muse-bridge.md`。
+
+**このリポジトリはまだ何もデプロイしていない。** Cloudflare のアカウント・DNS・Service Token・リソースは作っていない。`wrangler` も入れていない。
+
+## 構成
+
+```text
+Muse / 他の MCP クライアント
+        │ Remote MCP (OAuth) + Service Token
+        ▼
+worker/   Cloudflare Worker + Durable Object (SQLite)
+   ├─ src/index.js         ルーティング → Device 認証 → DO へ委譲
+   ├─ src/mcp.js           JSON-RPC (initialize / tools/list / tools/call)
+   ├─ src/durable-object.js 1 Device = 1 DO。SQL スキーマ、WS Hibernation、alarm
+   ├─ src/core/*           純関数（routing / state / auth / idempotency / messages）
+   └─ test/                node --test（Cloudflare 不要）
+        │ WSS (Cloudflare Access Service Token)
+        ▼
+daemon/   デバイスに 1 つ。LLM を持たない（Go、単一バイナリ）
+   ├─ cmd/bridge/          run / inventory / doctor
+   ├─ internal/config/     設定と境界の検証（トークンは出力しない）
+   ├─ internal/orca/       Orca CLI を実行ファイル + 引数配列で起動（シェル無し）
+   ├─ internal/wss/        WSS クライアント（再接続・heartbeat・失効）
+   ├─ internal/localmcp/   127.0.0.1 限定の MCP サーバー（send_message）
+   ├─ internal/dispatch/   状態機械・ファイル永続 outbox・返信の requestId 照合
+   ├─ internal/device/     bot:<UUID> の解決（配送時に再解決）
+   └─ internal/protocol/   Worker と共有するフレーム
+        ▼
+Orca Runtime（Bot の一覧・受信・実行の正本）
+```
+
+登録単位は Device。Bot は Orca から動的発見し、配送時に UUID で再解決する。Bot 用の独自 Mailbox は作らない。
+
+## Tool の契約
+
+`tools/list` が返す 6 つ。引数はすべて `additionalProperties: false`。
+
+| Tool | 引数 | 返すもの | 備考 |
+|---|---|---|---|
+| `list_devices` | なし | `devices[]`（`device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`） | 呼び出し元 Device のスコープのみ |
+| `list_bots` | `device_id` | `bots[]`（`bot_id`=Orca の UUID, `name`, `specialty`, `seen_at`） | Daemon の `orca bot list --json` スナップショット |
+| `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`（下記）, `accepted: true`, `idempotent_replay` | **永続化してから返す**。202 相当。配送は非同期 |
+| `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） | 自分の Device の分だけ |
+| `get_message` | `message_id` | `message` | 他人の Device の id は 404（存在を漏らさない） |
+| `get_message_status` | `message_id` | `message_id`, `state`, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `expires_at` | 本文は返さない |
+
+`message` の形:
+
+```json
+{
+  "message_id": "msg_0123456789ab",
+  "device_id": "stub:client-id",
+  "bot_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
+  "bot_name": "Developer",
+  "subject": "CI is red",
+  "body": "…",
+  "reply_to": null,
+  "state": "queued",
+  "attempts": 0,
+  "orca_message_id": "msg_0219ae473770",
+  "reply": { "orca_message_id": "msg_5d74b9d681cb", "body": "…", "from_handle": "orca_session_id:…", "received_at": "…" },
+  "last_error": null,
+  "created_at": "2026-12-06T00:00:00.000Z",
+  "updated_at": "2026-12-06T00:00:00.000Z"
+}
+```
+
+`reply_to` は「このメッセージはこのメッセージへの返信」を表す `msg_...`。`idempotency_key` は (Device, key) で一意で、同じ key の再送は**同じ message_id を返す**（`idempotent_replay: true`）。同じ key で内容が違えば 409 `idempotency_conflict`。黙って上書きしない。
+
+## 状態遷移
+
+```text
+accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ reply_received
+    │           │            │  ▲            │
+    │           │            ▼  │(retry)     │
+    └───────────┴────────────┴──┴────────────┴──▶ failed / expired
+```
+
+- `accepted`: 受け取って永続化した（`send_message` が返る時点）
+- `queued`: 配送対象。Daemon が繋がっていなければ待つ
+- `dispatching`: `dispatch` フレームを送った（`attempts += 1`）
+- `delivered`: Daemon が `orca orchestration send` の receipt（Orca の messageId）を ACK した＝**Bot が持った**（設計 F6。Bot の処理完了ではない）
+- `reply_received`: `requestId` = 送った messageId の返信が届いた（設計 F4 / F9）
+- `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）
+
+許可されない遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まる。終端状態からは出られない。定義は `worker/src/core/state.js` の `TRANSITIONS` が唯一の正。
+
+## ローカルでの動かし方
+
+Cloudflare も wrangler も要らない。
+
+```sh
+# Worker（TypeScript、vitest）
+cd worker && npm test
+
+# Daemon（Go 1.26）
+cd daemon
+go vet ./... && go test ./... && go test -race ./...
+go build -o bridge ./cmd/bridge
+```
+
+Daemon を、サーバ無しで流れだけ確認する:
+
+```sh
+cd daemon
+./bridge run --dry-run --url ws://example.invalid/ws/device
+# hello を作り、dispatch を受けたら `orca orchestration send …` の argv を stderr に出すだけ（送らない）
+```
+
+`--dry-run` は CLI を起動しない。設定・常駐・秘密の置き場は `daemon/README.md`。
+
+環境変数:
+
+| 変数 | 意味 |
+|---|---|
+| `MUSE_BRIDGE_WS_URL` | Worker の `/ws/device`（必須） |
+| `MUSE_BRIDGE_CLIENT_ID` / `MUSE_BRIDGE_CLIENT_SECRET` | Access Service Token。ヘッダに載る。ログへは書かない |
+| `MUSE_BRIDGE_TOKEN_FILE` | Service Token を 0600 の JSON ファイルから読む（環境変数とは併用しない） |
+| `MUSE_BRIDGE_STATE_DIR` | outbox と loopback トークンの置き場 |
+| `MUSE_BRIDGE_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` を付ける（設計 F3） |
+| `MUSE_BRIDGE_ORCA_FROM` | Daemon が持つ Orca の terminal handle。返信ポーリングを有効にする |
+| `MUSE_BRIDGE_REPLY_POLL_MS` | 返信ポーリング間隔（既定 20000） |
+| `MUSE_BRIDGE_MCP_ADDR` | Local MCP の待受（既定 `127.0.0.1:8765`、ループバックのみ） |
+| `ORCA_BIN` | `orca` の実体（既定 `orca`） |
+
+Worker 側の環境変数は `worker/wrangler.toml` の `[vars]` と README の「デプロイ前に必要な作業」を参照。
+
+## セキュリティ上の前提（設計 Phase 0 で確認した事実）
+
+- **Device の同一性は Service Token からのみ決める。** メッセージの引数や `--from` の名乗りを権限根拠にしない。設計 F10 のとおり、Orca CLI の `--from` は素のシェルからは検証されない（名乗りであって認証ではない）。
+- `DEVICE_AUTH` の既定は拒否。`stub` は明示的なローカル試験用で、`DEVICE_AUTH_STUB_CLIENT_ID/SECRET` が無ければこれも拒否する。`access-jwt` は `setAccessJwtVerifier()` で検証関数を差し込むまで拒否する。
+- Daemon は Orca CLI をシェル文字列で組み立てない（実行ファイル + 引数配列、本文は stdin）。宛先は `bot:<uuid>` のみを受け付ける。
+- Local MCP は 127.0.0.1 のみで待ち受け、起動時に生成する loopback トークン（0600）を要求する。
+- `BRIDGE_DEVICES`（DO binding）が無いデプロイは `/healthz` 以外を 501 `device_namespace_unbound` で断る（設定漏れを黙って通さない）。
+
+## Cloudflare へ出す前に必要な作業（人が行う）
+
+1. **Cloudflare アカウントとプラン**の決定（Durable Object は SQLite クラス。無料枠の範囲を確認する）。アカウント ID はリポジトリに書かない。
+2. **Durable Object の作成**（`wrangler.toml` の migration `v1` で `new_sqlite_classes`）。`wrangler` の導入はこのリポジトリでは行っていない（別タスク）。
+3. **Cloudflare Access アプリケーション**（セルフホスト）と **Service Token** の発行。Team domain と AUD を控える。
+4. **Secret の投入**: `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN`（`wrangler secret put`）。`DEVICE_AUTH=access-jwt` に切り替える前に `setAccessJwtVerifier()` へ本物の検証（JWKS、iss/aud、Service Token の common name）を実装する。
+5. **カスタムドメイン / ルート**の決定（`wrangler.toml` の `routes` はコメントアウトしたまま）。
+6. **Muse 側の Custom Connector 設定**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。Muse が Service Token ヘッダを送れない場合、Access のポリシーをどう通すか（Access for SaaS / 別トークン方式）を先に決める。ここは未確認。
+7. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できない（agent session に束縛されたプロセスは `consumer_fencing` で拒否される）。
+
+## この骨格でやっていないこと
+
+- デプロイ、リソース作成、DNS、Service Token の発行（禁止事項）。
+- `worker/src/durable-object.js` は workerd で実行していない（wrangler 不在）。ロジックの正は `src/core/*` と `src/tools.js` にあり、テストはそちらを見ている。
+- Muse 側の OAuth / Connector の実設定。
+- Daemon の実機疎通（実 Worker との WSS、Bot からの `send_message`、Windows 常駐）。`daemon/README.md` の「残作業」を参照。

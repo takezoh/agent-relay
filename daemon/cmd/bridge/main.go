@@ -1,0 +1,78 @@
+// Command bridge is the Local Daemon: it keeps one WebSocket open to the
+// Worker, turns `dispatch` frames into `orca orchestration send` calls, and
+// serves the loopback MCP tool bots use to answer.
+//
+// Subcommands:
+//
+//	run        常駐する (WebSocket + Local MCP)
+//	inventory  `orca bot list --json` の一覧を表示する
+//	doctor     設定と Orca CLI の疎通を検査する
+//
+// Logs go to stderr; stdout stays free of diagnostics so a wrapper can parse
+// machine-readable output.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+// Version is the daemon version reported in `hello` and `doctor`.
+const Version = "0.1.0"
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "bridge:", err)
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(2)
+		}
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		usage(os.Stderr)
+		return errors.New("a subcommand is required")
+	}
+	switch args[0] {
+	case "run":
+		return runCommand(args[1:])
+	case "inventory":
+		return inventoryCommand(args[1:])
+	case "doctor":
+		return doctorCommand(args[1:])
+	case "version", "--version", "-version":
+		fmt.Println(Version)
+		return nil
+	case "help", "--help", "-h":
+		usage(os.Stdout)
+		return nil
+	default:
+		usage(os.Stderr)
+		return fmt.Errorf("unknown subcommand %q", args[0])
+	}
+}
+
+func usage(w *os.File) {
+	fmt.Fprint(w, `usage: bridge <command> [flags]
+
+commands:
+  run         connect to the Worker and serve the local MCP tool
+  inventory   print the bots from "orca bot list --json"
+  doctor      check configuration and Orca CLI connectivity
+  version     print the daemon version
+
+run "bridge <command> -h" for the flags of a command.
+`)
+}
+
+// signalContext cancels on SIGINT/SIGTERM.
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}

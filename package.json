@@ -1,0 +1,11 @@
+{
+  "name": "muse-orca-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Muse <-> Orca Bots bridge: Cloudflare Worker (TypeScript) and the local device daemon (Go)",
+  "scripts": {
+    "test": "npm --prefix worker test",
+    "typecheck": "npm --prefix worker run typecheck"
+  }
+}

@@ -1,0 +1,27 @@
+# Node
+node_modules/
+server/node_modules/
+worker/node_modules/
+
+# Build output / binaries (anchored: an unanchored "bridge" would also hide
+# the daemon/cmd/bridge source directory)
+/relayd
+/daemon/relayd
+/bridge
+/daemon/bridge
+*.exe
+
+# Daemon runtime state (default state dir is ~/.local/state/agent-relay, but
+# keep these out if the daemon is run from the repo)
+outbox.json
+mcp-token
+mcp-token.json
+*.token
+
+# Logs and local environment
+*.log
+.env
+.dev.vars
+
+# Editor / OS
+.DS_Store

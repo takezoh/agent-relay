@@ -1,0 +1,661 @@
+// Package orca is the adapter for the Orca CLI.
+//
+// Rules enforced here, from design F1/F3/F7/F11 and the Node prototype:
+//   - the CLI is started as an executable plus an argument array, never
+//     through a shell, so a bot name or a message body can never become code;
+//   - the body goes in on stdin (`--body-file -`), so it is free of argv
+//     length and quoting limits;
+//   - only `bot:<uuid>` recipients are produced;
+//   - `--chat new` is added only when the target is this device's own bot;
+//   - `bot tools add` reporting `toolNameTaken` counts as already registered.
+package orca
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// DefaultTimeout bounds a single CLI invocation unless the caller sets one.
+const DefaultTimeout = 120 * time.Second
+
+// DefaultCheckTimeout bounds `orca orchestration check`.
+const DefaultCheckTimeout = 30 * time.Second
+
+// DefaultToolName is the fixed MCP server name registered with the Bot.
+const DefaultToolName = "muse_bridge"
+
+// Result is one CLI invocation. A non-zero exit is reported in ExitCode, not
+// as a Go error: the caller needs the exit code to classify the outcome.
+type Result struct {
+	Stdout   []byte
+	Stderr   []byte
+	ExitCode int
+}
+
+// Runner starts a process. It is the seam tests replace with a fake.
+type Runner interface {
+	Run(ctx context.Context, bin string, args []string, stdin []byte) (Result, error)
+}
+
+// ExecRunner runs the real executable. It never uses a shell.
+type ExecRunner struct{}
+
+// Run implements Runner.
+func (ExecRunner) Run(ctx context.Context, bin string, args []string, stdin []byte) (Result, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	// Give the process a moment to flush after the context is cancelled.
+	cmd.WaitDelay = 5 * time.Second
+
+	err := cmd.Run()
+	res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			res.ExitCode = exitErr.ExitCode()
+			return res, nil
+		}
+		return res, err
+	}
+	return res, nil
+}
+
+// Outcome classifies a send attempt. It decides whether the daemon may retry:
+// only Definite may be retried automatically.
+type Outcome int
+
+const (
+	// OutcomeDelivered means Orca returned a messageId.
+	OutcomeDelivered Outcome = iota
+	// OutcomeRefused means the CLI answered with a refusal, so nothing was
+	// delivered and a retry cannot duplicate a message.
+	OutcomeRefused
+	// OutcomeUnknown means the daemon cannot tell whether the message left.
+	// It is recorded as `unknown` and never retried automatically.
+	OutcomeUnknown
+)
+
+// String renders the outcome for logs and records.
+func (o Outcome) String() string {
+	switch o {
+	case OutcomeDelivered:
+		return "delivered"
+	case OutcomeRefused:
+		return "refused"
+	case OutcomeUnknown:
+		return "unknown"
+	default:
+		return fmt.Sprintf("outcome(%d)", int(o))
+	}
+}
+
+// SendError carries the outcome and Orca's own error code.
+type SendError struct {
+	Outcome   Outcome
+	Code      string
+	Message   string
+	ExitCode  int
+	Stderr    string
+	Raw       string
+	Retryable bool
+	Err       error
+}
+
+// OutcomeOf reads the classification from an error returned by Send. A nil
+// error is OutcomeDelivered; an unrelated error is OutcomeUnknown.
+func OutcomeOf(err error) Outcome {
+	if err == nil {
+		return OutcomeDelivered
+	}
+	var sendErr *SendError
+	if errors.As(err, &sendErr) {
+		return sendErr.Outcome
+	}
+	return OutcomeUnknown
+}
+
+func (e *SendError) Error() string {
+	parts := []string{"orca send " + e.Outcome.String()}
+	if e.Code != "" {
+		parts = append(parts, "code="+e.Code)
+	}
+	if e.Message != "" {
+		parts = append(parts, e.Message)
+	}
+	if e.Err != nil {
+		parts = append(parts, e.Err.Error())
+	}
+	return strings.Join(parts, ": ")
+}
+
+// Unwrap exposes the underlying error.
+func (e *SendError) Unwrap() error { return e.Err }
+
+// Errors reported by the adapter.
+var (
+	ErrUnsafeRecipient = errors.New("recipient must be a bot UUID")
+	ErrEmptyBody       = errors.New("message body is empty")
+	ErrEmptyBotName    = errors.New("bot name is empty")
+	ErrEmptyToolURL    = errors.New("tool URL is empty")
+	ErrNoMessageID     = errors.New("orca did not return a messageId")
+)
+
+// Bot is one bot from `orca bot list --json`.
+type Bot struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Specialty string `json:"specialty,omitempty"`
+	Paused    bool   `json:"paused,omitempty"`
+}
+
+// SendRequest is everything `orca orchestration send` needs.
+type SendRequest struct {
+	BotUUID string
+	Subject string
+	Body    string
+	// ChatNew forces `--chat new`; otherwise it is added when BotUUID is the
+	// daemon's own bot (orca refuses to send into its own current chat, F3).
+	ChatNew bool
+}
+
+// SendResult is the receipt of an accepted send.
+type SendResult struct {
+	MessageID string
+	RequestID string
+	// Raw is Orca's stdout, kept for diagnostics (never logged by default).
+	Raw string
+}
+
+// Mail is one row of `orca orchestration check --json`.
+type Mail struct {
+	ID         string
+	Body       string
+	FromHandle string
+	RequestID  string
+}
+
+// CLI is the Orca CLI adapter.
+type CLI struct {
+	Bin         string
+	Runner      Runner
+	Timeout     time.Duration
+	CheckPeriod time.Duration
+	// From is the terminal handle the daemon reports as its sender (F10: a
+	// claim, not an authentication).
+	From string
+	// SelfBotID makes Send add `--chat new` for this device's own bot.
+	SelfBotID string
+	// MessageType is `--type` (default "question").
+	MessageType string
+	// ToolName is the fixed MCP server name for EnsureTool.
+	ToolName string
+}
+
+// New builds a CLI with the real runner.
+func New(bin string) *CLI {
+	if strings.TrimSpace(bin) == "" {
+		bin = "orca"
+	}
+	return &CLI{Bin: bin, Runner: ExecRunner{}, Timeout: DefaultTimeout, MessageType: "question", ToolName: DefaultToolName}
+}
+
+// BotList runs `orca bot list --json` and parses the snapshot.
+func (c *CLI) BotList(ctx context.Context) ([]Bot, error) {
+	res, err := c.run(ctx, c.timeout(), []string{"bot", "list", "--json"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("orca bot list exited %d: %s", res.ExitCode, firstLine(res.Stderr))
+	}
+	return ParseBotList(res.Stdout)
+}
+
+// Version runs `orca --version` for doctor.
+func (c *CLI) Version(ctx context.Context) (string, error) {
+	res, err := c.run(ctx, 10*time.Second, []string{"--version"}, nil)
+	if err != nil {
+		return "", err
+	}
+	out := strings.TrimSpace(string(res.Stdout))
+	if out == "" {
+		out = strings.TrimSpace(string(res.Stderr))
+	}
+	if res.ExitCode != 0 {
+		return out, fmt.Errorf("orca --version exited %d", res.ExitCode)
+	}
+	return out, nil
+}
+
+// Send runs `orca orchestration send` and returns Orca's messageId.
+func (c *CLI) Send(ctx context.Context, botUUID, subject, body string) (string, error) {
+	return c.SendMessage(ctx, SendRequest{BotUUID: botUUID, Subject: subject, Body: body})
+}
+
+// SendMessage is Send with the full request.
+func (c *CLI) SendMessage(ctx context.Context, req SendRequest) (string, error) {
+	result, err := c.SendDetailed(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	return result.MessageID, nil
+}
+
+// SendDetailed is SendMessage plus the classification of a failure.
+func (c *CLI) SendDetailed(ctx context.Context, req SendRequest) (SendResult, error) {
+	args, err := c.SendArgs(req)
+	if err != nil {
+		return SendResult{}, err
+	}
+	res, runErr := c.run(ctx, c.timeout(), args, []byte(req.Body))
+	if runErr != nil {
+		if errors.Is(runErr, ErrTimeout) {
+			// The CLI was killed mid-call: it may already have delivered.
+			return SendResult{}, &SendError{Outcome: OutcomeUnknown, Code: "cli_timeout", Message: runErr.Error(), Err: runErr}
+		}
+		// The process never ran or could not be waited for: nothing was sent.
+		return SendResult{}, &SendError{Outcome: OutcomeRefused, Code: "cli_start_failed", Message: runErr.Error(), Err: runErr, Retryable: true}
+	}
+
+	receipt, parseErr := ParseSendReceipt(res.Stdout, res.Stderr)
+	if parseErr == nil && receipt.MessageID != "" {
+		return SendResult{MessageID: receipt.MessageID, RequestID: receipt.MessageID, Raw: string(res.Stdout)}, nil
+	}
+
+	// From here the outcome is either a refusal Orca stated in JSON, or an
+	// unknown: the daemon must not guess that nothing was delivered.
+	if parseErr != nil && receipt.Code == "" && receipt.Message == "" {
+		return SendResult{}, &SendError{
+			Outcome:  OutcomeUnknown,
+			Code:     "unparseable_receipt",
+			Message:  parseErr.Error(),
+			ExitCode: res.ExitCode,
+			Stderr:   firstLine(res.Stderr),
+			Err:      parseErr,
+		}
+	}
+	if res.ExitCode != 0 && receipt.Code == "" && receipt.Message == "" {
+		return SendResult{}, &SendError{
+			Outcome:  OutcomeUnknown,
+			Code:     "nonzero_exit_without_error",
+			Message:  fmt.Sprintf("orca exited %d without a JSON error", res.ExitCode),
+			ExitCode: res.ExitCode,
+			Stderr:   firstLine(res.Stderr),
+		}
+	}
+	code := receipt.Code
+	if code == "" {
+		code = "send_failed"
+	}
+	msg := receipt.Message
+	if msg == "" {
+		msg = firstLine(res.Stderr)
+	}
+	return SendResult{}, &SendError{
+		Outcome:   OutcomeRefused,
+		Code:      code,
+		Message:   msg,
+		ExitCode:  res.ExitCode,
+		Stderr:    firstLine(res.Stderr),
+		Retryable: true,
+		Raw:       string(res.Stdout),
+	}
+}
+
+// SendArgs builds the argv for `orca orchestration send`.
+func (c *CLI) SendArgs(req SendRequest) ([]string, error) {
+	botUUID := strings.TrimSpace(req.BotUUID)
+	if !IsUUID(botUUID) {
+		return nil, fmt.Errorf("%w: got %q", ErrUnsafeRecipient, botUUID)
+	}
+	if strings.TrimSpace(req.Body) == "" {
+		return nil, ErrEmptyBody
+	}
+	messageType := c.MessageType
+	if messageType == "" {
+		messageType = "question"
+	}
+	subject := strings.TrimSpace(req.Subject)
+	if subject == "" {
+		subject = "Muse bridge message"
+	}
+
+	args := []string{
+		"orchestration", "send",
+		"--to", "bot:" + strings.ToLower(botUUID),
+		"--type", messageType,
+		"--subject", subject,
+		"--body-file", "-",
+		"--json",
+	}
+	if req.ChatNew || (c.SelfBotID != "" && strings.EqualFold(c.SelfBotID, botUUID)) {
+		args = append(args, "--chat", "new")
+	}
+	if from := strings.TrimSpace(c.From); from != "" {
+		args = append(args, "--from", from)
+	}
+	return args, nil
+}
+
+// EnsureTool registers the Local MCP server with one bot. A `toolNameTaken`
+// refusal means the registration already exists and is treated as success
+// (design F11).
+func (c *CLI) EnsureTool(ctx context.Context, botName, toolURL string) error {
+	botName = strings.TrimSpace(botName)
+	toolURL = strings.TrimSpace(toolURL)
+	if botName == "" {
+		return ErrEmptyBotName
+	}
+	if toolURL == "" {
+		return ErrEmptyToolURL
+	}
+	name := c.ToolName
+	if name == "" {
+		name = DefaultToolName
+	}
+	args := []string{"bot", "tools", "add", toolURL, "--name", name, "--bot", botName, "--json"}
+	res, err := c.run(ctx, c.timeout(), args, nil)
+	if err != nil {
+		return err
+	}
+	envelope, parseErr := ParseEnvelope(res.Stdout)
+	if parseErr == nil && envelope.OK {
+		return nil
+	}
+	if parseErr == nil && envelope.ToolNameTaken() {
+		return nil
+	}
+	message := "orca refused bot tools add"
+	code := ""
+	if parseErr == nil {
+		code = envelope.ErrorCode()
+		if envelope.ErrorMessage() != "" {
+			message = envelope.ErrorMessage()
+		}
+	} else if line := firstLine(res.Stderr); line != "" {
+		message = line
+	}
+	return fmt.Errorf("bot tools add %s: %s (code=%s, exit=%d)", botName, message, code, res.ExitCode)
+}
+
+// Check reads this daemon's Orca mailbox without consuming it.
+func (c *CLI) Check(ctx context.Context, terminal string) ([]Mail, error) {
+	terminal = strings.TrimSpace(terminal)
+	if terminal == "" {
+		return nil, errors.New("orca terminal handle is empty")
+	}
+	timeout := c.CheckPeriod
+	if timeout <= 0 {
+		timeout = DefaultCheckTimeout
+	}
+	res, err := c.run(ctx, timeout, []string{"orchestration", "check", "--terminal", terminal, "--peek", "--json"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("orca orchestration check exited %d: %s", res.ExitCode, firstLine(res.Stderr))
+	}
+	return ParseMail(res.Stdout)
+}
+
+func (c *CLI) timeout() time.Duration {
+	if c.Timeout <= 0 {
+		return DefaultTimeout
+	}
+	return c.Timeout
+}
+
+func (c *CLI) run(ctx context.Context, timeout time.Duration, args []string, stdin []byte) (Result, error) {
+	if c.Runner == nil {
+		c.Runner = ExecRunner{}
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	res, err := c.Runner.Run(ctx, c.Bin, args, stdin)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return res, fmt.Errorf("%w after %s", ErrTimeout, timeout)
+		}
+		return res, err
+	}
+	return res, nil
+}
+
+// ErrTimeout marks a CLI invocation that did not finish in time.
+var ErrTimeout = errors.New("orca cli timed out")
+
+// IsUUID reports whether s is a UUID (the only recipient form the daemon uses).
+func IsUUID(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			isDigit := r >= '0' && r <= '9'
+			isHex := (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+			if !isDigit && !isHex {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// SendReceipt is the parsed send answer.
+type SendReceipt struct {
+	MessageID string
+	Code      string
+	Message   string
+}
+
+// ParseSendReceipt extracts messageId or Orca's error from send output.
+func ParseSendReceipt(stdout, stderr []byte) (SendReceipt, error) {
+	var out SendReceipt
+	envelope, err := ParseEnvelope(stdout)
+	if err != nil {
+		return out, err
+	}
+	if envelope.OK {
+		var result struct {
+			MessageID string `json:"messageId"`
+		}
+		if err := envelope.ResultOf(&result); err != nil {
+			return out, fmt.Errorf("orca send result: %w", err)
+		}
+		if result.MessageID == "" {
+			return out, ErrNoMessageID
+		}
+		out.MessageID = result.MessageID
+		return out, nil
+	}
+	out.Code = envelope.ErrorCode()
+	out.Message = envelope.ErrorMessage()
+	if out.Code == "" && out.Message == "" {
+		out.Message = firstLine(stderr)
+	}
+	return out, nil
+}
+
+// Envelope is the CLI's standard JSON answer.
+type Envelope struct {
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result"`
+	Error  struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Data struct {
+		BotFailure struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"botFailure"`
+	} `json:"data"`
+}
+
+// ParseEnvelope extracts the CLI's JSON document, skipping any leading
+// warnings printed before it.
+func ParseEnvelope(stdout []byte) (Envelope, error) {
+	var envelope Envelope
+	text := strings.TrimSpace(string(stdout))
+	if text == "" {
+		return envelope, errors.New("orca printed nothing")
+	}
+	start := strings.Index(text, "{")
+	end := strings.LastIndex(text, "}")
+	if start < 0 || end <= start {
+		return envelope, errors.New("orca did not print JSON")
+	}
+	if err := json.Unmarshal([]byte(text[start:end+1]), &envelope); err != nil {
+		return envelope, fmt.Errorf("orca printed invalid JSON: %w", err)
+	}
+	return envelope, nil
+}
+
+// ResultOf decodes the result object into out.
+func (e Envelope) ResultOf(out any) error {
+	if len(e.Result) == 0 || string(e.Result) == "null" {
+		return nil
+	}
+	return json.Unmarshal(e.Result, out)
+}
+
+// ErrorCode returns Orca's most specific error code.
+func (e Envelope) ErrorCode() string {
+	if code := strings.TrimSpace(e.Data.BotFailure.Code); code != "" {
+		return code
+	}
+	return strings.TrimSpace(e.Error.Code)
+}
+
+// ErrorMessage returns Orca's error message, preferring the bot failure one.
+func (e Envelope) ErrorMessage() string {
+	if msg := strings.TrimSpace(e.Data.BotFailure.Message); msg != "" {
+		return msg
+	}
+	return strings.TrimSpace(e.Error.Message)
+}
+
+// ToolNameTaken reports whether the CLI refused because the name is in use.
+func (e Envelope) ToolNameTaken() bool {
+	for _, s := range []string{e.Data.BotFailure.Code, e.Error.Code, e.Data.BotFailure.Message, e.Error.Message} {
+		if strings.Contains(s, "toolNameTaken") {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseBotList parses `orca bot list --json` output.
+func ParseBotList(stdout []byte) ([]Bot, error) {
+	envelope, err := ParseEnvelope(stdout)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Bots []jsonBot `json:"bots"`
+	}
+	if err := envelope.ResultOf(&result); err != nil {
+		return nil, fmt.Errorf("orca bot list: %w", err)
+	}
+	bots := make([]Bot, 0, len(result.Bots))
+	for _, b := range result.Bots {
+		if strings.TrimSpace(b.ID) == "" || strings.TrimSpace(b.Name) == "" {
+			continue
+		}
+		bots = append(bots, Bot{ID: b.ID, Name: b.Name, Specialty: b.Specialty, Paused: b.Paused})
+	}
+	return bots, nil
+}
+
+type jsonBot struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Specialty string `json:"specialty"`
+	Paused    bool   `json:"paused"`
+}
+
+// ParseMail parses `orca orchestration check --peek --json` output. The
+// payload is decoded to find payload.requestId (design F4/F9).
+func ParseMail(stdout []byte) ([]Mail, error) {
+	envelope, err := ParseEnvelope(stdout)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Messages []jsonMail `json:"messages"`
+	}
+	if err := envelope.ResultOf(&result); err != nil {
+		return nil, fmt.Errorf("orca orchestration check: %w", err)
+	}
+	mail := make([]Mail, 0, len(result.Messages))
+	for _, row := range result.Messages {
+		mail = append(mail, Mail{
+			ID:         row.ID,
+			Body:       row.Body,
+			FromHandle: row.FromHandle,
+			RequestID:  requestIDOf(row.Payload),
+		})
+	}
+	return mail, nil
+}
+
+type jsonMail struct {
+	ID         string          `json:"id"`
+	Body       string          `json:"body"`
+	FromHandle string          `json:"from_handle"`
+	Payload    json.RawMessage `json:"payload"`
+}
+
+func requestIDOf(payload json.RawMessage) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	// The CLI prints payload either as an object or as a JSON string.
+	var asObject struct {
+		RequestID string `json:"requestId"`
+	}
+	if err := json.Unmarshal(payload, &asObject); err == nil && asObject.RequestID != "" {
+		return asObject.RequestID
+	}
+	var asString string
+	if err := json.Unmarshal(payload, &asString); err == nil && asString != "" {
+		var inner struct {
+			RequestID string `json:"requestId"`
+		}
+		if err := json.Unmarshal([]byte(asString), &inner); err == nil {
+			return inner.RequestID
+		}
+	}
+	return ""
+}
+
+func firstLine(raw []byte) string {
+	text := strings.TrimSpace(string(raw))
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = strings.TrimSpace(text[:i])
+	}
+	if len(text) > 500 {
+		text = text[:500] + "…"
+	}
+	return text
+}

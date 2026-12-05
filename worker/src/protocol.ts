@@ -1,0 +1,198 @@
+/**
+ * Wire protocol between the Local Daemon and the MessageRouter Durable Object.
+ * This file is the parser boundary: frames arrive from the network, so every
+ * field is checked here and nowhere else.
+ */
+
+import { isMessageId } from "./core/idempotency.js";
+
+export interface DeviceInfo {
+  name?: string;
+  platform?: string;
+}
+
+export interface BotSnapshot {
+  bot_id: string;
+  name: string;
+  specialty?: string;
+}
+
+export type DaemonFrame =
+  | {
+      type: "hello";
+      protocol?: number;
+      device?: DeviceInfo;
+      bots: BotSnapshot[];
+      /** Bots dropped because they did not parse. */
+      skipped_bots: number;
+    }
+  | { type: "ack"; stage: "daemon"; message_id: string }
+  | { type: "ack"; stage: "orca"; message_id: string; orca_message_id: string }
+  | { type: "nack"; message_id: string; reason: string }
+  | {
+      type: "reply";
+      request_id: string;
+      orca_message_id: string;
+      body: string;
+      from_handle: string;
+    }
+  | { type: "ping" };
+
+export type ParseResult =
+  | { ok: true; frame: DaemonFrame }
+  | { ok: false; code: string; message: string };
+
+const MAX_REASON_LENGTH = 500;
+const MAX_REPLY_BODY_BYTES = 64 * 1024;
+const MAX_BOTS = 500;
+
+export function parseDaemonFrame(raw: unknown): ParseResult {
+  if (typeof raw !== "string") {
+    return fail("bad_frame", "Frames must be JSON text.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail("bad_frame", "Frames must be JSON text.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return fail("bad_frame", "Frames must be a JSON object.");
+  }
+  const frame = parsed as Record<string, unknown>;
+  const type = frame.type;
+  const messageId = typeof frame.message_id === "string" ? frame.message_id : "";
+
+  switch (type) {
+    case "hello": {
+      const bots: BotSnapshot[] = [];
+      let skipped = 0;
+      const rawBots = Array.isArray(frame.bots) ? frame.bots.slice(0, MAX_BOTS) : [];
+      for (const candidate of rawBots) {
+        if (!candidate || typeof candidate !== "object") {
+          skipped += 1;
+          continue;
+        }
+        const bot = candidate as Record<string, unknown>;
+        if (typeof bot.bot_id !== "string" || typeof bot.name !== "string" || bot.name === "") {
+          skipped += 1;
+          continue;
+        }
+        bots.push({
+          bot_id: bot.bot_id,
+          name: bot.name,
+          ...(typeof bot.specialty === "string" && bot.specialty !== ""
+            ? { specialty: bot.specialty }
+            : {}),
+        });
+      }
+      const device = frame.device;
+      const deviceInfo: DeviceInfo = {};
+      if (device && typeof device === "object") {
+        const record = device as Record<string, unknown>;
+        if (typeof record.name === "string") deviceInfo.name = record.name;
+        if (typeof record.platform === "string") deviceInfo.platform = record.platform;
+      }
+      return {
+        ok: true,
+        frame: {
+          type: "hello",
+          ...(typeof frame.protocol === "number" ? { protocol: frame.protocol } : {}),
+          device: deviceInfo,
+          bots,
+          skipped_bots: skipped,
+        },
+      };
+    }
+
+    case "ack": {
+      if (!isMessageId(messageId)) {
+        return fail("bad_frame", "ack needs a bridge message_id (msg_...).");
+      }
+      if (frame.stage === "daemon") {
+        return { ok: true, frame: { type: "ack", stage: "daemon", message_id: messageId } };
+      }
+      if (frame.stage === "orca") {
+        const orcaMessageId =
+          typeof frame.orca_message_id === "string" ? frame.orca_message_id : "";
+        if (orcaMessageId === "") {
+          return fail("bad_frame", "an orca ack needs the Orca messageId.");
+        }
+        return {
+          ok: true,
+          frame: {
+            type: "ack",
+            stage: "orca",
+            message_id: messageId,
+            orca_message_id: orcaMessageId,
+          },
+        };
+      }
+      return fail("bad_frame", "ack stage must be 'daemon' or 'orca'.");
+    }
+
+    case "nack": {
+      if (!isMessageId(messageId)) {
+        return fail("bad_frame", "nack needs a bridge message_id (msg_...).");
+      }
+      const reason = typeof frame.reason === "string" ? frame.reason.slice(0, MAX_REASON_LENGTH) : "nack";
+      return { ok: true, frame: { type: "nack", message_id: messageId, reason } };
+    }
+
+    case "reply": {
+      if (!isMessageId(frame.request_id)) {
+        return fail("bad_frame", "reply needs request_id (the bridge msg_... it answers).");
+      }
+      const body = typeof frame.body === "string" ? frame.body : "";
+      if (new TextEncoder().encode(body).length > MAX_REPLY_BODY_BYTES) {
+        return fail("bad_frame", "reply body is too large.");
+      }
+      return {
+        ok: true,
+        frame: {
+          type: "reply",
+          request_id: frame.request_id,
+          orca_message_id: typeof frame.orca_message_id === "string" ? frame.orca_message_id : "",
+          body,
+          from_handle: typeof frame.from_handle === "string" ? frame.from_handle : "",
+        },
+      };
+    }
+
+    case "ping":
+      return { ok: true, frame: { type: "ping" } };
+
+    default:
+      return fail("unknown_frame", `Unknown frame type: ${String(type)}.`);
+  }
+}
+
+function fail(code: string, message: string): ParseResult {
+  return { ok: false, code, message };
+}
+
+export interface DispatchFrameMessage {
+  message_id: string;
+  bot_id: string;
+  bot_name: string | null;
+  subject: string | null;
+  body: string;
+  reply_to: string | null;
+  created_at: string;
+}
+
+export type RouterFrame =
+  | { type: "welcome"; protocol: 1; device_id: string; queued: number; bots: number }
+  | { type: "dispatch"; message: DispatchFrameMessage; attempt: number }
+  | {
+      type: "ack_recorded";
+      stage: "daemon" | "orca";
+      message_id: string;
+      state: string;
+    }
+  | { type: "pong" }
+  | { type: "error"; code: string; message: string };
+
+export function encodeFrame(frame: RouterFrame): string {
+  return JSON.stringify(frame);
+}

@@ -1,0 +1,285 @@
+# Worker — Cloudflare Worker + MessageRouter（TypeScript）
+
+Muse / 任意の MCP クライアントから、手元の Orca の Bot へ依頼を送り、返信を受け取るための
+Remote MCP 側。設計は `docs/design/design-20261206-muse-bridge.md`、言語の決定は
+`docs/design/design-20261206-tech-selection.md`。
+
+**未デプロイ。** Cloudflare のアカウント操作・リソース作成・DNS・Service Token 発行はしていない。
+`wrangler deploy` は scripts にも入れていない。
+
+## 構成
+
+```text
+src/
+  index.ts         fetch 入口: ルーティング → 認証 → MessageRouter DO へ委譲
+  access-jwt.ts    Cloudflare Access JWT の検証（JWKS / RS256 / iss / aud / exp）
+  mcp.ts           MCP Streamable HTTP の JSON-RPC（initialize / tools/list / tools/call）
+  tools.ts         6 Tool の契約と実装（永続化 → 応答の順序を含む）
+  durable-object.ts MessageRouter: SQLite、WS Hibernation、dispatch、alarm
+  protocol.ts      Daemon ↔ Router のフレーム型とパーサ（境界の検証）
+  store.ts         SQL（メッセージ・device・bot スナップショット）
+  limits.ts        一覧の件数上限
+  core/            純関数（テストの主対象）
+    state.ts       状態遷移の定義と拒否
+    messages.ts    レコード、3 種の ACK、配送・返信・失効
+    idempotency.ts 引数検証、冪等キーの判定
+    authorization.ts principal と可視範囲、宛先解決
+    auth.ts        Device 認証（既定は拒否）
+    routing.ts     HTTP ルーティング
+test/              vitest（workerd 上で実行。デプロイ不要）
+env.d.ts           Env の型（secret はすべて optional＝未設定でも起動して拒否する）
+```
+
+1 つの Durable Object（`MessageRouter`、DO 名 `router`）が全 device・全 message・bot スナップショットを持つ。
+
+## Tool の契約
+
+`tools/list` は 6 つを返す。引数はすべて `additionalProperties: false`。
+
+| Tool | 引数 | 返すもの |
+|---|---|---|
+| `list_devices` | なし | `devices[]`: `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected` |
+| `list_bots` | `device_id`(必須) | `device_id`, `bots[]`: `bot_id`(Orca の UUID), `name`, `specialty`, `seen_at` |
+| `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`, `accepted: true`, `idempotent_replay` |
+| `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） |
+| `get_message` | `message_id`(必須) | `message` |
+| `get_message_status` | `message_id`(必須) | `message_id`, `state`, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `acks`, `updated_at`, `expires_at` |
+
+`message`:
+
+```json
+{
+  "message_id": "msg_0123456789ab",
+  "device_id": "stub:client-id",
+  "bot_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
+  "bot_name": "Developer",
+  "subject": "CI is red",
+  "body": "…",
+  "reply_to": null,
+  "state": "queued",
+  "attempts": 0,
+  "orca_message_id": null,
+  "reply": null,
+  "acks": { "router_at": "2026-12-06T00:00:00.000Z", "daemon_at": null, "orca_at": null },
+  "last_error": null,
+  "created_at": "2026-12-06T00:00:00.000Z",
+  "updated_at": "2026-12-06T00:00:00.000Z"
+}
+```
+
+`reply` は返信が届いたときだけ `{orca_message_id, body, from_handle, received_at}`。
+`reply_to` は「このメッセージはこのメッセージへの返信」を表す `msg_...`。
+
+エラーは MCP の `isError: true` の結果で返る（JSON-RPC の error にはしない）。
+
+```json
+{ "error": { "code": "unknown_bot", "message": "…", "status": 404 } }
+```
+
+主なコード: `invalid_bot_id` / `empty_body` / `body_too_large` / `invalid_idempotency_key` /
+`unknown_bot`(404) / `device_not_visible`(403) / `idempotency_conflict`(409) /
+`message_not_found`(404) / `storage_error`(503) / `unknown_tool`。
+
+### 永続化してから応答する
+
+`send_message` は SQL に行を書いてから応答する。書けなければ `storage_error` を返し、
+**受理したとは言わない**（テスト: `test/lifecycle.spec.ts` の「persist before accept」。
+SQL トリガで INSERT を失敗させ、行が残らず `accepted` も返らないことを実 workerd で確認している）。
+
+行は最初から `queued` で 1 回だけ書く。`accepted` は状態ではなく**応答の意味**である
+（`accepted` で書いてから `queued` に更新する 2 回書きだと、その間で落ちた行が誰にも配送されない）。
+
+### 冪等性
+
+`idempotency_key` は `(device_id, key)` で一意（partial unique index）。
+同じ key・同じ内容の再送は**同じ `message_id`** を `idempotent_replay: true` で返す。
+同じ key で内容が違えば 409 `idempotency_conflict`。黙って上書きしない。
+
+重複判定は `INSERT ... ON CONFLICT DO NOTHING RETURNING id` の返り行で行う。
+**`rowsWritten` は使えない**（下の落とし穴 3）。
+
+## 状態遷移と 3 つの ACK
+
+```text
+accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ reply_received
+                  │            │  ▲          │
+                  │            ▼  │(nack)    │
+                  └────────────┴──┴──────────┴──▶ failed / expired
+```
+
+- `queued`: 配送対象。device が繋がっていなければ待つ（再接続で再送）
+- `dispatching`: `dispatch` フレームを送った（`attempts += 1`）
+- `delivered`: Daemon が `orca orchestration send` の receipt（Orca の messageId）を返した＝**Bot が持った**
+  （設計 F6。Bot の処理完了ではない）
+- `reply_received`: `requestId` = 送った messageId の返信が届いた（設計 F4 / F9）
+- `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）
+
+ACK は 3 段階を区別する（`acks.router_at` / `acks.daemon_at` / `acks.orca_at`）。
+
+| ACK | 何を意味するか | 状態 |
+|---|---|---|
+| Router 受付 | DO が行を永続化した（`send_message` の応答） | `queued`（応答時点） |
+| Daemon 受付 | Daemon が outbox に取った（`{"type":"ack","stage":"daemon"}`） | `dispatching` のまま |
+| Orca CLI 受付 | `orca orchestration send` が messageId を返した（`stage:"orca"`） | `delivered` |
+
+不正な遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まり、
+Daemon には `{"type":"error","code":"illegal_transition"}` を返す。終端状態からは出られない。
+定義の正は `src/core/state.ts` の `TRANSITIONS`。
+
+## Daemon ↔ Router のフレーム（JSON 1 フレーム 1 メッセージ）
+
+Daemon → Router:
+
+```text
+{"type":"hello","protocol":1,"device":{"name":"…","platform":"linux"},"bots":[{"bot_id":"<uuid>","name":"Developer","specialty":"coding"}]}
+{"type":"ack","stage":"daemon","message_id":"msg_…"}                                  # outbox に取った
+{"type":"ack","stage":"orca","message_id":"msg_…","orca_message_id":"msg_…"}          # CLI が受理した
+{"type":"nack","message_id":"msg_…","reason":"…"}
+{"type":"reply","request_id":"msg_…","orca_message_id":"msg_…","body":"…","from_handle":"…"}
+{"type":"ping"}
+```
+
+Router → Daemon:
+
+```text
+{"type":"welcome","protocol":1,"device_id":"…","queued":0,"bots":2}
+{"type":"dispatch","message":{"message_id":"msg_…","bot_id":"…","bot_name":"…","subject":null,"body":"…","reply_to":null,"created_at":"…"},"attempt":1}
+{"type":"ack_recorded","stage":"daemon|orca","message_id":"msg_…","state":"…"}
+{"type":"pong"}
+{"type":"error","code":"bad_frame|unknown_frame|unknown_message|illegal_transition|router_error","message":"…"}
+```
+
+Device の同一性は WebSocket の tag / attachment（認証済み credential 由来）だけで決める。
+フレーム内の自己申告は使わない。
+
+## ローカルで動かす・テストする
+
+Cloudflare のアカウントもデプロイも要らない（workerd は `@cloudflare/vitest-plugin` 同梱）。
+
+```sh
+cd worker
+npm install
+npm test              # = vitest run（92 tests / 12 files）
+npm run typecheck     # = tsc --noEmit
+npm run dev           # = wrangler dev --local（ローカルのみ。デプロイしない）
+```
+
+テストは workerd 上で、Worker・Durable Object・SQLite・WebSocket Hibernation を実物のまま動かす。
+カバー範囲:
+
+| 要件 | テスト |
+|---|---|
+| (a) 永続化してから accepted | `test/lifecycle.spec.ts`（SQL トリガで INSERT 失敗→行なし / 応答なし） |
+| (b) 冪等再送・409 | `test/lifecycle.spec.ts`、`test/core-idempotency.spec.ts` |
+| (c) 状態遷移と不正遷移の拒否 | `test/core-state.spec.ts`、`test/core-messages.spec.ts`、`test/lifecycle.spec.ts`（不正 ACK） |
+| (d) Hibernation 越しの再接続と state 保持 | `test/hibernation.spec.ts`（`evictDurableObject` + 同じ socket で再開） |
+| (e) 認証の拒否と許可 | `test/core-auth.spec.ts`、`test/auth-jwt.spec.ts`（JWKS を騙して RS256 署名を実検証、iss/aud/exp/改竄） |
+| (f) device ごとの可視範囲 | `test/visibility.spec.ts`（2 device で list_bots / list_messages / get_message / send_message） |
+| (g) 6 Tool の戻り値の形 | `test/lifecycle.spec.ts`、`test/mcp.spec.ts` |
+| 再送・失効（alarm） | `test/recovery.spec.ts` |
+
+### テスト用の設定
+
+`wrangler.toml` の `[vars]` は `DEVICE_AUTH = "reject"`（既定拒否）のまま。
+テストは `vitest.config.ts` の `miniflare.bindings` で `DEVICE_AUTH=stub` と
+ダミーの stub client id / secret を**上書き**して動かす。実 credential はファイルに無い。
+JWT 経路は `test/auth-jwt.spec.ts` がテスト内で鍵を生成し、outbound fetch を差し替えて
+JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
+
+## 認証・認可
+
+- `DEVICE_AUTH` の既定は **拒否**。`reject` / 未設定 / 未知の値は 401。
+- `DEVICE_AUTH=stub`: `CF-Access-Client-Id` / `CF-Access-Client-Secret` を
+  `DEVICE_AUTH_STUB_CLIENT_ID/SECRET` と定数時間比較。**ローカル試験専用**。
+- `DEVICE_AUTH=access-jwt`: `Cf-Access-Jwt-Assertion` を実検証する。
+  JWKS（`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`）を取得して RS256 署名を検証し、
+  `iss` = team domain、`aud` ⊇ `ACCESS_AUD`、`exp` / `nbf`（30 秒の skew）を確認する。
+  同一性は `common_name`（Service Token）→ `email` → `sub` の順で採る。
+  鍵はすべて設定（`ACCESS_TEAM_DOMAIN` / `ACCESS_AUD`）から。差し込み用のプレースホルダは無い。
+- 認証済みの principal は **自分の device だけ**を見る。`device_id` を本文で自己申告しても
+  権限にはならず、引数の `device_id` が自分の device でなければ 403 `device_not_visible`。
+  他 device の Bot を `bot_id` に指定しても 404 `unknown_bot`（存在を漏らさない）。
+
+## 環境変数・secret
+
+`wrangler.toml` の `[vars]`（secret ではない）:
+
+| 名前 | 既定 | 意味 |
+|---|---|---|
+| `DEVICE_AUTH` | `reject` | `access-jwt` / `stub` / それ以外は拒否 |
+| `BRIDGE_TTL_SECONDS` | `86400` | `expired` にするまでの時間 |
+| `BRIDGE_MAX_ATTEMPTS` | `5` | NACK を `failed` にする試行回数 |
+| `BRIDGE_DISPATCH_BATCH` | `20` | 1 回の配送で送る件数 |
+
+secret（`wrangler secret put`、リポジトリに書かない）:
+`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`。`stub` を使うときだけ
+`DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`。
+
+## デプロイ前に人がやること
+
+1. **Cloudflare アカウント・プランの決定**（DO は SQLite クラス。無料枠/課金を確認）。
+   アカウント ID はリポジトリに書かない（`wrangler.toml` の `account_id` はコメントのまま）。
+2. **Cloudflare Access アプリケーション**（セルフホスト）を作り、**AUD** と **team domain** を控える。
+3. **Service Token の発行**（Daemon 用）。client id / secret は OS の資格情報域へ。
+   `common_name` が device の同一性になるので、**device ごとに別の Service Token** を発行する。
+4. **secret の投入**: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`（`wrangler secret put`）。
+5. **`DEVICE_AUTH` を `access-jwt` に変更**（`wrangler.toml` の `[vars]`）。`stub` のまま出さない。
+6. **カスタムドメイン / ルート**の決定（`routes` はコメントアウトしたまま）。
+7. **Durable Object の migration**（`v1` / `new_sqlite_classes`）は初回 deploy が適用する。
+   既に別名で作っていた場合は tag を変える（同じ tag の再適用はできない）。
+8. **Muse 側の Custom Connector**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。
+   Muse が Access を通れるか（Service Token ヘッダを送れるか、OAuth 2.1 + 動的クライアント登録を使えるか）は
+   **未検証**（設計 V3）。ここが決まるまで本番公開しない。
+9. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。
+   `orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できない
+   （agent session に束縛されたプロセスは `consumer_fencing` で拒否される）。
+
+## 落とし穴（実測）
+
+1. **`compatibility_date` の上限は同梱 workerd が決める。** `@cloudflare/vitest-plugin` 同梱の
+   workerd は `2026-08-22` が上限（`2026-12-01` は `newest date supported by this server binary is
+   "2026-08-22"` で起動失敗）。top-level `wrangler` の workerd はもっと新しいので、
+   `wrangler dev` だけ通って `npm test` が落ちる、というずれ方をする。
+2. **`@cloudflare/vitest-pool-workers` は `@cloudflare/vitest-plugin` に改称**（0.23.0 は deprecated）。
+   旧 `defineWorkersConfig` / `test.poolOptions.workers` / `isolatedStorage` は無い。
+   新しい形は `cloudflareTest()` を Vite plugin として渡すだけ。
+3. **`rowsWritten` は重複排除の判定に使えない。** `INSERT OR IGNORE` でも 1 を返す。
+   `ON CONFLICT DO NOTHING RETURNING id` の返り行で判定する。
+4. **1.10.3 には `fetchMock` が無い**（`cloudflare:test` の export に無い）。テストでは
+   `globalThis.fetch` を差し替えて JWKS を返している（Worker はテストと同じ isolate で動く）。
+5. **per-test の storage 分離も無い。** 統合テストは `beforeEach` で `reset()` し、
+   `vitest.config.ts` で `fileParallelism: false` にしている（router は 1 つの DO なので、
+   並列に reset すると互いのテストを壊す）。
+6. **npm 11 の install-scripts 制限**: `workerd` / `esbuild` の postinstall が未承認でも、
+   バイナリは `@cloudflare/workerd-linux-64` で配られるためテストは動く。
+7. **`deactivate()` を忘れた `fetchMock` 相当の差し替えはテストを汚す。** 上の 4 の方法では
+   `afterEach` で必ず元の `fetch` に戻す。
+
+## 設計書からの逸脱と理由
+
+1. **DO は device ごとではなく 1 つの `MessageRouter`。** 試作は「1 Device = 1 DO」だったが、
+   `list_devices` と Daemon 接続の管理は device 横断の関心事で、認可の境界を 1 箇所に置けるほうが
+   検証しやすい。device の分離は全クエリの `device_id` と socket の tag で担保する。
+2. **`send_message` は `queued` で 1 回だけ書く**（`accepted` は応答の意味）。上で述べた二重書きの
+   クラッシュ窓を無くすため。状態機械としては `accepted → queued` を保持し、単体テストで固定している。
+3. **Streamable HTTP は JSON 応答のみ**（SSE のストリームも `GET /mcp` も開かない。GET は 405）。
+   Muse の Connector が SSE を要求するかは未確認で、確認できたら足す。
+4. **`list_devices` は認証済み principal 自身の device だけ**を返す。複数 device を 1 アカウントで
+   束ねる可視範囲（Muse のアカウントモデル）は未決なので、決まっていない権限を作らない。
+   `src/core/authorization.ts` の `visibleDeviceIds` が唯一の変更点になる。
+5. **Access の user トークンも受ける**（`email` / `sub` を同一性にする）。Muse の接続方式
+   （Service Token か OAuth か）が未決のため、Service Token だけに閉じていない。本番で使う方式が
+   決まったら絞る。
+
+## この実装でやっていないこと
+
+- デプロイ、Cloudflare リソースの作成、DNS、Service Token 発行。
+- OAuth 2.1 のメタデータ・動的クライアント登録（`workers-oauth-provider`）— Muse 側の前提が未確認。
+- SSE / サーバ主導の通知（wake-up）。
+- アカウント横断の可視範囲、複数 device の束ね方。
+- `wrangler dev --local` を落として再起動する越しの永続化確認（DO の SQL は
+  `evictDurableObject` と `reset()` で検証済み。プロセス再起動は V2 の検証記録を参照）。
+- ACK が来ないまま socket が落ちた `dispatching` の自動再送（現状は NACK と再接続時に
+  `queued` だけを再送する。ACK を失った行は TTL で `expired` になる）。設計の
+  「dispatching -> queued の retry」に timeout を足すのは Phase 2 の課題。
+- CI（この環境ではローカルのみ）。
