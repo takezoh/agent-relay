@@ -39,7 +39,7 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
 | Tool | 引数 | 返すもの |
 |---|---|---|
 | `list_devices` | なし | `devices[]`: `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected` |
-| `list_bots` | `device_id`(必須) | `device_id`, `bots[]`: `bot_id`(Orca の UUID), `name`, `specialty`, `seen_at` |
+| `list_bots` | `device_id`(必須) | `device_id`, `bots[]`: `bot_id`(Orca の UUID), `name`, `specialty`, `paused`, `seen_at`（`paused` でも配送は可能） |
 | `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`, `accepted: true`, `idempotent_replay` |
 | `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） |
 | `get_message` | `message_id`(必須) | `message` |
@@ -144,7 +144,7 @@ Daemon には `{"type":"error","code":"illegal_transition"}` を返す。終端�
 
 | フレーム | 送信側 | 必須項目 | 意味 |
 |---|---|---|---|
-| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意） | 接続のたびに 1 回。版と Bot snapshot |
+| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意。`paused` は `list_bots` に出すだけで配送は妨げない） | 接続のたびに 1 回。版と Bot snapshot |
 | `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | Daemon が dispatch を受け取った（CLI 実行前） |
 | `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id`（`request_id` は同じ値の重複で任意） | Orca CLI が受理し messageId を返した＝Bot が持った |
 | `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | この試行では届かなかった |
@@ -173,7 +173,7 @@ Cloudflare のアカウントもデプロイも要らない（workerd は `@clou
 ```sh
 cd server
 npm install
-npm test              # = vitest run（92 tests / 12 files）
+npm test              # = vitest run（113 tests / 13 files）
 npm run typecheck     # = tsc --noEmit
 npm run dev           # = wrangler dev --local（ローカルのみ。デプロイしない）
 ```

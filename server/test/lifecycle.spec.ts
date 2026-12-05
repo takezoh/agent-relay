@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   BOT_DEVELOPER,
+  BOT_REVIEWER,
   callTool,
   connectDevice,
   deviceIdFor,
@@ -305,7 +306,14 @@ describe("tool return shapes", () => {
       expect(bots.status).toBe(200);
       expect(bots.device_id).toBe(deviceIdFor());
       const bot = (bots.bots as Record<string, unknown>[])[0];
-      expect(Object.keys(bot!).sort()).toEqual(["bot_id", "name", "seen_at", "specialty"]);
+      expect(Object.keys(bot!).sort()).toEqual([
+        "bot_id",
+        "name",
+        "paused",
+        "seen_at",
+        "specialty",
+      ]);
+      expect(bot!.paused).toBe(false);
 
       const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "shape" });
       expect(Object.keys(sent).sort()).toEqual([
@@ -357,6 +365,21 @@ describe("tool return shapes", () => {
       // Status never carries the body.
       expect(status).not.toHaveProperty("body");
       expect(status.expires_at).toBeTypeOf("string");
+    });
+  });
+
+  it("reports a paused bot and still dispatches to it (C-14)", async () => {
+    await withDevice(async (device) => {
+      const bots = await callTool("list_bots", { device_id: deviceIdFor() });
+      const rows = bots.bots as Record<string, unknown>[];
+      expect(rows.find((bot) => bot.bot_id === BOT_DEVELOPER)?.paused).toBe(false);
+      expect(rows.find((bot) => bot.bot_id === BOT_REVIEWER)?.paused).toBe(true);
+
+      // paused is not "undeliverable": Orca starts the bot for a delivery.
+      const sent = await callTool("send_message", { bot_id: BOT_REVIEWER, body: "still there?" });
+      const messageId = (sent.message as Record<string, unknown>).message_id as string;
+      const dispatch = await device.nextFrame((frame) => frame.type === "dispatch");
+      expect(dispatch.message).toMatchObject({ message_id: messageId, bot_id: BOT_REVIEWER });
     });
   });
 

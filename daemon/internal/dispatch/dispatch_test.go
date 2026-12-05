@@ -361,9 +361,15 @@ func TestDryRunDoesNotSendOrPersist(t *testing.T) {
 	sender := &fakeSender{}
 	engine := newEngine(t, sender)
 	engine.DryRun = true
+	engine.SendType = "handoff"
 	out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 	if out.DryRunArgs == nil {
 		t.Fatalf("expected dry-run args: %+v", out)
+	}
+	// The planned argv must show the configured --type, not a hard-coded one.
+	args := strings.Join(out.DryRunArgs, " ")
+	if !strings.Contains(args, "--type handoff") {
+		t.Fatalf("dry-run args do not carry the send type: %s", args)
 	}
 	if len(sender.calls) != 0 {
 		t.Fatal("dry run must not invoke the CLI")

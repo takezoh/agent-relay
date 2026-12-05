@@ -29,8 +29,11 @@ const (
 	DefaultReconnectBase = 1 * time.Second
 	DefaultReconnectMax  = 60 * time.Second
 	DefaultToolName      = "agent_relay"
-	DefaultMCPTokenName  = "mcp-token"
-	DefaultStateDirName  = "agent-relay"
+	// DefaultSendType is `orca orchestration send --type`. The daemon does not
+	// rank the values (question / handoff / ...); the deployment chooses.
+	DefaultSendType     = "question"
+	DefaultMCPTokenName = "mcp-token"
+	DefaultStateDirName = "agent-relay"
 )
 
 // Environment variable names. They are documented in README.md. No legacy
@@ -49,6 +52,7 @@ const (
 	EnvMCPAddr      = "AGENT_RELAY_MCP_ADDR"
 	EnvReplyPollMS  = "AGENT_RELAY_REPLY_POLL_MS"
 	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
+	EnvSendType     = "AGENT_RELAY_SEND_TYPE"
 )
 
 // Secret is a string that is never rendered by String, GoString or JSON.
@@ -125,6 +129,8 @@ type Config struct {
 	MCPTokenPath string
 	// ToolName is the fixed name registered with `orca bot tools add`.
 	ToolName string
+	// SendType is `orca orchestration send --type` (default "question").
+	SendType string
 
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
@@ -147,6 +153,7 @@ type Flags struct {
 	OrcaFrom      string
 	MCPAddr       string
 	ToolName      string
+	SendType      string
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
 	SendTimeout   time.Duration
@@ -176,6 +183,7 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		OrcaFrom:      pick(flags.OrcaFrom, EnvOrcaFrom),
 		MCPAddr:       firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
 		ToolName:      firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
+		SendType:      firstNonEmpty(flags.SendType, getenv(EnvSendType), DefaultSendType),
 		Heartbeat:     firstDuration(flags.Heartbeat, DefaultHeartbeat),
 		SnapshotTTL:   firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
 		SendTimeout:   firstDuration(flags.SendTimeout, DefaultSendTimeout),
@@ -366,6 +374,9 @@ func (c Config) Validate() error {
 	}
 	if c.ReconnectMax < c.ReconnectBase {
 		add("reconnect max delay is smaller than the base delay")
+	}
+	if strings.TrimSpace(c.SendType) == "" {
+		add("%s is empty", EnvSendType)
 	}
 	if c.ToolName != "" && strings.Contains(c.ToolName, "-") {
 		// Orca normalises '-' to '_' in tool namespace; keep the configured

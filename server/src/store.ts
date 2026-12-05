@@ -91,6 +91,7 @@ export const SCHEMA: readonly string[] = [
      bot_id TEXT NOT NULL,
      name TEXT NOT NULL,
      specialty TEXT,
+     paused INTEGER NOT NULL DEFAULT 0,
      seen_at TEXT NOT NULL,
      PRIMARY KEY (device_id, bot_id)
    )`,
@@ -279,14 +280,16 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
       sql.exec(`DELETE FROM bots WHERE device_id = ?`, deviceId);
       for (const bot of bots) {
         sql.exec(
-          `INSERT INTO bots (device_id, bot_id, name, specialty, seen_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO bots (device_id, bot_id, name, specialty, paused, seen_at)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(device_id, bot_id) DO UPDATE SET
-             name = excluded.name, specialty = excluded.specialty, seen_at = excluded.seen_at`,
+             name = excluded.name, specialty = excluded.specialty,
+             paused = excluded.paused, seen_at = excluded.seen_at`,
           deviceId,
           bot.bot_id,
           bot.name,
           bot.specialty ?? null,
+          bot.paused ? 1 : 0,
           bot.seen_at,
         );
       }
@@ -295,7 +298,7 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
     listBots(deviceId) {
       return sql
         .exec<SqlRow>(
-          `SELECT device_id, bot_id, name, specialty, seen_at
+          `SELECT device_id, bot_id, name, specialty, paused, seen_at
            FROM bots WHERE device_id = ? ORDER BY name, bot_id`,
           deviceId,
         )
@@ -306,7 +309,7 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
     getBot(deviceId, botId) {
       const row = sql
         .exec<SqlRow>(
-          `SELECT device_id, bot_id, name, specialty, seen_at
+          `SELECT device_id, bot_id, name, specialty, paused, seen_at
            FROM bots WHERE device_id = ? AND bot_id = ?`,
           deviceId,
           botId,
@@ -376,6 +379,7 @@ function rowToBot(row: SqlRow): BotRecord {
     bot_id: text(row, "bot_id") ?? "",
     name: text(row, "name") ?? "",
     ...(text(row, "specialty") ? { specialty: text(row, "specialty") } : {}),
+    paused: Number(row.paused) === 1,
     seen_at: text(row, "seen_at") ?? "",
   };
 }

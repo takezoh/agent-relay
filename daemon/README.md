@@ -52,6 +52,7 @@ daemon/
 | `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Daemon が名乗る Orca terminal handle（返信ポーリングを有効にする） | なし |
 | `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（ループバックのみ） | `127.0.0.1:8765` |
 | `--tool-name` | `AGENT_RELAY_MCP_TOOL_NAME` | Bot に登録する MCP サーバー名（`-` 不可） | `agent_relay` |
+| `--send-type` | `AGENT_RELAY_SEND_TYPE` | `orca orchestration send` の `--type`（値を解釈しない。dry-run にも出す） | `question` |
 | `--heartbeat` | なし | WS ping の間隔 | 30s |
 | `--snapshot-ttl` | なし | Bot 一覧 snapshot の有効期間 | 5m |
 | `--send-timeout` | なし | Orca CLI 1 回の上限 | 120s |
@@ -226,6 +227,9 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
   |---|---|---|
   | `send_message` | `reply_to`（必須）, `content`（必須）, `kind`（任意） | `accepted`, `message_id`, `request_id`, `state`, `duplicate` |
 
+  `kind` は `reply`（既定）/ `progress` / `error`。旧綴りの `answer` は `reply` の別名として
+  受理し、それ以外の値は `isError` にする（契約: `protocol/README.md`）。
+
   Bot から見える名前は `mcp__agent_relay__send_message`（`-` は `_` に正規化される）。
 - Bot が `reply_to` を知る手段として、Daemon は配送本文の末尾に返信規約を付ける:
 
@@ -251,7 +255,7 @@ go test -race ./...
 GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 ```
 
-85 ケース（サブテスト含む、skip なし）。fake で確かめていること:
+94 ケース（サブテスト含む、skip なし）。fake で確かめていること:
 
 | 対象 | 内容 |
 |---|---|

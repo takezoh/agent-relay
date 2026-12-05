@@ -65,7 +65,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "list_bots",
     title: "List bots on a device",
     description:
-      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational.",
+      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational. paused means the bot is not currently running: a paused bot is still started and delivered to, so it does not make the bot unreachable.",
     inputSchema: {
       type: "object",
       properties: {
@@ -186,6 +186,7 @@ function listBots(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
       bot_id: bot.bot_id,
       name: bot.name,
       specialty: bot.specialty ?? null,
+      paused: bot.paused ?? false,
       seen_at: bot.seen_at,
     })),
   });

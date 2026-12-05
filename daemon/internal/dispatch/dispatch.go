@@ -180,6 +180,10 @@ type Engine struct {
 	Store Store
 	// SelfBotID is this device's own bot UUID.
 	SelfBotID string
+	// SendType is `orca orchestration send --type`, echoed by dry-run so the
+	// planned argv matches what a real attempt would use. Empty means the
+	// adapter default ("question").
+	SendType string
 	// DryRun plans the call without running the CLI and without persisting.
 	DryRun bool
 	// ReplyHint appends the reply contract to the outgoing body. It is how a
@@ -313,7 +317,7 @@ func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
 	if e.DryRun {
 		return Outcome{
 			Record:     rec,
-			DryRunArgs: dryRunArgs(bot.ID, req.Subject, e.SelfBotID),
+			DryRunArgs: dryRunArgs(bot.ID, req.Subject, e.SelfBotID, e.SendType),
 		}
 	}
 
@@ -482,8 +486,11 @@ func expiredOutcome(messageID string, now, deadline time.Time) Outcome {
 	return nackOutcome(messageID, reason, "dispatch_expired")
 }
 
-func dryRunArgs(botID, subject, selfBotID string) []string {
-	args := []string{"orchestration", "send", "--to", "bot:" + botID, "--type", "question", "--subject", subject, "--body-file", "-", "--json"}
+func dryRunArgs(botID, subject, selfBotID, sendType string) []string {
+	if strings.TrimSpace(sendType) == "" {
+		sendType = "question"
+	}
+	args := []string{"orchestration", "send", "--to", "bot:" + botID, "--type", sendType, "--subject", subject, "--body-file", "-", "--json"}
 	if selfBotID != "" && strings.EqualFold(selfBotID, botID) {
 		args = append(args, "--chat", "new")
 	}

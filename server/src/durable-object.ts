@@ -179,6 +179,7 @@ export class MessageRouter extends DurableObject<Env> {
               bot_id: bot.bot_id,
               name: bot.name,
               ...(bot.specialty ? { specialty: bot.specialty } : {}),
+              ...(bot.paused ? { paused: true } : {}),
               seen_at: now,
             })),
           );

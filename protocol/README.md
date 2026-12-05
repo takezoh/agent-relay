@@ -156,6 +156,35 @@ handoff §10 の error path を Worker の状態に写したもの。
 `code` は schema で必須。無い `nack` は Worker が `bad_frame` で捨てる（分類できない
 フレームを「再送可能」と推測しない）。
 
+## Bot の `paused`（C-14）
+
+`hello.bots[]` の `paused` は任意項目で、Worker はこれを保存して `list_bots` に返す。
+**`paused` は「配送できない」ではない**: Orca は休止中の Bot でも配送のときに起動する
+（設計 F8）ので、配送可否は `paused` で判断しない。呼び出し側は「いま走っているか」を
+知るためだけに使う。
+
+## `send_message` の `kind`（Local MCP）
+
+Bot が返信に付ける `kind` は次の 3 つ。既定は `reply`。
+
+| 値 | 意味 |
+|---|---|
+| `reply` | 依頼への回答（既定） |
+| `progress` | 途中経過 |
+| `error` | 失敗の報告 |
+
+`answer` は Step 8 より前の綴りで、`reply` の別名として受理する（記録には `reply` で残る）。
+それ以外の値は tool の `isError` にして dispatcher に渡さない（両実装が知らないラベルを
+作らせない）。`kind` は `reply` フレームには載らない（daemon の outbox にだけ残る）。
+
+## `--type`（`orca orchestration send`）
+
+daemon が `orca orchestration send` に渡す `--type` は設定値
+`AGENT_RELAY_SEND_TYPE`（フラグ `--send-type`、既定 `question`）。`question`（依頼）と
+`handoff`（引き継ぎ）のどちらが優れているかはここでは決めない。運用で切り替えられること
+だけを契約にし、dry-run の argv にも同じ値を出す。daemon は値の意味を解釈しない
+（Orca に渡すだけ）。
+
 ## 両実装の突き合わせ
 
 | 検査 | 場所 | 何を見るか |

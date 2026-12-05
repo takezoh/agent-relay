@@ -186,3 +186,29 @@ func TestIsUUID(t *testing.T) {
 		}
 	}
 }
+
+func TestSendTypeFollowsFlagThenEnvironment(t *testing.T) {
+	cfg, err := Load(Flags{}, env(map[string]string{EnvURL: "wss://x/y"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SendType != "question" {
+		t.Fatalf("SendType = %q, want the default %q", cfg.SendType, DefaultSendType)
+	}
+
+	fromEnv, err := Load(Flags{}, env(map[string]string{EnvURL: "wss://x/y", EnvSendType: "handoff"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if fromEnv.SendType != "handoff" {
+		t.Fatalf("SendType = %q, want handoff from the environment", fromEnv.SendType)
+	}
+
+	fromFlag, err := Load(Flags{SendType: "handoff"}, env(map[string]string{EnvURL: "wss://x/y", EnvSendType: "question"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if fromFlag.SendType != "handoff" {
+		t.Fatalf("SendType = %q, the flag must win", fromFlag.SendType)
+	}
+}

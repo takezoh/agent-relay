@@ -36,6 +36,7 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.OrcaFrom, "orca-from", "", "Orca terminal handle for reply polling (env "+config.EnvOrcaFrom+")")
 	fs.StringVar(&cf.values.MCPAddr, "mcp-addr", "", "loopback address for the local MCP server (env "+config.EnvMCPAddr+")")
 	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
+	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
 	fs.DurationVar(&cf.values.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
 	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
 	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI call (default 120s)")
@@ -84,6 +85,7 @@ func runCommand(args []string) error {
 	cli.From = cfg.OrcaFrom
 	cli.SelfBotID = cfg.SelfBotID
 	cli.ToolName = cfg.ToolName
+	cli.MessageType = cfg.SendType
 
 	resolver := device.New(cli.BotList, cfg.SnapshotTTL)
 	engine := &dispatch.Engine{
@@ -91,6 +93,7 @@ func runCommand(args []string) error {
 		Send:      cli.SendDetailed,
 		Store:     store,
 		SelfBotID: cfg.SelfBotID,
+		SendType:  cfg.SendType,
 		DryRun:    *dryRun,
 		ReplyHint: replyHint(cfg.ToolName),
 		Now:       time.Now,

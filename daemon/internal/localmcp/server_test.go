@@ -105,12 +105,71 @@ func TestSendMessageAcceptsKnownReplyTo(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected tool error: %+v", result.Content)
 	}
-	if got.replyTo != "msg_1" || got.content != "here is the answer" || got.kind != "answer" {
+	// `answer` is the pre-Step-8 spelling and means `reply` (protocol/README).
+	if got.replyTo != "msg_1" || got.content != "here is the answer" || got.kind != ReplyKindReply {
 		t.Fatalf("handler args = %+v", got)
 	}
 	structured, _ := json.Marshal(result.StructuredContent)
 	if !strings.Contains(string(structured), `"accepted":true`) {
 		t.Fatalf("structured content = %s", structured)
+	}
+}
+
+func TestSendMessageKindValuesAndDefault(t *testing.T) {
+	cases := []struct {
+		name string
+		send map[string]any
+		want string
+	}{
+		{"omitted is reply", map[string]any{"reply_to": "msg_1", "content": "x"}, ReplyKindReply},
+		{"reply", map[string]any{"reply_to": "msg_1", "content": "x", "kind": "reply"}, ReplyKindReply},
+		{"progress", map[string]any{"reply_to": "msg_1", "content": "x", "kind": "progress"}, ReplyKindProgress},
+		{"error", map[string]any{"reply_to": "msg_1", "content": "x", "kind": "error"}, ReplyKindError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			_, ts := newTestServer(t, func(_ context.Context, _, _, kind string) (Accepted, error) {
+				got = kind
+				return Accepted{MessageID: "msg_1", State: "reply_received"}, nil
+			})
+			session := connect(t, ts.URL+"/mcp", "test-token-0123456789")
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+				Name:      "send_message",
+				Arguments: tc.send,
+			})
+			if err != nil {
+				t.Fatalf("CallTool: %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("unexpected tool error: %+v", result.Content)
+			}
+			if got != tc.want {
+				t.Fatalf("kind = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSendMessageRefusesAnUnknownKind(t *testing.T) {
+	accepted := false
+	_, ts := newTestServer(t, func(context.Context, string, string, string) (Accepted, error) {
+		accepted = true
+		return Accepted{MessageID: "msg_1", State: "reply_received"}, nil
+	})
+	session := connect(t, ts.URL+"/mcp", "test-token-0123456789")
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "send_message",
+		Arguments: map[string]any{"reply_to": "msg_1", "content": "x", "kind": "urgent"},
+	})
+	if err != nil {
+		t.Fatalf("protocol error (the tool should report isError): %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("an unknown kind must be an error result")
+	}
+	if accepted {
+		t.Fatal("an unknown kind must not reach the dispatcher")
 	}
 }
 

@@ -15,6 +15,8 @@ export interface BotSnapshot {
   bot_id: string;
   name: string;
   specialty?: string;
+  /** Informational: a paused bot is still started and delivered to (protocol/README). */
+  paused?: boolean;
 }
 
 export type DaemonFrame =
@@ -85,6 +87,7 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
           ...(typeof bot.specialty === "string" && bot.specialty !== ""
             ? { specialty: bot.specialty }
             : {}),
+          ...(typeof bot.paused === "boolean" ? { paused: bot.paused } : {}),
         });
       }
       const device = frame.device;

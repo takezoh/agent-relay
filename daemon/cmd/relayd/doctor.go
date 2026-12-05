@@ -48,7 +48,7 @@ func doctorCommand(args []string) error {
 	if cfgErr != nil {
 		record("configuration", false, cfgErr.Error())
 	} else {
-		record("configuration", true, fmt.Sprintf("worker %s, device %q, state %s", redactURL(cfg.WorkerURL), cfg.DeviceName, cfg.StateDir))
+		record("configuration", true, fmt.Sprintf("worker %s, device %q, state %s, send type %q", redactURL(cfg.WorkerURL), cfg.DeviceName, cfg.StateDir, cfg.SendType))
 	}
 
 	if cfgErr == nil {

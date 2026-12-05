@@ -89,6 +89,8 @@ export interface BotRecord {
   bot_id: string;
   name: string;
   specialty?: string;
+  /** `orca bot list` says the bot is paused. It is still delivered to. */
+  paused?: boolean;
   seen_at: string;
 }
 

@@ -206,13 +206,14 @@ export async function connectDevice(options: DeviceOptions = {}): Promise<Opened
 
 export const DEFAULT_BOTS = [
   { bot_id: BOT_DEVELOPER, name: "Developer", specialty: "coding" },
-  { bot_id: BOT_REVIEWER, name: "Reviewer" },
+  // Paused is informational: this bot is still delivered to (protocol/README).
+  { bot_id: BOT_REVIEWER, name: "Reviewer", paused: true },
 ];
 
 /** Send `hello` with a bot snapshot and wait for the router's welcome. */
 export async function sayHello(
   device: OpenedSocket,
-  bots: Array<{ bot_id: string; name: string; specialty?: string }> = DEFAULT_BOTS,
+  bots: Array<{ bot_id: string; name: string; specialty?: string; paused?: boolean }> = DEFAULT_BOTS,
   deviceInfo: { name?: string; platform?: string } = { name: "test-laptop", platform: "linux" },
 ): Promise<Record<string, unknown>> {
   const before = device.frames.length;

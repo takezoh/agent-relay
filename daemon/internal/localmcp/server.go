@@ -43,6 +43,38 @@ const DefaultToolName = "send_message"
 // MaxBodyBytes bounds one MCP request body.
 const MaxBodyBytes = 1 << 20
 
+// Reply kinds the tool accepts. `answer` is the older spelling of `reply` and
+// stays accepted as an alias; the record always stores a value from this list
+// (contract: protocol/README).
+const (
+	ReplyKindReply    = "reply"
+	ReplyKindProgress = "progress"
+	ReplyKindError    = "error"
+	// DefaultReplyKind is what an omitted kind means, as before: an answer.
+	DefaultReplyKind = ReplyKindReply
+)
+
+var replyKinds = map[string]string{
+	ReplyKindReply:    ReplyKindReply,
+	ReplyKindProgress: ReplyKindProgress,
+	ReplyKindError:    ReplyKindError,
+	"answer":          ReplyKindReply, // alias for the pre-Step-8 value
+}
+
+// NormaliseKind maps an incoming `kind` to one of reply / progress / error. An
+// empty value is the default; anything else is refused so a Bot cannot invent a
+// label the Worker and the daemon do not agree on.
+func NormaliseKind(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultReplyKind, nil
+	}
+	if kind, ok := replyKinds[raw]; ok {
+		return kind, nil
+	}
+	return "", fmt.Errorf("kind %q is not one of reply, progress, error (answer is accepted as an alias of reply)", raw)
+}
+
 // ToolInput is the `send_message` arguments.
 type ToolInput struct {
 	// ReplyTo is the value the daemon put in the dispatched message. It is
@@ -50,8 +82,9 @@ type ToolInput struct {
 	ReplyTo string `json:"reply_to" jsonschema:"the reply_to token from the message you received"`
 	// Content is the answer body.
 	Content string `json:"content" jsonschema:"the answer to send back"`
-	// Kind labels the reply ("answer" by default).
-	Kind string `json:"kind,omitempty" jsonschema:"optional label: answer, error, or progress"`
+	// Kind labels the reply: reply (default), progress, or error. `answer` is
+	// accepted as an alias of reply.
+	Kind string `json:"kind,omitempty" jsonschema:"optional label: reply (default), progress, or error; answer is an alias of reply"`
 }
 
 // ToolOutput is the `send_message` result.
@@ -301,9 +334,9 @@ func (s *Server) handleSend(ctx context.Context, _ *mcp.CallToolRequest, in Tool
 	if content == "" {
 		return nil, ToolOutput{}, errors.New("content is required")
 	}
-	kind := strings.TrimSpace(in.Kind)
-	if kind == "" {
-		kind = "answer"
+	kind, err := NormaliseKind(in.Kind)
+	if err != nil {
+		return nil, ToolOutput{}, err
 	}
 	if len(content) > 64<<10 {
 		return nil, ToolOutput{}, fmt.Errorf("content is %d bytes; the limit is 65536", len(content))
