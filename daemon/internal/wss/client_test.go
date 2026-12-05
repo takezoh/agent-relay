@@ -382,6 +382,107 @@ func TestDispatchDedupeOverSocket(t *testing.T) {
 	}
 }
 
+// TestTwoStageAckOverSocket pins the order the Worker requires on one socket:
+// the receipt ack (stage=daemon) is written before the Orca CLI runs, the
+// orca-stage ack after it returns. run.go wires OnReceived the same way.
+func TestTwoStageAckOverSocket(t *testing.T) {
+	type staged struct {
+		Stage         string `json:"stage"`
+		MessageID     string `json:"message_id"`
+		OrcaMessageID string `json:"orca_message_id"`
+	}
+	const messageID = "msg_0123456789ab"
+	frames := make(chan staged, 4)
+	var cliRan atomic.Bool
+
+	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
+		if _, err := readFrame(t, conn); err != nil {
+			return
+		}
+		frame := wire.Inbound{Type: wire.TypeDispatch, Attempt: 1, Message: &wire.Message{
+			MessageID: messageID, BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Body: "hello",
+		}}
+		raw, _ := json.Marshal(frame)
+		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+			return
+		}
+		for i := 0; i < 2; i++ {
+			reply, err := readFrame(t, conn)
+			if err != nil {
+				return
+			}
+			var ack staged
+			body, _ := json.Marshal(reply)
+			if err := json.Unmarshal(body, &ack); err != nil {
+				return
+			}
+			frames <- ack
+		}
+	})
+
+	var client *Client
+	engine := &dispatch.Engine{
+		Resolve: func(context.Context, string, string) (orca.Bot, error) {
+			return orca.Bot{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
+		},
+		Send: func(context.Context, orca.SendRequest) (orca.SendResult, error) {
+			cliRan.Store(true)
+			return orca.SendResult{MessageID: "msg_0219ae473770"}, nil
+		},
+		Store: dispatch.NewMemoryStore(10),
+		OnReceived: func(rec *dispatch.Record) error {
+			if cliRan.Load() {
+				t.Errorf("the daemon ack must be written before the CLI runs")
+			}
+			return client.Send(wire.NewDaemonAck(rec.MessageID))
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var err error
+	client, err = New(Options{
+		URL:       server.wsURL(),
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
+		Heartbeat: time.Hour,
+		BaseDelay: 5 * time.Millisecond,
+		MaxDelay:  20 * time.Millisecond,
+		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
+			out := engine.HandleDispatch(ctx, frame)
+			if out.Abort != nil {
+				return nil, out.Abort
+			}
+			return out.Frame, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = client.Run(ctx) }()
+
+	var got []staged
+	for i := 0; i < 2; i++ {
+		select {
+		case ack := <-frames:
+			got = append(got, ack)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d frames received", len(got))
+		}
+	}
+	if got[0].Stage != wire.StageDaemon || got[0].MessageID != messageID {
+		t.Fatalf("first frame = %+v, want the daemon-stage ack", got[0])
+	}
+	if got[0].OrcaMessageID != "" {
+		t.Fatalf("a daemon-stage ack must not carry an Orca id: %+v", got[0])
+	}
+	if got[1].Stage != wire.StageOrca || got[1].MessageID != messageID || got[1].OrcaMessageID != "msg_0219ae473770" {
+		t.Fatalf("second frame = %+v, want the orca-stage ack", got[1])
+	}
+	if !cliRan.Load() {
+		t.Fatal("the CLI was never run")
+	}
+}
+
 func TestHeadersAreSentToTheServer(t *testing.T) {
 	var mu sync.Mutex
 	var seen http.Header

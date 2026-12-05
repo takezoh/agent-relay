@@ -86,9 +86,76 @@ func TestDispatchDeliversAndAcks(t *testing.T) {
 	}
 }
 
+func TestDaemonAckGoesOutBeforeTheCli(t *testing.T) {
+	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	engine := newEngine(t, sender)
+	var sent []wire.Ack
+	engine.OnReceived = func(rec *Record) error {
+		if len(sender.calls) != 0 {
+			t.Errorf("the daemon ack must be written before the Orca CLI runs")
+		}
+		if rec.MessageID != msgID {
+			t.Errorf("daemon ack for %q", rec.MessageID)
+		}
+		sent = append(sent, wire.NewDaemonAck(rec.MessageID))
+		return nil
+	}
+
+	out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
+	if out.Abort != nil {
+		t.Fatalf("unexpected abort: %v", out.Abort)
+	}
+	if len(sent) != 1 || sent[0].Stage != wire.StageDaemon || sent[0].MessageID != msgID {
+		t.Fatalf("daemon-stage acks = %+v", sent)
+	}
+	if out.Ack == nil || out.Ack.Stage != wire.StageOrca {
+		t.Fatalf("the final ack must be the orca stage: %+v", out.Frame)
+	}
+	// The Worker records daemon_at from the first ack and moves to delivered on
+	// the second, so both stages exist for one message and in this order.
+	if out.Ack.MessageID != msgID || len(sender.calls) != 1 {
+		t.Fatalf("ack = %+v, sends = %d", out.Ack, len(sender.calls))
+	}
+}
+
+func TestDaemonAckFailureAbortsBeforeTheCli(t *testing.T) {
+	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	engine := newEngine(t, sender)
+	socketDown := errors.New("write frame: not connected to the worker")
+	engine.OnReceived = func(*Record) error { return socketDown }
+
+	out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
+	if !errors.Is(out.Abort, socketDown) {
+		t.Fatalf("want the socket error as Abort, got %+v", out.Abort)
+	}
+	if out.Frame != nil {
+		t.Fatalf("nothing may be sent after a failed daemon ack: %+v", out.Frame)
+	}
+	if len(sender.calls) != 0 {
+		t.Fatal("the CLI must not run when the receipt ack could not be written")
+	}
+	if engine.Store.Len() != 0 {
+		t.Fatal("an aborted attempt must not leave a record behind")
+	}
+
+	// Once the socket is back the same frame goes through exactly once.
+	engine.OnReceived = func(*Record) error { return nil }
+	if out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID)); out.Ack == nil {
+		t.Fatalf("retry should deliver: %+v", out)
+	}
+	if len(sender.calls) != 1 {
+		t.Fatalf("expected one send after the abort, got %d", len(sender.calls))
+	}
+}
+
 func TestDuplicateDispatchIsAckedWithoutSendingAgain(t *testing.T) {
 	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
 	engine := newEngine(t, sender)
+	receipts := 0
+	engine.OnReceived = func(*Record) error {
+		receipts++
+		return nil
+	}
 
 	if out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID)); out.Ack == nil {
 		t.Fatalf("first dispatch failed: %+v", out)
@@ -96,6 +163,12 @@ func TestDuplicateDispatchIsAckedWithoutSendingAgain(t *testing.T) {
 	second := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 	if second.Ack == nil || !second.Duplicate {
 		t.Fatalf("second dispatch should be a duplicate ack: %+v", second)
+	}
+	if second.Ack.Stage != wire.StageOrca {
+		t.Fatalf("duplicate ack stage = %q", second.Ack.Stage)
+	}
+	if receipts != 2 {
+		t.Fatalf("both the first and the duplicate dispatch need a daemon-stage ack, got %d", receipts)
 	}
 	if second.Ack.OrcaMessageID != orcaID {
 		t.Fatalf("duplicate ack must carry the original orca id: %+v", second.Ack)

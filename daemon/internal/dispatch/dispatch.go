@@ -141,12 +141,18 @@ func (r *Record) Clone() *Record {
 
 // Outcome is what the engine produced for one dispatch frame.
 type Outcome struct {
-	// Frame is the protocol frame to send back (wire.Ack or
-	// wire.Nack), or nil when the frame was ignored.
+	// Frame is the protocol frame to send back (wire.Ack or wire.Nack), or
+	// nil when the frame was ignored.
 	Frame any
 	// Ack and Nack are typed views of Frame.
 	Ack  *wire.Ack
 	Nack *wire.Nack
+	// Abort is set when the daemon-stage ack could not be written (usually
+	// the socket is gone). The Orca CLI was not run and nothing else may be
+	// sent for this dispatch: delivering without being able to report the
+	// result would leave the Worker's row unanswered anyway. The outbox was
+	// not changed, so a later dispatch frame can try again.
+	Abort error
 	// DryRunArgs is set instead of sending when the engine is in dry-run mode.
 	DryRunArgs []string
 	// Record is the stored record after handling.
@@ -176,6 +182,10 @@ type Engine struct {
 	// ReplyHint appends the reply contract to the outgoing body. It is how a
 	// bot learns the `reply_to` value for the Local MCP tool. Nil disables it.
 	ReplyHint func(rec *Record) string
+	// OnReceived sends the daemon-stage ack. It runs at the start of every
+	// attempt, before the Orca CLI is invoked, and its error aborts the
+	// attempt (see Outcome.Abort). Nil disables it, as does DryRun.
+	OnReceived func(rec *Record) error
 	// Now is injectable for tests.
 	Now func() time.Time
 }
@@ -211,6 +221,9 @@ func (e *Engine) HandleDispatch(ctx context.Context, frame wire.Inbound) Outcome
 		case StateDelivered, StateReplyReceived:
 			// Already sent: repeat the ack so the Worker can move on. This is
 			// the duplicate-prevention path and it survives a restart.
+			if err := e.received(existing); err != nil {
+				return Outcome{Record: existing, Abort: err}
+			}
 			ack := wire.NewAck(messageID, existing.OrcaMessageID)
 			return Outcome{Frame: ack, Ack: &ack, Record: existing, Duplicate: true}
 		case StateSending:
@@ -246,6 +259,9 @@ func (e *Engine) HandleDispatch(ctx context.Context, frame wire.Inbound) Outcome
 }
 
 func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
+	if err := e.received(rec); err != nil {
+		return Outcome{Record: rec, Abort: err}
+	}
 	if strings.TrimSpace(rec.Body) == "" {
 		rec.State = StateFailed
 		rec.LastCode = "empty_body"
@@ -314,6 +330,20 @@ func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
 		rec.UpdatedAt = now
 		return e.persistNack(rec, errText(sendErr), rec.LastCode)
 	}
+}
+
+// received sends the daemon-stage ack: the dispatch is in hand and the CLI is
+// about to run. It must happen before the CLI (which can take minutes), and a
+// failure here stops the attempt instead of sending a message whose result
+// could not be reported.
+func (e *Engine) received(rec *Record) error {
+	if e.DryRun || e.OnReceived == nil {
+		return nil
+	}
+	if err := e.OnReceived(rec); err != nil {
+		return fmt.Errorf("daemon ack for %s: %w", rec.MessageID, err)
+	}
+	return nil
 }
 
 func (e *Engine) replyHint(rec *Record) string {

@@ -18,6 +18,13 @@ import hello from "../../protocol/fixtures/daemon-hello.json";
 import nack from "../../protocol/fixtures/daemon-nack.json";
 import ping from "../../protocol/fixtures/daemon-ping.json";
 import reply from "../../protocol/fixtures/daemon-reply.json";
+import {
+  IllegalAckError,
+  applyAck,
+  createMessageRecord,
+  enqueue,
+  markDispatching,
+} from "../src/core/messages.js";
 import { parseDaemonFrame } from "../src/protocol.js";
 
 const PROTOCOL_VERSION = Number(versionRaw.trim());
@@ -98,5 +105,60 @@ describe("daemon frames from protocol/fixtures", () => {
 
   it("accepts the JSON ping the daemon does not currently send", () => {
     expect(parse(ping)).toEqual({ type: "ping" });
+  });
+});
+
+describe("the two ack stages drive the router state", () => {
+  const BOT = "c915bfa1-c423-4deb-96f3-3552d45f0222";
+  const T0 = "2026-12-06T12:00:00.000Z";
+  const T1 = "2026-12-06T12:00:01.000Z";
+  const T2 = "2026-12-06T12:00:02.000Z";
+  const T3 = "2026-12-06T12:00:03.000Z";
+
+  function dispatching() {
+    const accepted = createMessageRecord({
+      id: "msg_0123456789ab",
+      deviceId: "stub:test-client-id",
+      input: { bot_id: BOT, body: "please review" },
+      now: T0,
+    });
+    return markDispatching(enqueue(accepted, T1), T1);
+  }
+
+  function ackFrame(fixture: unknown) {
+    const frame = parse(fixture);
+    if (frame.type !== "ack") throw new Error("not an ack fixture");
+    return frame;
+  }
+
+  it("moves dispatching -> delivered when daemon then orca arrive", () => {
+    const receipt = ackFrame(ackDaemon);
+    const afterDaemon = applyAck(dispatching(), { stage: receipt.stage, now: T2 });
+    expect(afterDaemon.state).toBe("dispatching");
+    expect(afterDaemon.acks).toEqual({ router_at: T0, daemon_at: T2 });
+    expect(afterDaemon.orca_message_id).toBeUndefined();
+
+    const accepted = ackFrame(ackOrca);
+    if (accepted.stage !== "orca") throw new Error("expected the orca stage");
+    const afterOrca = applyAck(afterDaemon, {
+      stage: accepted.stage,
+      now: T3,
+      orca_message_id: accepted.orca_message_id,
+    });
+    expect(afterOrca.state).toBe("delivered");
+    expect(afterOrca.orca_message_id).toBe("msg_0219ae473770");
+    expect(afterOrca.acks).toEqual({ router_at: T0, daemon_at: T2, orca_at: T3 });
+  });
+
+  it("refuses the reverse order", () => {
+    const accepted = ackFrame(ackOrca);
+    if (accepted.stage !== "orca") throw new Error("expected the orca stage");
+    const delivered = applyAck(dispatching(), {
+      stage: accepted.stage,
+      now: T2,
+      orca_message_id: accepted.orca_message_id,
+    });
+    const receipt = ackFrame(ackDaemon);
+    expect(() => applyAck(delivered, { stage: receipt.stage, now: T3 })).toThrow(IllegalAckError);
   });
 });

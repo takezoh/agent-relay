@@ -178,6 +178,11 @@ func runCommand(args []string) error {
 			if out.Err != nil {
 				logf("outbox write failed: %v", out.Err)
 			}
+			if out.Abort != nil {
+				// The daemon-stage ack did not go out; nothing else may be
+				// sent for this dispatch (no CLI run, no nack).
+				return nil, out.Abort
+			}
 			if out.DryRunArgs != nil {
 				logf("[dry-run] %s: %s", frame.Message.MessageID, strings.Join(out.DryRunArgs, " "))
 				return nil, nil
@@ -197,6 +202,21 @@ func runCommand(args []string) error {
 	})
 	if err != nil {
 		return err
+	}
+
+	// Two-stage ack. The daemon-stage ack is written here, from the read loop,
+	// before the Orca CLI runs; the orca-stage ack is returned by the handler
+	// and written by the same read loop right after. One goroutine, one socket,
+	// so the Worker sees daemon -> orca in that order. If the receipt write
+	// fails, the attempt is aborted (Outcome.Abort) instead of sending a message
+	// whose result could not be reported.
+	engine.OnReceived = func(rec *dispatch.Record) error {
+		if err := client.Send(wire.NewDaemonAck(rec.MessageID)); err != nil {
+			logf("daemon ack for %s failed (%v); not running the CLI for this attempt", rec.MessageID, err)
+			return err
+		}
+		logf("received %s (daemon ack)", rec.MessageID)
+		return nil
 	}
 
 	if cfg.OrcaFrom != "" {
