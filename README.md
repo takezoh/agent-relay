@@ -1,22 +1,23 @@
-# Muse ↔ Orca Bots ブリッジ
+# Agent Relay
 
-Muse（および任意の MCP クライアント）から、手元の Orca の Bot へ依頼を送り、返信を受け取るための骨格。
-設計と実機確認の記録は `docs/design/design-20261206-muse-bridge.md`。
+任意のリモート MCP クライアントから、手元の Orca の Bot へ依頼を送り、返信を受け取るための骨格。
+Muse はそのようなクライアントの 1 つにすぎず、実装は特定のクライアントに依存しない。
+設計と実機確認の記録は `docs/design/design-20261206-muse-bridge.md`（当時の名称のまま残す履歴）。
 
 **このリポジトリはまだ何もデプロイしていない。** Cloudflare のアカウント・DNS・Service Token・リソースは作っていない。`wrangler` も入れていない。
 
 ## 構成
 
 ```text
-Muse / 他の MCP クライアント
+リモート MCP クライアント
         │ Remote MCP (OAuth) + Service Token
         ▼
 worker/   Cloudflare Worker + Durable Object (SQLite)
-   ├─ src/index.js         ルーティング → Device 認証 → DO へ委譲
-   ├─ src/mcp.js           JSON-RPC (initialize / tools/list / tools/call)
-   ├─ src/durable-object.js 1 Device = 1 DO。SQL スキーマ、WS Hibernation、alarm
+   ├─ src/index.ts         ルーティング → Device 認証 → DO へ委譲
+   ├─ src/mcp.ts           JSON-RPC (initialize / tools/list / tools/call)
+   ├─ src/durable-object.ts 単一の MessageRouter DO。SQL スキーマ、WS Hibernation、alarm
    ├─ src/core/*           純関数（routing / state / auth / idempotency / messages）
-   └─ test/                node --test（Cloudflare 不要）
+   └─ test/                vitest（workerd 上で実行。デプロイ不要）
         │ WSS (Cloudflare Access Service Token)
         ▼
 daemon/   デバイスに 1 つ。LLM を持たない（Go、単一バイナリ）
@@ -33,6 +34,8 @@ Orca Runtime（Bot の一覧・受信・実行の正本）
 ```
 
 登録単位は Device。Bot は Orca から動的発見し、配送時に UUID で再解決する。Bot 用の独自 Mailbox は作らない。
+
+Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `router`）が全 device・全 message・bot スナップショットを持つ（理由は `worker/README.md` の「設計書からの逸脱」）。
 
 ## Tool の契約
 
@@ -86,7 +89,7 @@ accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ re
 - `reply_received`: `requestId` = 送った messageId の返信が届いた（設計 F4 / F9）
 - `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）
 
-許可されない遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まる。終端状態からは出られない。定義は `worker/src/core/state.js` の `TRANSITIONS` が唯一の正。
+許可されない遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まる。終端状態からは出られない。定義は `worker/src/core/state.ts` の `TRANSITIONS` が唯一の正。
 
 ## ローカルでの動かし方
 
@@ -116,17 +119,18 @@ cd daemon
 
 | 変数 | 意味 |
 |---|---|
-| `MUSE_BRIDGE_WS_URL` | Worker の `/ws/device`（必須） |
-| `MUSE_BRIDGE_CLIENT_ID` / `MUSE_BRIDGE_CLIENT_SECRET` | Access Service Token。ヘッダに載る。ログへは書かない |
-| `MUSE_BRIDGE_TOKEN_FILE` | Service Token を 0600 の JSON ファイルから読む（環境変数とは併用しない） |
-| `MUSE_BRIDGE_STATE_DIR` | outbox と loopback トークンの置き場 |
-| `MUSE_BRIDGE_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` を付ける（設計 F3） |
-| `MUSE_BRIDGE_ORCA_FROM` | Daemon が持つ Orca の terminal handle。返信ポーリングを有効にする |
-| `MUSE_BRIDGE_REPLY_POLL_MS` | 返信ポーリング間隔（既定 20000） |
-| `MUSE_BRIDGE_MCP_ADDR` | Local MCP の待受（既定 `127.0.0.1:8765`、ループバックのみ） |
+| `AGENT_RELAY_WS_URL` | Worker の `/ws/device`（必須） |
+| `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Access Service Token。ヘッダに載る。ログへは書かない |
+| `AGENT_RELAY_TOKEN_FILE` | Service Token を 0600 の JSON ファイルから読む（環境変数とは併用しない） |
+| `AGENT_RELAY_STATE_DIR` | outbox と loopback トークンの置き場 |
+| `AGENT_RELAY_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` を付ける（設計 F3） |
+| `AGENT_RELAY_ORCA_FROM` | Daemon が持つ Orca の terminal handle。返信ポーリングを有効にする |
+| `AGENT_RELAY_REPLY_POLL_MS` | 返信ポーリング間隔（既定 20000） |
+| `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（既定 `127.0.0.1:8765`、ループバックのみ） |
 | `ORCA_BIN` | `orca` の実体（既定 `orca`） |
 
-Worker 側の環境変数は `worker/wrangler.toml` の `[vars]` と README の「デプロイ前に必要な作業」を参照。
+`AGENT_RELAY_MCP_TOOL_NAME`（既定 `agent_relay`）で Bot に登録する MCP サーバー名を変えられる。
+Worker 側の環境変数は `worker/wrangler.toml` の `[vars]` と `worker/README.md` の「デプロイ前に人やること」を参照。
 
 ## セキュリティ上の前提（設計 Phase 0 で確認した事実）
 
@@ -134,7 +138,7 @@ Worker 側の環境変数は `worker/wrangler.toml` の `[vars]` と README の�
 - `DEVICE_AUTH` の既定は拒否。`stub` は明示的なローカル試験用で、`DEVICE_AUTH_STUB_CLIENT_ID/SECRET` が無ければこれも拒否する。`access-jwt` は `setAccessJwtVerifier()` で検証関数を差し込むまで拒否する。
 - Daemon は Orca CLI をシェル文字列で組み立てない（実行ファイル + 引数配列、本文は stdin）。宛先は `bot:<uuid>` のみを受け付ける。
 - Local MCP は 127.0.0.1 のみで待ち受け、起動時に生成する loopback トークン（0600）を要求する。
-- `BRIDGE_DEVICES`（DO binding）が無いデプロイは `/healthz` 以外を 501 `device_namespace_unbound` で断る（設定漏れを黙って通さない）。
+- `RELAY_ROUTER`（DO binding）が無いデプロイは `/healthz` 以外を 501 `router_unbound` で断る（設定漏れを黙って通さない）。
 
 ## Cloudflare へ出す前に必要な作業（人が行う）
 
@@ -143,12 +147,12 @@ Worker 側の環境変数は `worker/wrangler.toml` の `[vars]` と README の�
 3. **Cloudflare Access アプリケーション**（セルフホスト）と **Service Token** の発行。Team domain と AUD を控える。
 4. **Secret の投入**: `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN`（`wrangler secret put`）。`DEVICE_AUTH=access-jwt` に切り替える前に `setAccessJwtVerifier()` へ本物の検証（JWKS、iss/aud、Service Token の common name）を実装する。
 5. **カスタムドメイン / ルート**の決定（`wrangler.toml` の `routes` はコメントアウトしたまま）。
-6. **Muse 側の Custom Connector 設定**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。Muse が Service Token ヘッダを送れない場合、Access のポリシーをどう通すか（Access for SaaS / 別トークン方式）を先に決める。ここは未確認。
+6. **リモート MCP クライアント側の Custom Connector 設定**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。クライアントが Service Token ヘッダを送れない場合、Access のポリシーをどう通すか（Access for SaaS / 別トークン方式）を先に決める。ここは未確認。
 7. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できない（agent session に束縛されたプロセスは `consumer_fencing` で拒否される）。
 
 ## この骨格でやっていないこと
 
 - デプロイ、リソース作成、DNS、Service Token の発行（禁止事項）。
-- `worker/src/durable-object.js` は workerd で実行していない（wrangler 不在）。ロジックの正は `src/core/*` と `src/tools.js` にあり、テストはそちらを見ている。
-- Muse 側の OAuth / Connector の実設定。
+- `worker/src/durable-object.ts` は workerd で実行していない（wrangler 不在）。ロジックの正は `src/core/*` と `src/tools.ts` にあり、テストはそちらを見ている。
+- リモート MCP クライアント側の OAuth / Connector の実設定。
 - Daemon の実機疎通（実 Worker との WSS、Bot からの `send_message`、Windows 常駐）。`daemon/README.md` の「残作業」を参照。

@@ -17,7 +17,7 @@
 
 ```text
 daemon/
-  go.mod                     module github.com/takezoh/orca-remote-mcp-muse/daemon, go 1.26
+  go.mod                     module github.com/takezoh/agent-relay/daemon, go 1.26
   cmd/bridge/main.go         subcommand: run / inventory / doctor / version
   cmd/bridge/run.go          配線: config → outbox → orca CLI → resolver → engine → local MCP → wss
   cmd/bridge/inventory.go    `orca bot list --json` の表示
@@ -42,20 +42,20 @@ daemon/
 
 | フラグ | 環境変数 | 意味 | 既定 |
 |---|---|---|---|
-| `--url` | `MUSE_BRIDGE_WS_URL` | Worker の `/ws/device`（`wss://`。ローカル Worker だけ `ws://`） | 必須 |
-| `--device-name` | `MUSE_BRIDGE_DEVICE_NAME` | Device の表示名 | ホスト名 |
-| `--token-file` | `MUSE_BRIDGE_TOKEN_FILE` | Service Token の JSON ファイル（0600） | なし |
-| なし | `MUSE_BRIDGE_CLIENT_ID` / `MUSE_BRIDGE_CLIENT_SECRET` | Service Token を環境変数で渡す | なし |
-| `--state-dir` | `MUSE_BRIDGE_STATE_DIR` | outbox と loopback トークンの置き場 | `os.UserConfigDir()/muse-orca-bridge` |
+| `--url` | `AGENT_RELAY_WS_URL` | Worker の `/ws/device`（`wss://`。ローカル Worker だけ `ws://`） | 必須 |
+| `--device-name` | `AGENT_RELAY_DEVICE_NAME` | Device の表示名 | ホスト名 |
+| `--token-file` | `AGENT_RELAY_TOKEN_FILE` | Service Token の JSON ファイル（0600） | なし |
+| なし | `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Service Token を環境変数で渡す | なし |
+| `--state-dir` | `AGENT_RELAY_STATE_DIR` | outbox と loopback トークンの置き場 | `os.UserConfigDir()/agent-relay` |
 | `--orca` | `ORCA_BIN` | Orca CLI の実体 | `orca` |
-| `--self-bot-id` | `MUSE_BRIDGE_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` | なし |
-| `--orca-from` | `MUSE_BRIDGE_ORCA_FROM` | Daemon が名乗る Orca terminal handle（返信ポーリングを有効にする） | なし |
-| `--mcp-addr` | `MUSE_BRIDGE_MCP_ADDR` | Local MCP の待受（ループバックのみ） | `127.0.0.1:8765` |
-| `--tool-name` | `MUSE_BRIDGE_MCP_TOOL_NAME` | Bot に登録する MCP サーバー名（`-` 不可） | `muse_bridge` |
+| `--self-bot-id` | `AGENT_RELAY_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` | なし |
+| `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Daemon が名乗る Orca terminal handle（返信ポーリングを有効にする） | なし |
+| `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（ループバックのみ） | `127.0.0.1:8765` |
+| `--tool-name` | `AGENT_RELAY_MCP_TOOL_NAME` | Bot に登録する MCP サーバー名（`-` 不可） | `agent_relay` |
 | `--heartbeat` | なし | WS ping の間隔 | 30s |
 | `--snapshot-ttl` | なし | Bot 一覧 snapshot の有効期間 | 5m |
 | `--send-timeout` | なし | Orca CLI 1 回の上限 | 120s |
-| `--reply-poll` | `MUSE_BRIDGE_REPLY_POLL_MS` | mailbox のポーリング間隔 | 20s |
+| `--reply-poll` | `AGENT_RELAY_REPLY_POLL_MS` | mailbox のポーリング間隔 | 20s |
 | `--reconnect-base` / `--reconnect-max` | なし | 再接続の指数バックオフ | 1s / 60s |
 | `--dry-run` | なし | CLI を起動せず argv を stderr に出す | off |
 | `--register-tools` | なし | `orca bot tools add` を全 Bot に適用する | **off** |
@@ -118,7 +118,7 @@ ExecStart=%h/bin/bridge run --token-file %h/.config/muse/token.json --url wss://
 Restart=on-failure
 RestartSec=5
 # 秘密は EnvironmentFile ではなく 0600 のファイルに置く
-Environment=MUSE_BRIDGE_STATE_DIR=%h/.local/state/muse-orca-bridge
+Environment=AGENT_RELAY_STATE_DIR=%h/.local/state/muse-orca-bridge
 NoNewPrivileges=true
 PrivateTmp=true
 
@@ -146,13 +146,13 @@ Register-ScheduledTask -TaskName "MuseOrcaBridge" -Action $action -Trigger $trig
 
 - 秘密は `%APPDATA%\muse\token.json`（ユーザー専用 ACL）に置き、引数や環境変数に
   実際の値は書かない。DPAPI で暗号化する場合は復号した値を
-  `MUSE_BRIDGE_CLIENT_ID` / `MUSE_BRIDGE_CLIENT_SECRET` に渡す小さなラッパーが要る
+  `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` に渡す小さなラッパーが要る
   （未実装。下の「残作業」）。
 - タスクの登録・自動更新はこの実装では行わない。
 
 ## Worker と共有するフレーム
 
-`worker/src/durable-object.js` と同じ。詳細は `internal/protocol/frames.go`。
+`worker/src/durable-object.ts` と同じ。詳細は `internal/protocol/frames.go`。
 
 ```text
 daemon → Worker  {"type":"hello","protocol":1,"device":{…},"bots":[{bot_id,name,specialty,paused}]}
@@ -207,12 +207,12 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
   |---|---|---|
   | `send_message` | `reply_to`（必須）, `content`（必須）, `kind`（任意） | `accepted`, `message_id`, `request_id`, `state`, `duplicate` |
 
-  Bot から見える名前は `mcp__muse_bridge__send_message`（`-` は `_` に正規化される）。
+  Bot から見える名前は `mcp__agent_relay__send_message`（`-` は `_` に正規化される）。
 - Bot が `reply_to` を知る手段として、Daemon は配送本文の末尾に返信規約を付ける:
 
   ```text
   ---
-  [muse-bridge] To reply, call mcp__muse_bridge__send_message with reply_to="msg_…" and your answer in content.
+  [agent-relay] To reply, call mcp__agent_relay__send_message with reply_to="msg_…" and your answer in content.
   ```
 
   これは設計 F4/F9（`payload.requestId` で返信が返る）とは別経路の補助。返信の
@@ -279,7 +279,7 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
   復号ラッパー（未実装）。Linux は 0600 ファイルで確認済み。
 - **Worker との疎通**: 実 Worker / DO は未デプロイなので、`hello` → `dispatch` →
   `ack` → `reply` は fake の WS サーバーでしか通していない。
-- **Bot からの実呼び出し**: `orca bot tools add <url> --name muse_bridge --bot <name>`
+- **Bot からの実呼び出し**: `orca bot tools add <url> --name agent_relay --bot <name>`
   と Bot からの `send_message` は未実施（他の Bot を起こさない約束のため）。
   `--register-tools` の実行はオーナーの了承後に行う。
 - **返信ポーリング**: `--orca-from` に渡す terminal handle の用意（その handle を
@@ -289,6 +289,5 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
 - **mailbox の消費**: `--peek` で読むため、返信は Orca 側に残る。消費（`--ack` 等）
   の要否は未確認。
 - **二重実装の禁止**: Node 版（`src/`, `test/`, `package.json`）は削除済み。
-  ルートの `package.json` の `npm test` は削除した `daemon/test/` をまだ指している
-  （Worker 側も同時に vitest へ移行中のため、ルートの test スクリプトは Worker の
-  持ち主が決める）。Daemon のテストは `cd daemon && go test ./...`。
+  ルートの `package.json` の `npm test` は `npm --prefix worker test`（Worker 側の vitest）を
+  呼ぶだけ。Daemon のテストは `cd daemon && go test ./...`。

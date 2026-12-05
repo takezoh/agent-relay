@@ -1,7 +1,7 @@
 # Worker — Cloudflare Worker + MessageRouter（TypeScript）
 
-Muse / 任意の MCP クライアントから、手元の Orca の Bot へ依頼を送り、返信を受け取るための
-Remote MCP 側。設計は `docs/design/design-20261206-muse-bridge.md`、言語の決定は
+任意のリモート MCP クライアントから、手元の Orca の Bot へ依頼を送り、返信を受け取るための
+Remote MCP 側（リレーサーバー）。Muse はそうしたクライアントの 1 つ。設計は `docs/design/design-20261206-muse-bridge.md`、言語の決定は
 `docs/design/design-20261206-tech-selection.md`。
 
 **未デプロイ。** Cloudflare のアカウント操作・リソース作成・DNS・Service Token 発行はしていない。
@@ -207,9 +207,9 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
 | 名前 | 既定 | 意味 |
 |---|---|---|
 | `DEVICE_AUTH` | `reject` | `access-jwt` / `stub` / それ以外は拒否 |
-| `BRIDGE_TTL_SECONDS` | `86400` | `expired` にするまでの時間 |
-| `BRIDGE_MAX_ATTEMPTS` | `5` | NACK を `failed` にする試行回数 |
-| `BRIDGE_DISPATCH_BATCH` | `20` | 1 回の配送で送る件数 |
+| `RELAY_TTL_SECONDS` | `86400` | `expired` にするまでの時間 |
+| `RELAY_MAX_ATTEMPTS` | `5` | NACK を `failed` にする試行回数 |
+| `RELAY_DISPATCH_BATCH` | `20` | 1 回の配送で送る件数 |
 
 secret（`wrangler secret put`、リポジトリに書かない）:
 `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`。`stub` を使うときだけ
@@ -227,8 +227,8 @@ secret（`wrangler secret put`、リポジトリに書かない）:
 6. **カスタムドメイン / ルート**の決定（`routes` はコメントアウトしたまま）。
 7. **Durable Object の migration**（`v1` / `new_sqlite_classes`）は初回 deploy が適用する。
    既に別名で作っていた場合は tag を変える（同じ tag の再適用はできない）。
-8. **Muse 側の Custom Connector**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。
-   Muse が Access を通れるか（Service Token ヘッダを送れるか、OAuth 2.1 + 動的クライアント登録を使えるか）は
+8. **リモート MCP クライアント側の Custom Connector**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。
+   クライアントが Access を通れるか（Service Token ヘッダを送れるか、OAuth 2.1 + 動的クライアント登録を使えるか）は
    **未検証**（設計 V3）。ここが決まるまで本番公開しない。
 9. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。
    `orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できない
@@ -263,18 +263,18 @@ secret（`wrangler secret put`、リポジトリに書かない）:
 2. **`send_message` は `queued` で 1 回だけ書く**（`accepted` は応答の意味）。上で述べた二重書きの
    クラッシュ窓を無くすため。状態機械としては `accepted → queued` を保持し、単体テストで固定している。
 3. **Streamable HTTP は JSON 応答のみ**（SSE のストリームも `GET /mcp` も開かない。GET は 405）。
-   Muse の Connector が SSE を要求するかは未確認で、確認できたら足す。
+   接続するクライアントが SSE を要求するかは未確認で、確認できたら足す。
 4. **`list_devices` は認証済み principal 自身の device だけ**を返す。複数 device を 1 アカウントで
-   束ねる可視範囲（Muse のアカウントモデル）は未決なので、決まっていない権限を作らない。
+   束ねる可視範囲（リモート principal のアカウントモデル）は未決なので、決まっていない権限を作らない。
    `src/core/authorization.ts` の `visibleDeviceIds` が唯一の変更点になる。
-5. **Access の user トークンも受ける**（`email` / `sub` を同一性にする）。Muse の接続方式
+5. **Access の user トークンも受ける**（`email` / `sub` を同一性にする）。クライアントの接続方式
    （Service Token か OAuth か）が未決のため、Service Token だけに閉じていない。本番で使う方式が
    決まったら絞る。
 
 ## この実装でやっていないこと
 
 - デプロイ、Cloudflare リソースの作成、DNS、Service Token 発行。
-- OAuth 2.1 のメタデータ・動的クライアント登録（`workers-oauth-provider`）— Muse 側の前提が未確認。
+- OAuth 2.1 のメタデータ・動的クライアント登録（`workers-oauth-provider`）— クライアント側の前提が未確認。
 - SSE / サーバ主導の通知（wake-up）。
 - アカウント横断の可視範囲、複数 device の束ね方。
 - `wrangler dev --local` を落として再起動する越しの永続化確認（DO の SQL は
