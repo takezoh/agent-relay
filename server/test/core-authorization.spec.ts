@@ -4,7 +4,7 @@ import {
   canSeeBot,
   canSeeDevice,
   canSeeMessage,
-  requireDeviceScope,
+  resolveDeviceScope,
   resolveBotRecipient,
   visibleDeviceIds,
   type Principal,
@@ -33,19 +33,23 @@ describe("principal scope", () => {
   });
 
   it("resolves the device_id argument without trusting it", () => {
-    expect(requireDeviceScope(principal, undefined)).toEqual({
+    // Omitting device_id means every visible device, not a guessed one.
+    expect(resolveDeviceScope(principal, undefined)).toEqual({
       ok: true,
-      deviceId: "stub:device-a",
+      deviceIds: ["stub:device-a"],
     });
-    expect(requireDeviceScope(principal, "")).toEqual({ ok: true, deviceId: "stub:device-a" });
-    expect(requireDeviceScope(principal, "stub:device-a").ok).toBe(true);
-    const foreign = requireDeviceScope(principal, "stub:device-b");
+    expect(resolveDeviceScope(principal, "")).toEqual({ ok: true, deviceIds: ["stub:device-a"] });
+    expect(resolveDeviceScope(principal, "stub:device-a")).toEqual({
+      ok: true,
+      deviceIds: ["stub:device-a"],
+    });
+    const foreign = resolveDeviceScope(principal, "stub:device-b");
     expect(foreign.ok).toBe(false);
     if (!foreign.ok) {
       expect(foreign.status).toBe(403);
       expect(foreign.code).toBe("device_not_visible");
     }
-    const bad = requireDeviceScope(principal, 42);
+    const bad = resolveDeviceScope(principal, 42);
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.status).toBe(400);
   });

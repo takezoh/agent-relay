@@ -13,7 +13,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 
-import { clampObservedAt } from "./core/discovery.js";
+import { clampObservedAt, type RefreshOutcome } from "./core/discovery.js";
 import { applyAck, applyNack } from "./core/messages.js";
 import {
   DEFAULT_ACK_TIMEOUT_SECONDS,
@@ -41,6 +41,10 @@ import {
   type BotSnapshot,
   type RouterFrame,
 } from "./protocol.js";
+import {
+  DEFAULT_BOTS_REFRESH_TIMEOUT_SECONDS,
+  DEFAULT_BOTS_STALE_SECONDS,
+} from "./limits.js";
 import { createSqlStore, SCHEMA, type RelayStore, type SqlRow } from "./store.js";
 import type { ToolContext } from "./tools.js";
 
@@ -48,6 +52,8 @@ export const ROUTER_NAME = "router";
 export const MAX_MCP_BODY_BYTES = 1024 * 1024;
 export const ALARM_INTERVAL_MS = 5 * 60 * 1000;
 export const EXPIRY_SWEEP_LIMIT = 200;
+
+type RefreshWaiter = (outcome: RefreshOutcome) => void;
 
 interface SocketAttachment {
   deviceId: string;
@@ -57,6 +63,8 @@ interface SocketAttachment {
 
 export class MessageRouter extends DurableObject<Env> {
   private readonly store: RelayStore;
+  /** In-flight `bots_refresh` waits, per device (in memory: they live one call). */
+  private readonly pendingBotsRefresh = new Map<string, Set<RefreshWaiter>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -108,10 +116,12 @@ export class MessageRouter extends DurableObject<Env> {
       principal,
       now,
       ttlSeconds: this.ttlSeconds(),
+      botsStaleSeconds: this.botsStaleSeconds(),
       isDeviceConnected: (deviceId) => this.openSockets(deviceId).length > 0,
       wakeDevice: (deviceId) => {
         this.ctx.waitUntil(this.deliverQueued(deviceId));
       },
+      refreshBots: (deviceId) => this.requestBotsRefresh(deviceId),
     };
   }
 
@@ -145,6 +155,70 @@ export class MessageRouter extends DurableObject<Env> {
     });
     this.ctx.waitUntil(this.deliverQueued(deviceId));
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Ask one connected device for a fresh bot list and wait a bounded time.
+   *
+   * The wait is a convenience for `list_bots` with refresh: the answer is
+   * stored whenever it arrives (even after this promise gave up), so a slow
+   * `orca bot list` loses nothing but the freshness of one answer. Waiters are
+   * per device, so two concurrent refreshes share one answer instead of
+   * stealing each other's.
+   */
+  private requestBotsRefresh(deviceId: string): Promise<RefreshOutcome> {
+    const sockets = this.openSockets(deviceId);
+    if (sockets.length === 0) {
+      return Promise.resolve({
+        ok: false,
+        code: "device_offline",
+        reason: "the device has no open socket",
+      });
+    }
+    const payload = encodeFrame({ type: "bots_refresh" });
+    let sent = false;
+    for (const socket of sockets) {
+      try {
+        socket.send(payload);
+        sent = true;
+      } catch {
+        // try the next socket
+      }
+    }
+    if (!sent) {
+      return Promise.resolve({
+        ok: false,
+        code: "socket_send_failed",
+        reason: "no socket accepted the request",
+      });
+    }
+
+    return new Promise<RefreshOutcome>((resolve) => {
+      const waiters = this.pendingBotsRefresh.get(deviceId) ?? new Set<RefreshWaiter>();
+      this.pendingBotsRefresh.set(deviceId, waiters);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish: RefreshWaiter = (outcome) => {
+        if (!waiters.delete(finish)) return;
+        if (waiters.size === 0) this.pendingBotsRefresh.delete(deviceId);
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(outcome);
+      };
+      const limit = this.botsRefreshTimeoutSeconds();
+      timer = setTimeout(() => {
+        finish({
+          ok: false,
+          code: "refresh_timeout",
+          reason: `no bots_snapshot within ${limit}s`,
+        });
+      }, limit * 1000);
+      waiters.add(finish);
+    });
+  }
+
+  private resolveBotsRefresh(deviceId: string, outcome: RefreshOutcome): void {
+    const waiters = this.pendingBotsRefresh.get(deviceId);
+    if (!waiters) return;
+    for (const finish of [...waiters]) finish(outcome);
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -205,12 +279,18 @@ export class MessageRouter extends DurableObject<Env> {
             botRecords(attachment.deviceId, frame.bots),
             clampObservedAt(frame.observed_at, now),
           );
+          this.resolveBotsRefresh(attachment.deviceId, { ok: true });
           return;
         }
 
         case "bots_refresh_failed": {
           // Keep the snapshot, mark it doubtful until the next observation.
           this.store.setBotsRefreshError(attachment.deviceId, `${frame.code}: ${frame.reason}`);
+          this.resolveBotsRefresh(attachment.deviceId, {
+            ok: false,
+            code: frame.code,
+            reason: frame.reason,
+          });
           return;
         }
 
@@ -421,6 +501,16 @@ export class MessageRouter extends DurableObject<Env> {
   private maxAttempts(): number {
     const raw = Number(this.env.RELAY_MAX_ATTEMPTS);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_ATTEMPTS;
+  }
+
+  private botsStaleSeconds(): number {
+    const raw = Number(this.env.RELAY_BOTS_STALE_SECONDS);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_BOTS_STALE_SECONDS;
+  }
+
+  private botsRefreshTimeoutSeconds(): number {
+    const raw = Number(this.env.RELAY_BOTS_REFRESH_TIMEOUT_SECONDS);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_BOTS_REFRESH_TIMEOUT_SECONDS;
   }
 
   private ackTimeoutSeconds(): number {

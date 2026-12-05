@@ -38,8 +38,8 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
 
 | Tool | 引数 | 返すもの |
 |---|---|---|
-| `list_devices` | なし | `devices[]`: `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at` |
-| `list_bots` | `device_id`(必須) | `device_id`, `observed_at`, `bots[]`: `bot_id`(Orca の UUID), `name`, `specialty`, `paused`, `observed_at`（`paused` でも配送は可能） |
+| `list_devices` | なし | `devices[]`: `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`, `stale`, `stale_reasons`, `last_refresh_error` |
+| `list_bots` | `device_id`(任意), `refresh`(任意) | `device_id`（要求された値、未指定なら null）, `bots[]`: `device_id`, `bot_id`(Orca の UUID), `name`, `specialty`, `paused`, `observed_at`, `stale`（`paused` でも配送は可能）, `devices[]`: `list_devices` と同じ形 |
 | `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`, `accepted: true`, `idempotent_replay` |
 | `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） |
 | `get_message` | `message_id`(必須) | `message` |
@@ -163,10 +163,11 @@ Daemon には `{"type":"error","code":"illegal_transition"}` を返す。終端�
 受理して messageId を返した。Daemon は同一ソケットで `daemon` → `orca` の順に送る。
 `stage` の無い ack は Worker が `bad_frame` で捨てる。
 
-`hello` は接続のたびに 1 回だけ送るので、Bot の増減は Daemon が再接続したときに反映される。
-Daemon は接続のたびに `orca bot list --json` を読み直し、`observed_at` にその時刻を載せる。
-`observed_at` の無い `hello` は観測を主張しない（router は保存済みの一覧を残す）。規則は
-`protocol/README.md` の「Bot snapshot の観測時刻」。
+`hello` は接続のたびに 1 回だけ送るので、Bot の増減は Daemon が再接続したとき（と、
+`list_bots(refresh: true)` に答える `bots_refresh` を受けたとき）に反映される。Daemon は接続の
+たびに `orca bot list --json` を読み直し、`observed_at` にその時刻を載せる。`observed_at` の
+無い `hello` は観測を主張しない（router は保存済みの一覧を残す）。`stale` の規則と待ち上限は
+`protocol/README.md` の「Bot snapshot の観測時刻」「`list_bots` の `stale` と再取得」。
 
 Device の同一性は WebSocket の tag / attachment（認証済み credential 由来）だけで
 決める。フレーム内の自己申告（`hello.device`）は表示用。
@@ -178,7 +179,7 @@ Cloudflare のアカウントもデプロイも要らない（workerd は `@clou
 ```sh
 cd server
 npm install
-npm test              # = vitest run（113 tests / 13 files）
+npm test              # = vitest run（132 tests / 15 files）
 npm run typecheck     # = tsc --noEmit
 npm run dev           # = wrangler dev --local（ローカルのみ。デプロイしない）
 ```
@@ -195,6 +196,7 @@ npm run dev           # = wrangler dev --local（ローカルのみ。デプロ�
 | (e) 認証の拒否と許可 | `test/core-auth.spec.ts`、`test/auth-jwt.spec.ts`（JWKS を騙して RS256 署名を実検証、iss/aud/exp/改竄） |
 | (f) device ごとの可視範囲 | `test/visibility.spec.ts`（2 device で list_bots / list_messages / get_message / send_message） |
 | (g) 6 Tool の戻り値の形 | `test/lifecycle.spec.ts`、`test/mcp.spec.ts` |
+| (h) bot snapshot の観測時刻・`stale`・再取得 | `test/discovery.spec.ts`、`test/core-discovery.spec.ts` |
 | 再送・失効（alarm） | `test/recovery.spec.ts`（nack の code 分類、ACK loss の再送、`unknown` での停止、TTL） |
 
 ### テスト用の設定
@@ -230,6 +232,8 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
 | `RELAY_MAX_ATTEMPTS` | `5` | NACK / ACK loss を `failed`（ACK loss は `unknown`）にする試行回数 |
 | `RELAY_ACK_TIMEOUT_SECONDS` | `300` | ack が来ない `dispatching` を `queued` に戻すまでの時間（daemon の send timeout より長く） |
 | `RELAY_DISPATCH_BATCH` | `20` | 1 回の配送で送る件数 |
+| `RELAY_BOTS_STALE_SECONDS` | `900` | bot snapshot を `stale` と呼ぶまでの経過時間（`observed_at` からの秒） |
+| `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` | `5` | `list_bots(refresh: true)` が再取得の答えを待つ上限（秒）。遅れて届いた答えも保存する |
 
 secret（`wrangler secret put`、リポジトリに書かない）:
 `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`。`stub` を使うときだけ

@@ -22,6 +22,10 @@ Schema と fixtures で、Go の型は `daemon/internal/wire/`、TypeScript の�
 版を上げるときは `protocol/version` と schema の `const` を同時に直す
 （片方だけだと Go か TypeScript のテストが落ちる）。
 
+`bots_refresh` / `bots_snapshot` / `bots_refresh_failed`（discovery, C-3）は版を持たない。
+形は schema で管理し、`dispatch` だけが自分の版を運ぶ（C-8）。非互換版を拒否する方針は
+未決のまま（「この契約に含めないもの」）。
+
 ## ファイル
 
 ```text
@@ -87,6 +91,49 @@ snapshot を「いま観測した」と偽らないため。
   永久に fresh に見せないため）。
 - Bot 一覧は snapshot ごとに置き換える（前回あって今回無い Bot は消える）。配送時に daemon が
   `orca bot list` を読み直して再解決するので、snapshot の古さが誤配送にはならない。
+
+## `list_bots` の `stale` と再取得（C-3）
+
+`list_bots` の引数は `device_id`（任意）と `refresh`（任意、既定 false）。
+
+- `device_id` を省略すると、可視範囲のうち**接続中、または snapshot を持つ** device をすべて返す
+  （現在の可視範囲は呼び出し元 device 1 つ）。指定した場合はその device だけを返し、他の device は
+  `device_not_visible`（403）。
+- 返すのは `bots[]`（各エントリに `device_id`, `bot_id`, `name`, `specialty`, `paused`,
+  `observed_at`, `stale`）と `devices[]`（`device_id`, `name`, `platform`, `connected`,
+  `connected_at`, `last_seen`, `observed_at`, `stale`, `stale_reasons`, `last_refresh_error`）。
+  `devices[]` は `list_devices` と同じ形で、同じ関数から作る。`connected` と `stale` の意味が
+  食い違わないようにするため（構造で一致させ、テストでも突き合わせる）。
+
+`stale` は「この snapshot は現在の Bot 一覧ではないかもしれない」。次のいずれかで true。
+
+| 理由（`stale_reasons`） | 条件 |
+|---|---|
+| `offline` | device の socket が開いていない |
+| `ttl_exceeded` | `now - observed_at > RELAY_BOTS_STALE_SECONDS`（既定 900 秒 = 15 分） |
+| `refresh_failed` | 最後の再取得が失敗した（`bots_refresh_failed`、またはこの呼び出しの待ちが時間切れ） |
+| `never_observed` | `observed_at` が無い（一度も観測していない） |
+
+- **`stale` は `connected` の否定ではない。** 接続中でも snapshot が TTL を超えれば stale で、
+  オフラインなら必ず stale（オフラインの device を `stale: false` で返さない）。
+- TTL の根拠: Bot の増減は人が行い、分単位では変わらない。router が観測するのは接続時と明示的な
+  再取得のときだけなので、短い TTL では「接続中だが常に stale」になる。15 分なら作業中に作った
+  Bot 程度の変化は拾え、放置された snapshot は同じセッションのうちに stale になる。
+- `refresh: true` は可視範囲の接続中 device に `bots_refresh` を送り、`bots_snapshot` か
+  `bots_refresh_failed` を上限 `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS`（既定 5 秒）まで待って返す。
+  5 秒の根拠: `orca bot list --json` は短命の子プロセス 1 回で通常 1 秒未満。daemon の CLI
+  タイムアウト（`--send-timeout`、既定 120 秒）まで待つと MCP 呼び出しが実用上固まる。
+- 待ちが時間切れのときは `stale: true`（`stale_reasons` に `refresh_failed`、
+  `last_refresh_error` に `refresh_timeout: ...`）を返す。応答にだけ出る一時的な code は
+  `refresh_timeout`（待ちの上限超過）、`socket_send_failed`（要求を書けなかった）、
+  `device_offline`（送る直前に socket が閉じた）。時間切れと送信失敗は**保存しない**: 遅れて届いた
+  `bots_snapshot` は保存され、次の呼び出しは新しい `observed_at` を返す。待ちを諦めても観測は
+  失われない。
+- 再取得の失敗（`bots_refresh_failed`）は device に残す。次に観測が成功するまで `stale: true`。
+- 固定しているテスト: `server/test/discovery.spec.ts` の「never reports an offline device's
+  snapshot as fresh (C-3)」「reports stale when the re-read fails, and remembers the failure」
+  「answers stale when the re-read does not arrive within the limit」。daemon が必ず答えることは
+  Go の `TestBotsRefreshAnswersWithASnapshotOrAFailure`。
 
 ## ack の `stage`（3 段階のうち Daemon と Orca）
 
@@ -236,5 +283,9 @@ cd server && npm test && npm run typecheck
 
 ## この契約に含めないもの（Step 8 の別 change）
 
-`acknowledge` / `unread_only` / `cursor` / `refresh` / `stale` / `observed_at`、
-Remote principal と Device の認可分離。いずれも schema を先に更新してから両実装を直す。
+`acknowledge` / `unread_only` / `cursor` / 返信の独立メッセージ化、
+Remote principal と Device の認可分離、非互換 protocol 版の拒否方針。
+いずれも schema を先に更新してから両実装を直す。
+
+**周期更新は未決**（今は接続時と明示的な再取得のみ）。足すときは `stale` の TTL と周期の関係を
+先に決め、`sayHello` 相当の定期フレームを増やすのではなく既存の `bots_refresh` を再利用する。

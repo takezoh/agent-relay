@@ -17,6 +17,8 @@ interface RelayEnv {
   readonly RELAY_MAX_ATTEMPTS?: string;
   readonly RELAY_ACK_TIMEOUT_SECONDS?: string;
   readonly RELAY_DISPATCH_BATCH?: string;
+  readonly RELAY_BOTS_STALE_SECONDS?: string;
+  readonly RELAY_BOTS_REFRESH_TIMEOUT_SECONDS?: string;
 }
 
 interface Env extends RelayEnv {}

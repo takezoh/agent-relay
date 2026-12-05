@@ -11,7 +11,12 @@
  */
 
 import type { Principal } from "./core/authorization.js";
-import { requireDeviceScope, resolveBotRecipient } from "./core/authorization.js";
+import { resolveBotRecipient, resolveDeviceScope } from "./core/authorization.js";
+import {
+  snapshotStaleness,
+  type RefreshOutcome,
+  type StaleReason,
+} from "./core/discovery.js";
 import {
   validateSendMessage,
   decideIdempotency,
@@ -27,7 +32,7 @@ import {
 } from "./core/messages.js";
 import { isTerminal } from "./core/state.js";
 import { clampLimit } from "./limits.js";
-import type { RelayStore } from "./store.js";
+import type { DeviceRecord, RelayStore } from "./store.js";
 
 export interface ToolContext {
   store: RelayStore;
@@ -35,9 +40,17 @@ export interface ToolContext {
   /** ISO timestamp for this request. */
   now: string;
   ttlSeconds?: number;
+  /** How old a bot snapshot may be before it is reported stale. */
+  botsStaleSeconds: number;
   isDeviceConnected(deviceId: string): boolean;
   /** Fire-and-forget dispatch; must not delay the answer. */
   wakeDevice(deviceId: string): void;
+  /**
+   * Ask one connected device for a fresh bot list and wait a bounded time for
+   * the answer. The router still stores a late answer; this only decides what
+   * this call reports.
+   */
+  refreshBots(deviceId: string): Promise<RefreshOutcome>;
 }
 
 export interface ToolResult {
@@ -58,20 +71,26 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "list_devices",
     title: "List devices",
     description:
-      "Devices (computers running the Orca daemon) visible to the authenticated caller, with when each was last seen. connected is the socket state now; observed_at is when the daemon last read its bot list.",
+      "Devices (computers running the Orca daemon) visible to the authenticated caller, with when each was last seen. connected is the socket state now; observed_at is when the daemon last read its bot list. stale means that list may be outdated: the device is offline, the snapshot is older than the TTL, or the last re-read failed. connected and stale are independent (a long-connected device can be stale).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "list_bots",
     title: "List bots on a device",
     description:
-      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational. paused means the bot is not currently running: a paused bot is still started and delivered to, so it does not make the bot unreachable. observed_at is when the daemon read the list.",
+      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational. paused means the bot is not currently running: a paused bot is still started and delivered to, so it does not make the bot unreachable. Every entry carries observed_at (when the daemon read the list) and stale (the snapshot may be outdated: offline device, older than the TTL, or the last re-read failed), so an offline device is never reported as fresh. With refresh: true the connected devices are asked to re-read their list, and the answer waits a bounded time before falling back to stale: true.",
     inputSchema: {
       type: "object",
       properties: {
-        device_id: { type: "string", description: "Device id from list_devices." },
+        device_id: {
+          type: "string",
+          description: "Device id from list_devices. Omit for every visible device.",
+        },
+        refresh: {
+          type: "boolean",
+          description: "Ask connected devices to re-read `orca bot list --json` before answering.",
+        },
       },
-      required: ["device_id"],
       additionalProperties: false,
     },
   },
@@ -161,39 +180,105 @@ export async function callTool(
 
 function listDevices(ctx: ToolContext): ToolResult {
   const device = ctx.store.getDevice(ctx.principal.deviceId);
-  const devices = device
-    ? [
-        {
-          device_id: device.device_id,
-          name: device.name ?? null,
-          platform: device.platform ?? null,
-          connected_at: device.connected_at,
-          last_seen: device.last_seen,
-          connected: ctx.isDeviceConnected(device.device_id),
-          observed_at: device.bots_observed_at ?? null,
-        },
-      ]
-    : [];
+  const devices = device ? [deviceView(device, ctx)] : [];
   return ok({ devices });
 }
 
-function listBots(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
-  const scope = requireDeviceScope(ctx.principal, args.device_id);
+async function listBots(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const scope = resolveDeviceScope(ctx.principal, args.device_id);
   if (!scope.ok) return error(scope.code, scope.message, scope.status);
-  const device = ctx.store.getDevice(scope.deviceId);
-  const observedAt = device?.bots_observed_at ?? null;
-  const bots = ctx.store.listBots(scope.deviceId);
-  return ok({
-    device_id: scope.deviceId,
-    observed_at: observedAt,
-    bots: bots.map((bot) => ({
-      bot_id: bot.bot_id,
-      name: bot.name,
-      specialty: bot.specialty ?? null,
-      paused: bot.paused ?? false,
-      observed_at: observedAt,
-    })),
+  const requested =
+    typeof args.device_id === "string" && args.device_id !== "" ? args.device_id : null;
+
+  // One re-read per connected device, all at once, each bounded by the same
+  // wait. A failure here is not fatal: the snapshot is returned with stale.
+  const failures = new Map<string, RefreshOutcome>();
+  if (args.refresh === true) {
+    await Promise.all(
+      scope.deviceIds.map(async (deviceId) => {
+        if (!ctx.isDeviceConnected(deviceId)) return;
+        failures.set(deviceId, await ctx.refreshBots(deviceId));
+      }),
+    );
+  }
+
+  const bots: Record<string, unknown>[] = [];
+  const devices: Record<string, unknown>[] = [];
+  for (const deviceId of scope.deviceIds) {
+    const device = ctx.store.getDevice(deviceId);
+    if (!device) continue;
+    const connected = ctx.isDeviceConnected(deviceId);
+    // Without device_id, only devices that are connected or still hold a
+    // snapshot are listed: a device we know nothing about is not an inventory.
+    if (requested === null && !connected && device.bots_observed_at === undefined) continue;
+    const view = deviceView(device, ctx, failures.get(deviceId));
+    devices.push(view);
+    for (const bot of ctx.store.listBots(deviceId)) {
+      bots.push({
+        device_id: deviceId,
+        bot_id: bot.bot_id,
+        name: bot.name,
+        specialty: bot.specialty ?? null,
+        paused: bot.paused ?? false,
+        // The snapshot's time, not the bot's: one snapshot dates every entry.
+        observed_at: view.observed_at,
+        stale: view.stale,
+      });
+    }
+  }
+
+  return ok({ device_id: requested, bots, devices });
+}
+
+/**
+ * One device as both tools report it. list_bots.devices[] and list_devices
+ * share this shape so `connected` and `stale` cannot drift apart.
+ */
+function deviceView(
+  device: DeviceRecord,
+  ctx: ToolContext,
+  failure?: RefreshOutcome,
+): {
+  device_id: string;
+  name: string | null;
+  platform: string | null;
+  connected: boolean;
+  connected_at: string;
+  last_seen: string;
+  observed_at: string | null;
+  stale: boolean;
+  stale_reasons: StaleReason[];
+  last_refresh_error: string | null;
+} {
+  const observedAt = device.bots_observed_at ?? null;
+  const lastRefreshError = failure
+    ? describeRefreshFailure(failure)
+    : (device.bots_refresh_error ?? null);
+  const staleness = snapshotStaleness({
+    observedAt,
+    connected: ctx.isDeviceConnected(device.device_id),
+    now: ctx.now,
+    staleSeconds: ctx.botsStaleSeconds,
+    lastRefreshError,
   });
+  return {
+    device_id: device.device_id,
+    name: device.name ?? null,
+    platform: device.platform ?? null,
+    connected: ctx.isDeviceConnected(device.device_id),
+    connected_at: device.connected_at,
+    last_seen: device.last_seen,
+    observed_at: observedAt,
+    stale: staleness.stale,
+    stale_reasons: staleness.reasons,
+    last_refresh_error: lastRefreshError,
+  };
+}
+
+function describeRefreshFailure(failure: RefreshOutcome): string | null {
+  if (failure.ok) return null;
+  const code = failure.code ? failure.code : "refresh_failed";
+  return failure.reason ? `${code}: ${failure.reason}` : code;
 }
 
 function sendMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResult {

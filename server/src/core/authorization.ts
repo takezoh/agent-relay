@@ -29,7 +29,8 @@ export interface Denied {
 
 export interface Allowed {
   ok: true;
-  deviceId: string;
+  /** The named device, or every device this principal can see when omitted. */
+  deviceIds: string[];
 }
 
 /** Devices this principal may read. Currently exactly its own. */
@@ -43,15 +44,15 @@ export function canSeeDevice(principal: Principal, deviceId: string): boolean {
 
 /**
  * Resolve the device_id argument of a tool (e.g. `list_bots`) against the
- * principal. Omitting it means "my device"; naming another device is refused
- * rather than silently ignored.
+ * principal. Omitting it means "every device I can see"; naming another device
+ * is refused rather than silently ignored.
  */
-export function requireDeviceScope(
+export function resolveDeviceScope(
   principal: Principal,
   requested: unknown,
 ): Allowed | Denied {
   if (requested === undefined || requested === null || requested === "") {
-    return { ok: true, deviceId: principal.deviceId };
+    return { ok: true, deviceIds: visibleDeviceIds(principal) };
   }
   if (typeof requested !== "string") {
     return {
@@ -69,7 +70,7 @@ export function requireDeviceScope(
       message: "This device is not visible to the authenticated principal.",
     };
   }
-  return { ok: true, deviceId: requested };
+  return { ok: true, deviceIds: [requested] };
 }
 
 export function canSeeBot(principal: Principal, bot: { device_id: string }): boolean {

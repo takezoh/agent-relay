@@ -269,7 +269,7 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 | `internal/wss` | 実 WebSocket サーバーに対する hello → dispatch → ACK の往復、サーバー切断後の再接続、heartbeat の ping、401/403 で再試行せず終了、バックオフとジッタ、同じ dispatch を 2 回受けて Orca 送信が 1 回・ACK が 2 回 |
 | `internal/localmcp` | `send_message` の一覧と schema、既知 `reply_to` の受理、未知 `reply_to` の `isError`、必須入力の検証、トークン無し/誤りは 401、パス形式のトークン、非ループバックの RemoteAddr は 403、`0.0.0.0` の待受を拒否、トークンファイル 0600 |
 | `internal/dispatch` | 遷移表の全辺と不正遷移、重複配送の抑止（再起動を跨ぐものを含む）、`unknown` の記録と自動再送拒否、`failed` からの明示再試行、宛先解決失敗、空本文、返信の 3 キー照合、同一返信の冪等と上書き拒否、`requestId` 照合とポーリング |
-| `internal/device` | TTL キャッシュ、配送時の毎回再読み、同名の曖昧、不在、UUID 以外 |
+| `internal/device` | TTL キャッシュ、接続時と要求時の読み直し（`Refresh`）とその観測時刻、配送時の毎回再読み、同名の曖昧、不在、UUID 以外 |
 | `internal/config` | Secret が fmt/JSON に出ない、フラグ > 環境 > 既定、URL/トークン/UUID/loopback の検証、トークンファイルの権限 |
 
 ## Go へ移植して保持した挙動（Node 版から）

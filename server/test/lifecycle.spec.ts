@@ -296,10 +296,13 @@ describe("tool return shapes", () => {
         "connected",
         "connected_at",
         "device_id",
+        "last_refresh_error",
         "last_seen",
         "name",
         "observed_at",
         "platform",
+        "stale",
+        "stale_reasons",
       ]);
       expect(deviceRow).toMatchObject({
         device_id: deviceIdFor(),
@@ -314,10 +317,12 @@ describe("tool return shapes", () => {
       const bot = (bots.bots as Record<string, unknown>[])[0];
       expect(Object.keys(bot!).sort()).toEqual([
         "bot_id",
+        "device_id",
         "name",
         "observed_at",
         "paused",
         "specialty",
+        "stale",
       ]);
       expect(bot!.paused).toBe(false);
 

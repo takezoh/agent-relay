@@ -38,6 +38,14 @@ RELAY_MAX_ATTEMPTS = "5"
 # it. Keep it above the daemon send timeout (default 120s).
 RELAY_ACK_TIMEOUT_SECONDS = "300"
 RELAY_DISPATCH_BATCH = "20"
+# How old a bot snapshot may be before list_bots calls it stale. The router only
+# re-reads on connect and on an explicit refresh, so this is minutes, not
+# seconds.
+RELAY_BOTS_STALE_SECONDS = "900"
+# How long list_bots(refresh: true) waits for the daemon's re-read. Keep it well
+# under the daemon CLI timeout (--send-timeout, 120s): a late answer is still
+# stored, but the MCP call must not hang on it.
+RELAY_BOTS_REFRESH_TIMEOUT_SECONDS = "5"
 
 # Secrets (set with `wrangler secret put`, never in this file):
 #   DEVICE_AUTH_STUB_CLIENT_ID       (only when DEVICE_AUTH=stub)

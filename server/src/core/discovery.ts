@@ -19,3 +19,47 @@ export type StaleReason = "never_observed" | "offline" | "ttl_exceeded" | "refre
 export function clampObservedAt(observedAt: string, now: string): string {
   return Date.parse(observedAt) > Date.parse(now) ? now : observedAt;
 }
+
+/** The outcome of one on-demand re-read, as list_bots saw it. */
+export interface RefreshOutcome {
+  ok: boolean;
+  code?: string;
+  reason?: string;
+}
+
+export interface SnapshotFacts {
+  /** When the daemon said it read the list; null means never observed. */
+  observedAt: string | null;
+  /** Is a daemon socket open right now? */
+  connected: boolean;
+  now: string;
+  /** How old a snapshot may be before it is called stale. */
+  staleSeconds: number;
+  /** A failed re-read that the router recorded, or that this call saw. */
+  lastRefreshError: string | null;
+}
+
+export interface Staleness {
+  /** True when any reason applies; a snapshot is only trusted when it is none. */
+  stale: boolean;
+  reasons: StaleReason[];
+}
+
+/**
+ * `stale` is "this snapshot may not be the current bot list", and it is true
+ * for any of: the device is offline, the snapshot is older than the TTL, a
+ * re-read failed, or nothing was ever observed. It is **not** the opposite of
+ * `connected`: a long-connected device whose snapshot is old is stale too, and
+ * an offline device is never reported as fresh (that was C-3's failure mode).
+ */
+export function snapshotStaleness(facts: SnapshotFacts): Staleness {
+  const reasons: StaleReason[] = [];
+  if (facts.observedAt === null) {
+    reasons.push("never_observed");
+  } else if (Date.parse(facts.now) - Date.parse(facts.observedAt) > facts.staleSeconds * 1000) {
+    reasons.push("ttl_exceeded");
+  }
+  if (!facts.connected) reasons.push("offline");
+  if (facts.lastRefreshError !== null) reasons.push("refresh_failed");
+  return { stale: reasons.length > 0, reasons };
+}

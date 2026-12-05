@@ -48,8 +48,8 @@ Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `
 
 | Tool | 引数 | 返すもの | 備考 |
 |---|---|---|---|
-| `list_devices` | なし | `devices[]`（`device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`） | 呼び出し元 Device のスコープのみ |
-| `list_bots` | `device_id` | `device_id`, `observed_at`, `bots[]`（`bot_id`=Orca の UUID, `name`, `specialty`, `observed_at`） | Daemon の `orca bot list --json` スナップショットと観測時刻 |
+| `list_devices` | なし | `devices[]`（`device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`, `stale`, `stale_reasons`, `last_refresh_error`） | 呼び出し元 Device のスコープのみ |
+| `list_bots` | `device_id`(任意), `refresh`(任意) | `bots[]`（`device_id`, `bot_id`=Orca の UUID, `name`, `specialty`, `observed_at`, `stale`）, `devices[]` | Daemon の `orca bot list --json` スナップショットと観測時刻。`refresh` で再取得を要求（待ち上限 5 秒） |
 | `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`（下記）, `accepted: true`, `idempotent_replay` | **永続化してから返す**。202 相当。配送は非同期 |
 | `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） | 自分の Device の分だけ |
 | `get_message` | `message_id` | `message` | 他人の Device の id は 404（存在を漏らさない） |

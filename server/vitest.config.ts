@@ -23,6 +23,11 @@ export default defineConfig({
           DEVICE_AUTH_STUB_CLIENT_SECRET: "test-client-secret",
           ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
           ACCESS_AUD: "test-aud",
+          // The Durable Object reads its own settings from these bindings (a
+          // per-request env override does not reach `this.env`), so the
+          // bounded wait for a bot re-read is shortened here: one test has to
+          // let it expire, and the production default is 5s.
+          RELAY_BOTS_REFRESH_TIMEOUT_SECONDS: "1",
         },
       },
     }),
