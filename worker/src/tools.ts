@@ -27,10 +27,10 @@ import {
 } from "./core/messages.js";
 import { isTerminal } from "./core/state.js";
 import { clampLimit } from "./limits.js";
-import type { BridgeStore } from "./store.js";
+import type { RelayStore } from "./store.js";
 
 export interface ToolContext {
-  store: BridgeStore;
+  store: RelayStore;
   principal: Principal;
   /** ISO timestamp for this request. */
   now: string;

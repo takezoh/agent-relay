@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/orca"
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 
 // MailReader is the part of the Orca adapter reply polling needs.

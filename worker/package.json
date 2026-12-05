@@ -1,9 +1,9 @@
 {
-  "name": "muse-bridge-worker",
+  "name": "relay-server",
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Cloudflare Worker + MessageRouter Durable Object (TypeScript) for the Muse <-> Orca Bots bridge (Phase 1, not deployed)",
+  "description": "Cloudflare Worker + MessageRouter Durable Object (TypeScript) for Agent Relay (Phase 1, not deployed)",
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",

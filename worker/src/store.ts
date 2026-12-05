@@ -25,7 +25,7 @@ export interface DeviceRecord {
 
 export type SqlRow = Record<string, string | number | ArrayBuffer | null>;
 
-export interface BridgeStore {
+export interface RelayStore {
   insertMessage(record: MessageRecord): "inserted" | "duplicate";
   getMessage(deviceId: string, messageId: string): MessageRecord | null;
   findByIdempotencyKey(deviceId: string, key: string): MessageRecord | null;
@@ -94,7 +94,7 @@ export const SCHEMA: readonly string[] = [
    )`,
 ];
 
-export function createSqlStore(sql: SqlStorage): BridgeStore {
+export function createSqlStore(sql: SqlStorage): RelayStore {
   return {
     insertMessage(record) {
       const rows = sql

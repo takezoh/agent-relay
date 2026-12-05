@@ -231,7 +231,7 @@ describe("header helpers", () => {
         DEVICE_AUTH: "access-jwt",
         ACCESS_AUD: "aud-1",
         ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
-      } as BridgeEnv),
+      } as RelayEnv),
     ).toEqual({
       mode: "access-jwt",
       config: {

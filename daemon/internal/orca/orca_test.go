@@ -256,11 +256,11 @@ func TestEnsureToolTreatsToolNameTakenAsSuccess(t *testing.T) {
 		ExitCode: 1,
 	}}
 	cli := newTestCLI(runner)
-	cli.ToolName = "muse_bridge"
+	cli.ToolName = "agent_relay"
 	if err := cli.EnsureTool(context.Background(), "Developer", "http://127.0.0.1:8765/t/tok/mcp"); err != nil {
 		t.Fatalf("toolNameTaken must count as registered: %v", err)
 	}
-	want := []string{"bot", "tools", "add", "http://127.0.0.1:8765/t/tok/mcp", "--name", "muse_bridge", "--bot", "Developer", "--json"}
+	want := []string{"bot", "tools", "add", "http://127.0.0.1:8765/t/tok/mcp", "--name", "agent_relay", "--bot", "Developer", "--json"}
 	if strings.Join(runner.calls[0].args, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("argv mismatch\n got: %q\nwant: %q", runner.calls[0].args, want)
 	}
@@ -282,7 +282,7 @@ func TestEnsureToolOtherErrorFails(t *testing.T) {
 }
 
 func TestEnsureToolSuccess(t *testing.T) {
-	runner := &fakeRunner{result: jsonResult(`{"ok":true,"result":{"tool":{"name":"muse_bridge","remote":true}}}`)}
+	runner := &fakeRunner{result: jsonResult(`{"ok":true,"result":{"tool":{"name":"agent_relay","remote":true}}}`)}
 	cli := newTestCLI(runner)
 	if err := cli.EnsureTool(context.Background(), "Developer", "http://127.0.0.1:8765/mcp"); err != nil {
 		t.Fatalf("EnsureTool: %v", err)

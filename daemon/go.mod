@@ -1,4 +1,4 @@
-module github.com/takezoh/orca-remote-mcp-muse/daemon
+module github.com/takezoh/agent-relay/daemon
 
 go 1.26.0
 

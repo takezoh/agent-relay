@@ -5,7 +5,7 @@
  * request to the single MessageRouter Durable Object, which owns all state.
  *
  * The Worker never reads a device identity from the caller: it derives it from
- * the verified credential and passes it to the DO in `x-bridge-device`
+ * the verified credential and passes it to the DO in `x-relay-device`
  * (design F10 — a sender handle is a self-declaration, not authentication).
  */
 
@@ -24,7 +24,7 @@ export const MAX_MCP_BODY_BYTES = 1024 * 1024;
 const verifiers = new Map<string, AccessJwtVerifier>();
 
 /** Access verification needs the team domain and the application AUD. */
-function accessVerifierFor(env: BridgeEnv): AccessJwtVerifier | undefined {
+function accessVerifierFor(env: RelayEnv): AccessJwtVerifier | undefined {
   const teamDomain = env.ACCESS_TEAM_DOMAIN?.trim() ?? "";
   const audience = env.ACCESS_AUD?.trim() ?? "";
   if (teamDomain === "" || audience === "") return undefined;
@@ -38,7 +38,7 @@ function accessVerifierFor(env: BridgeEnv): AccessJwtVerifier | undefined {
 }
 
 export default {
-  async fetch(request: Request, env: BridgeEnv, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: RelayEnv, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const route = matchRoute({ method: request.method, path: url.pathname });
 
@@ -69,18 +69,18 @@ export default {
       return json(
         { ok: false, error: { code: decision.code, message: decision.message } },
         decision.status,
-        { "www-authenticate": `Bearer realm="muse-bridge", error="${decision.code}"` },
+        { "www-authenticate": `Bearer realm="agent-relay", error="${decision.code}"` },
       );
     }
 
-    const namespace = env.BRIDGE_ROUTER;
+    const namespace = env.RELAY_ROUTER;
     if (!namespace || typeof namespace.idFromName !== "function") {
       return json(
         {
           ok: false,
           error: {
             code: "router_unbound",
-            message: "BRIDGE_ROUTER is not bound. The deployment is incomplete; no request was served.",
+            message: "RELAY_ROUTER is not bound. The deployment is incomplete; no request was served.",
           },
         },
         501,
@@ -89,9 +89,9 @@ export default {
     const stub = namespace.get(namespace.idFromName(ROUTER_NAME));
 
     const headers = new Headers();
-    headers.set("x-bridge-device", decision.identity.deviceId);
-    headers.set("x-bridge-client", decision.identity.clientId);
-    headers.set("x-bridge-via", decision.identity.via);
+    headers.set("x-relay-device", decision.identity.deviceId);
+    headers.set("x-relay-client", decision.identity.clientId);
+    headers.set("x-relay-via", decision.identity.via);
 
     if (route.kind === "device-ws") {
       if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {

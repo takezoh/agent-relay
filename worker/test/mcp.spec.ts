@@ -5,10 +5,10 @@ import { callTool, mcp } from "./helpers.js";
 describe("MCP Streamable HTTP surface", () => {
   it("serves /healthz without credentials", async () => {
     const { SELF } = await import("cloudflare:test");
-    const response = await SELF.fetch("https://bridge.test/healthz");
+    const response = await SELF.fetch("https://relay.test/healthz");
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body.service).toBe("muse-bridge-worker");
+    expect(body.service).toBe("relay-server");
     expect(body.deviceAuth).toBe("stub");
   });
 
@@ -18,7 +18,7 @@ describe("MCP Streamable HTTP surface", () => {
     expect(response.body.result).toMatchObject({
       protocolVersion: "2025-06-18",
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: "muse-orca-bridge", version: "0.2.0" },
+      serverInfo: { name: "agent-relay", version: "0.2.0" },
     });
   });
 
@@ -85,12 +85,12 @@ describe("MCP Streamable HTTP surface", () => {
 
   it("refuses GET /mcp and non-WebSocket /ws/device", async () => {
     const { SELF } = await import("cloudflare:test");
-    const get = await SELF.fetch("https://bridge.test/mcp", {
+    const get = await SELF.fetch("https://relay.test/mcp", {
       headers: { "cf-access-client-id": "test-client-id", "cf-access-client-secret": "test-client-secret" },
     });
     expect(get.status).toBe(405);
 
-    const ws = await SELF.fetch("https://bridge.test/ws/device", {
+    const ws = await SELF.fetch("https://relay.test/ws/device", {
       headers: { "cf-access-client-id": "test-client-id", "cf-access-client-secret": "test-client-secret" },
     });
     expect(ws.status).toBe(426);
@@ -99,7 +99,7 @@ describe("MCP Streamable HTTP surface", () => {
 
 async function mcpBody(body: string) {
   const { SELF } = await import("cloudflare:test");
-  const response = await SELF.fetch("https://bridge.test/mcp", {
+  const response = await SELF.fetch("https://relay.test/mcp", {
     method: "POST",
     headers: {
       "content-type": "application/json",

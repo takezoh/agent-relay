@@ -46,7 +46,7 @@ describe("http routing", () => {
       healthBody({ version: "0.2.0", now: "2026-12-06T00:00:00.000Z", deviceAuthMode: "reject" }),
     ).toEqual({
       ok: true,
-      service: "muse-bridge-worker",
+      service: "relay-server",
       version: "0.2.0",
       deviceAuth: "reject",
       now: "2026-12-06T00:00:00.000Z",

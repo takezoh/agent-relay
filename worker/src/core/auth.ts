@@ -1,7 +1,7 @@
 /**
- * Device authentication for the bridge Worker.
+ * Device authentication for the relay Worker.
  *
- * A device is a computer running the Local Daemon; a Muse/MCP client is the
+ * A device is a computer running the Local Daemon; a remote MCP client is the
  * other caller. Both reach the Worker through Cloudflare Access, so the
  * credential is an Access JWT (`Cf-Access-Jwt-Assertion`). The mode is explicit
  * and the DEFAULT DENIES:
@@ -173,7 +173,7 @@ function deny(status: number, code: string, message: string): DeviceAuthDecision
 }
 
 /** Worker `env` -> auth inputs, so the entry point has no stringly-typed reads. */
-export function authInputFromEnv(env: BridgeEnv): {
+export function authInputFromEnv(env: RelayEnv): {
   mode: string | undefined;
   config: DeviceAuthConfig;
 } {

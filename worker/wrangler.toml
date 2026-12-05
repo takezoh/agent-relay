@@ -8,14 +8,14 @@
 # ships (verified: 2026-08-22 was the newest the bundled binary accepted).
 # Raising it breaks `npm test` even when `wrangler dev` still works.
 
-name = "muse-orca-bridge"
+name = "agent-relay"
 main = "src/index.ts"
 compatibility_date = "2026-08-22"
 
 # One MessageRouter instance (DO name "router") owns every device, message and
 # bot snapshot. It is SQLite-backed so state survives eviction and restarts.
 [[durable_objects.bindings]]
-name = "BRIDGE_ROUTER"
+name = "RELAY_ROUTER"
 class_name = "MessageRouter"
 
 [[migrations]]
@@ -27,9 +27,9 @@ new_sqlite_classes = ["MessageRouter"]
 # (local tests only). Anything else — including an unset value — refuses every
 # device request with 401.
 DEVICE_AUTH = "reject"
-BRIDGE_TTL_SECONDS = "86400"
-BRIDGE_MAX_ATTEMPTS = "5"
-BRIDGE_DISPATCH_BATCH = "20"
+RELAY_TTL_SECONDS = "86400"
+RELAY_MAX_ATTEMPTS = "5"
+RELAY_DISPATCH_BATCH = "20"
 
 # Secrets (set with `wrangler secret put`, never in this file):
 #   DEVICE_AUTH_STUB_CLIENT_ID       (only when DEVICE_AUTH=stub)
@@ -39,4 +39,4 @@ BRIDGE_DISPATCH_BATCH = "20"
 #
 # Uncomment once the account/route is chosen — account ids are not committed:
 # account_id = "<cloudflare-account-id>"
-# routes = [{ pattern = "bridge.example.com/*", zone_name = "example.com" }]
+# routes = [{ pattern = "relay.example.com/*", zone_name = "example.com" }]

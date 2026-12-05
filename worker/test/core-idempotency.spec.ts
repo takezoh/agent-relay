@@ -73,7 +73,7 @@ describe("send_message validation", () => {
     if (result.ok) expect(Object.keys(result.value)).not.toContain("device_id");
   });
 
-  it("recognises the id shapes the bridge uses", () => {
+  it("recognises the id shapes the relay uses", () => {
     expect(isUuid(BOT)).toBe(true);
     expect(isUuid("c915bfa1")).toBe(false);
     expect(isMessageId("msg_0123456789ab")).toBe(true);

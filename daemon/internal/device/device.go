@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/config"
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/orca"
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/config"
+	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 
 // Resolution errors. They are distinct so the Worker and the logs can tell a

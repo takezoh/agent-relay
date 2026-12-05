@@ -31,7 +31,7 @@ import { MessageTransitionError } from "./core/state.js";
 import type { Principal } from "./core/authorization.js";
 import { handleJsonRpc, parseJsonRpcBody } from "./mcp.js";
 import { encodeFrame, parseDaemonFrame, type RouterFrame } from "./protocol.js";
-import { createSqlStore, SCHEMA, type BridgeStore, type SqlRow } from "./store.js";
+import { createSqlStore, SCHEMA, type RelayStore, type SqlRow } from "./store.js";
 import type { ToolContext } from "./tools.js";
 
 export const ROUTER_NAME = "router";
@@ -46,7 +46,7 @@ interface SocketAttachment {
 }
 
 export class MessageRouter extends DurableObject<Env> {
-  private readonly store: BridgeStore;
+  private readonly store: RelayStore;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -70,7 +70,7 @@ export class MessageRouter extends DurableObject<Env> {
     const principal = principalFromHeaders(request.headers);
     if (!principal) {
       return json(
-        { error: { code: "missing_device", message: "The Worker must set x-bridge-device." } },
+        { error: { code: "missing_device", message: "The Worker must set x-relay-device." } },
         400,
       );
     }
@@ -108,8 +108,8 @@ export class MessageRouter extends DurableObject<Env> {
   // --------------------------------------------------------------- sockets
 
   private openSocket(request: Request): Response {
-    const deviceId = request.headers.get("x-bridge-device") ?? "";
-    const clientId = request.headers.get("x-bridge-client") ?? "";
+    const deviceId = request.headers.get("x-relay-device") ?? "";
+    const clientId = request.headers.get("x-relay-client") ?? "";
     if (!deviceId) {
       return json({ error: { code: "missing_device", message: "No verified device." } }, 400);
     }
@@ -376,17 +376,17 @@ export class MessageRouter extends DurableObject<Env> {
   // -------------------------------------------------------------- settings
 
   private ttlSeconds(): number {
-    const raw = Number(this.env.BRIDGE_TTL_SECONDS);
+    const raw = Number(this.env.RELAY_TTL_SECONDS);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TTL_SECONDS;
   }
 
   private maxAttempts(): number {
-    const raw = Number(this.env.BRIDGE_MAX_ATTEMPTS);
+    const raw = Number(this.env.RELAY_MAX_ATTEMPTS);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_ATTEMPTS;
   }
 
   private dispatchBatch(): number {
-    const raw = Number(this.env.BRIDGE_DISPATCH_BATCH);
+    const raw = Number(this.env.RELAY_DISPATCH_BATCH);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DISPATCH_BATCH;
   }
 }
@@ -395,9 +395,9 @@ export class MessageRouter extends DurableObject<Env> {
 export type { MessageRecord };
 
 function principalFromHeaders(headers: Headers): Principal | null {
-  const deviceId = headers.get("x-bridge-device") ?? "";
-  const clientId = headers.get("x-bridge-client") ?? "";
-  const via = headers.get("x-bridge-via");
+  const deviceId = headers.get("x-relay-device") ?? "";
+  const clientId = headers.get("x-relay-client") ?? "";
+  const via = headers.get("x-relay-via");
   if (!deviceId) return null;
   return {
     deviceId,

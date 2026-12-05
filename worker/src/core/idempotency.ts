@@ -40,7 +40,7 @@ export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_PATTERN.test(value);
 }
 
-/** Message ids the bridge mints: `msg_` + 12 hex chars. */
+/** Message ids the relay mints: `msg_` + 12 hex chars. */
 export function isMessageId(value: unknown): value is string {
   return typeof value === "string" && MESSAGE_ID_PATTERN.test(value);
 }

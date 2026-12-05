@@ -19,7 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 
 // Errors that stop the reconnect loop.

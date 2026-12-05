@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/device"
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/orca"
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/device"
+	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 
 // State is a local message state. It is a subset of the Worker's states plus
@@ -273,7 +273,7 @@ func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
 	}
 	req := orca.SendRequest{BotUUID: bot.ID, Subject: rec.Subject, Body: body}
 	if strings.TrimSpace(req.Subject) == "" {
-		req.Subject = "Muse: " + rec.MessageID
+		req.Subject = "Agent Relay: " + rec.MessageID
 	}
 	if e.DryRun {
 		return Outcome{

@@ -42,10 +42,10 @@ func TestSecretNeverPrints(t *testing.T) {
 
 func TestLoadDefaultsAndEnv(t *testing.T) {
 	cfg, err := Load(Flags{}, env(map[string]string{
-		EnvURL:          "wss://bridge.example.com/ws/device",
+		EnvURL:          "wss://relay.example.com/ws/device",
 		EnvClientID:     "id",
 		EnvClientSecret: "secret",
-		EnvStateDir:     "/tmp/bridge-state",
+		EnvStateDir:     "/tmp/relay-state",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -59,7 +59,7 @@ func TestLoadDefaultsAndEnv(t *testing.T) {
 	if cfg.TokenSource != "environment" {
 		t.Fatalf("TokenSource = %q", cfg.TokenSource)
 	}
-	if cfg.MCPTokenPath != filepath.Join("/tmp/bridge-state", DefaultMCPTokenName) {
+	if cfg.MCPTokenPath != filepath.Join("/tmp/relay-state", DefaultMCPTokenName) {
 		t.Fatalf("MCPTokenPath = %q", cfg.MCPTokenPath)
 	}
 	if cfg.ToolName != DefaultToolName {
@@ -168,10 +168,10 @@ func TestLoadTokenFileAndEnvConflict(t *testing.T) {
 }
 
 func TestNormalizeWorkerURL(t *testing.T) {
-	if got := NormalizeWorkerURL("wss://bridge.example.com"); got != "wss://bridge.example.com/ws/device" {
+	if got := NormalizeWorkerURL("wss://relay.example.com"); got != "wss://relay.example.com/ws/device" {
 		t.Fatalf("got %q", got)
 	}
-	if got := NormalizeWorkerURL("wss://bridge.example.com/custom"); got != "wss://bridge.example.com/custom" {
+	if got := NormalizeWorkerURL("wss://relay.example.com/custom"); got != "wss://relay.example.com/custom" {
 		t.Fatalf("path must be preserved: %q", got)
 	}
 }

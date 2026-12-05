@@ -3,7 +3,7 @@
  *
  * Transport: Streamable HTTP, one JSON-RPC message per POST /mcp, answered with
  * `application/json` (no SSE stream is opened; GET /mcp is refused by routing).
- * Muse's connector needs `initialize`, `tools/list` and `tools/call`.
+ * Remote MCP clients need `initialize`, `tools/list` and `tools/call`.
  */
 
 import { TOOL_DEFINITIONS, callTool, type ToolContext, type ToolResult } from "./tools.js";
@@ -12,9 +12,9 @@ export const MCP_PROTOCOL_VERSION = "2025-06-18";
 export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = ["2025-06-18", "2025-03-26"];
 
 export const SERVER_INFO = Object.freeze({
-  name: "muse-orca-bridge",
+  name: "agent-relay",
   version: "0.2.0",
-  title: "Muse <-> Orca Bots bridge",
+  title: "Agent Relay",
 });
 
 export type JsonRpcId = string | number | null;

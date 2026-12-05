@@ -57,7 +57,7 @@ export function healthBody(info: {
 }): Record<string, unknown> {
   return {
     ok: true,
-    service: "muse-bridge-worker",
+    service: "relay-server",
     version: info.version,
     deviceAuth: info.deviceAuthMode,
     now: info.now,

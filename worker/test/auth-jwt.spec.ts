@@ -267,7 +267,7 @@ describe("worker boundary with Access JWT", () => {
     const response = await fetchAs("/mcp", initializeRequest({ "cf-access-jwt-assertion": jwt }), accessEnv);
     expect(response.status).toBe(200);
     const body = (await response.json()) as { result: { serverInfo: { name: string } } };
-    expect(body.result.serverInfo.name).toBe("muse-orca-bridge");
+    expect(body.result.serverInfo.name).toBe("agent-relay");
   });
 
   it("refuses a missing, expired or wrongly-audienced JWT", async () => {

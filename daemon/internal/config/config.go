@@ -28,26 +28,27 @@ const (
 	DefaultCheckTimeout  = 30 * time.Second
 	DefaultReconnectBase = 1 * time.Second
 	DefaultReconnectMax  = 60 * time.Second
-	DefaultToolName      = "muse_bridge"
+	DefaultToolName      = "agent_relay"
 	DefaultMCPTokenName  = "mcp-token"
-	DefaultStateDirName  = "muse-orca-bridge"
+	DefaultStateDirName  = "agent-relay"
 )
 
-// Environment variable names. They match the Node prototype and the root
-// README so an existing deployment keeps working.
+// Environment variable names. They are documented in README.md. No legacy
+// MUSE_BRIDGE_* alias is kept: the daemon has never been deployed under the old
+// name, so there is nothing to stay compatible with.
 const (
-	EnvURL          = "MUSE_BRIDGE_WS_URL"
-	EnvDeviceName   = "MUSE_BRIDGE_DEVICE_NAME"
-	EnvClientID     = "MUSE_BRIDGE_CLIENT_ID"
-	EnvClientSecret = "MUSE_BRIDGE_CLIENT_SECRET"
-	EnvTokenFile    = "MUSE_BRIDGE_TOKEN_FILE"
-	EnvStateDir     = "MUSE_BRIDGE_STATE_DIR"
+	EnvURL          = "AGENT_RELAY_WS_URL"
+	EnvDeviceName   = "AGENT_RELAY_DEVICE_NAME"
+	EnvClientID     = "AGENT_RELAY_CLIENT_ID"
+	EnvClientSecret = "AGENT_RELAY_CLIENT_SECRET"
+	EnvTokenFile    = "AGENT_RELAY_TOKEN_FILE"
+	EnvStateDir     = "AGENT_RELAY_STATE_DIR"
 	EnvOrcaBin      = "ORCA_BIN"
-	EnvSelfBotID    = "MUSE_BRIDGE_SELF_BOT_ID"
-	EnvOrcaFrom     = "MUSE_BRIDGE_ORCA_FROM"
-	EnvMCPAddr      = "MUSE_BRIDGE_MCP_ADDR"
-	EnvReplyPollMS  = "MUSE_BRIDGE_REPLY_POLL_MS"
-	EnvToolName     = "MUSE_BRIDGE_MCP_TOOL_NAME"
+	EnvSelfBotID    = "AGENT_RELAY_SELF_BOT_ID"
+	EnvOrcaFrom     = "AGENT_RELAY_ORCA_FROM"
+	EnvMCPAddr      = "AGENT_RELAY_MCP_ADDR"
+	EnvReplyPollMS  = "AGENT_RELAY_REPLY_POLL_MS"
+	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
 )
 
 // Secret is a string that is never rendered by String, GoString or JSON.
@@ -319,7 +320,7 @@ func (c Config) Validate() error {
 	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
 
 	if c.WorkerURL == "" {
-		add("%s is required (e.g. wss://bridge.example.com/ws/device)", EnvURL)
+		add("%s is required (e.g. wss://relay.example.com/ws/device)", EnvURL)
 	} else {
 		u, err := url.Parse(c.WorkerURL)
 		switch {

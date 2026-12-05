@@ -55,7 +55,7 @@ describe("router alarm", () => {
       const messageId = (sent.message as Record<string, unknown>).message_id as string;
       await device.nextFrame((frame) => frame.type === "dispatch");
 
-      // Age the row past BRIDGE_TTL_SECONDS (86400 in the test bindings).
+      // Age the row past RELAY_TTL_SECONDS (86400 in the test bindings).
       await runInDurableObject(routerStub(), (_instance, state) => {
         state.storage.sql.exec(
           `UPDATE messages SET created_at = ? WHERE id = ?`,

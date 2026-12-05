@@ -107,7 +107,7 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
 
     case "ack": {
       if (!isMessageId(messageId)) {
-        return fail("bad_frame", "ack needs a bridge message_id (msg_...).");
+        return fail("bad_frame", "ack needs a relay message_id (msg_...).");
       }
       if (frame.stage === "daemon") {
         return { ok: true, frame: { type: "ack", stage: "daemon", message_id: messageId } };
@@ -133,7 +133,7 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
 
     case "nack": {
       if (!isMessageId(messageId)) {
-        return fail("bad_frame", "nack needs a bridge message_id (msg_...).");
+        return fail("bad_frame", "nack needs a relay message_id (msg_...).");
       }
       const reason = typeof frame.reason === "string" ? frame.reason.slice(0, MAX_REASON_LENGTH) : "nack";
       return { ok: true, frame: { type: "nack", message_id: messageId, reason } };
@@ -141,7 +141,7 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
 
     case "reply": {
       if (!isMessageId(frame.request_id)) {
-        return fail("bad_frame", "reply needs request_id (the bridge msg_... it answers).");
+        return fail("bad_frame", "reply needs request_id (the relay msg_... it answers).");
       }
       const body = typeof frame.body === "string" ? frame.body : "";
       if (new TextEncoder().encode(body).length > MAX_REPLY_BODY_BYTES) {

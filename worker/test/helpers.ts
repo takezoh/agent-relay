@@ -11,7 +11,7 @@
 import { createExecutionContext, env, SELF } from "cloudflare:test";
 import { expect } from "vitest";
 
-export const ORIGIN = "https://bridge.test";
+export const ORIGIN = "https://relay.test";
 export const TEST_CLIENT_ID = "test-client-id";
 export const TEST_CLIENT_SECRET = "test-client-secret";
 
@@ -29,12 +29,12 @@ export interface RpcResponse {
 export async function fetchAs(
   path: string,
   init: RequestInit,
-  envOverrides: Partial<BridgeEnv>,
+  envOverrides: Partial<RelayEnv>,
 ): Promise<Response> {
   const worker = (await import("../src/index.js")).default;
   return worker.fetch(
     new Request(`${ORIGIN}${path}`, init),
-    { ...env, ...envOverrides } as BridgeEnv,
+    { ...env, ...envOverrides } as RelayEnv,
     createExecutionContext(),
   );
 }
@@ -42,7 +42,7 @@ export async function fetchAs(
 export interface DeviceOptions {
   clientId?: string;
   secret?: string;
-  envOverrides?: Partial<BridgeEnv>;
+  envOverrides?: Partial<RelayEnv>;
 }
 
 function authHeaders(options: DeviceOptions): Record<string, string> {
@@ -223,6 +223,6 @@ export async function sayHello(
 }
 
 export function routerStub(): DurableObjectStub {
-  const namespace = env.BRIDGE_ROUTER;
+  const namespace = env.RELAY_ROUTER;
   return namespace.get(namespace.idFromName("router"));
 }

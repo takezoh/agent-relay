@@ -28,7 +28,7 @@ const DefaultTimeout = 120 * time.Second
 const DefaultCheckTimeout = 30 * time.Second
 
 // DefaultToolName is the fixed MCP server name registered with the Bot.
-const DefaultToolName = "muse_bridge"
+const DefaultToolName = "agent_relay"
 
 // Result is one CLI invocation. A non-zero exit is reported in ExitCode, not
 // as a Go error: the caller needs the exit code to classify the outcome.
@@ -328,7 +328,7 @@ func (c *CLI) SendArgs(req SendRequest) ([]string, error) {
 	}
 	subject := strings.TrimSpace(req.Subject)
 	if subject == "" {
-		subject = "Muse bridge message"
+		subject = "Agent Relay message"
 	}
 
 	args := []string{

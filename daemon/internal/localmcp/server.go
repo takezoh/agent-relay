@@ -35,7 +35,7 @@ import (
 
 // DefaultServerName is what the bot sees as the MCP namespace. It has no '-'
 // because Orca normalises '-' to '_' in tool names.
-const DefaultServerName = "muse_bridge"
+const DefaultServerName = "agent_relay"
 
 // DefaultToolName is the single tool the server exposes.
 const DefaultToolName = "send_message"
@@ -79,7 +79,7 @@ type Options struct {
 	Token string
 	// TokenPath, when set, receives {"token":...} with mode 0600.
 	TokenPath string
-	// ServerName is the MCP implementation name (default muse_bridge).
+	// ServerName is the MCP implementation name (default agent_relay).
 	ServerName string
 	// Version is reported in the MCP handshake.
 	Version string
@@ -138,7 +138,7 @@ func New(opts Options) (*Server, error) {
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: opts.ServerName, Version: opts.Version}, nil)
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: DefaultToolName,
-		Description: "Reply to a message that the Muse bridge delivered to this bot. " +
+		Description: "Reply to a message that Agent Relay delivered to this bot. " +
 			"Use the exact reply_to token from the message; other values are refused.",
 	}, s.handleSend)
 	return s, nil
@@ -373,7 +373,7 @@ func bearer(r *http.Request) string {
 }
 
 func unauthorized(w http.ResponseWriter) {
-	w.Header().Set("www-authenticate", `Bearer realm="muse-bridge"`)
+	w.Header().Set("www-authenticate", `Bearer realm="agent-relay"`)
 	http.Error(w, "loopback token missing or wrong", http.StatusUnauthorized)
 }
 

@@ -6,7 +6,7 @@
  * sender handle in Orca is a self-declaration, not authentication).
  *
  * Phase 1 scope: one principal sees exactly its own device, its bots and its
- * messages. There is no cross-device visibility yet; when Muse's account model
+ * messages. There is no cross-device visibility yet; when the account model for remote principals
  * is decided, the only function that has to change is `visibleDeviceIds`.
  */
 

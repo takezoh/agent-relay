@@ -14,9 +14,9 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/dispatch"
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/orca"
-	"github.com/takezoh/orca-remote-mcp-muse/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
+	"github.com/takezoh/agent-relay/daemon/internal/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/protocol"
 )
 
 // testServer is a WebSocket endpoint that counts connections and pings.
