@@ -12,6 +12,11 @@ name = "agent-relay"
 main = "src/index.ts"
 compatibility_date = "2026-08-22"
 
+# No public workers.dev route. The daemon authenticates with an Access Service
+# Token and the MCP path with an Access JWT; `*.workers.dev` would be a way
+# around Access, so the deploy must not create it (handoff §9 / C-10).
+workers_dev = false
+
 # One MessageRouter instance (DO name "router") owns every device, message and
 # bot snapshot. It is SQLite-backed so state survives eviction and restarts.
 [[durable_objects.bindings]]

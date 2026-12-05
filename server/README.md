@@ -228,13 +228,17 @@ secret（`wrangler secret put`、リポジトリに書かない）:
    `common_name` が device の同一性になるので、**device ごとに別の Service Token** を発行する。
 4. **secret の投入**: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`（`wrangler secret put`）。
 5. **`DEVICE_AUTH` を `access-jwt` に変更**（`wrangler.toml` の `[vars]`）。`stub` のまま出さない。
-6. **カスタムドメイン / ルート**の決定（`routes` はコメントアウトしたまま）。
-7. **Durable Object の migration**（`v1` / `new_sqlite_classes`）は初回 deploy が適用する。
+6. **workers.dev を無効にする**（`wrangler.toml` の `workers_dev = false` を維持する）。
+   `*.workers.dev` は Access を通らない公開経路になるため、デプロイ後に
+   `wrangler deployments list` / ダッシュボードで workers.dev の URL が無いことを確認する。
+   有効なままだと、Service Token も Access JWT も要らない入口が 1 つ増える。
+7. **カスタムドメイン / ルート**の決定（`routes` はコメントアウトしたまま）。
+8. **Durable Object の migration**（`v1` / `new_sqlite_classes`）は初回 deploy が適用する。
    既に別名で作っていた場合は tag を変える（同じ tag の再適用はできない）。
-8. **リモート MCP クライアント側の Custom Connector**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。
+9. **リモート MCP クライアント側の Custom Connector**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。
    クライアントが Access を通れるか（Service Token ヘッダを送れるか、OAuth 2.1 + 動的クライアント登録を使えるか）は
    **未検証**（設計 V3）。ここが決まるまで本番公開しない。
-9. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。
+10. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。
    `orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できない
    （agent session に束縛されたプロセスは `consumer_fencing` で拒否される）。
 
