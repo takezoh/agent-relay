@@ -12,7 +12,7 @@ Muse はそのようなクライアントの 1 つにすぎず、実装は特定
 リモート MCP クライアント
         │ Remote MCP (OAuth) + Service Token
         ▼
-worker/   Cloudflare Worker + Durable Object (SQLite)
+server/   Cloudflare Worker + Durable Object (SQLite)
    ├─ src/index.ts         ルーティング → Device 認証 → DO へ委譲
    ├─ src/mcp.ts           JSON-RPC (initialize / tools/list / tools/call)
    ├─ src/durable-object.ts 単一の MessageRouter DO。SQL スキーマ、WS Hibernation、alarm
@@ -35,7 +35,7 @@ Orca Runtime（Bot の一覧・受信・実行の正本）
 
 登録単位は Device。Bot は Orca から動的発見し、配送時に UUID で再解決する。Bot 用の独自 Mailbox は作らない。
 
-Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `router`）が全 device・全 message・bot スナップショットを持つ（理由は `worker/README.md` の「設計書からの逸脱」）。
+Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `router`）が全 device・全 message・bot スナップショットを持つ（理由は `server/README.md` の「設計書からの逸脱」）。
 
 ## Tool の契約
 
@@ -89,7 +89,7 @@ accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ re
 - `reply_received`: `requestId` = 送った messageId の返信が届いた（設計 F4 / F9）
 - `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）
 
-許可されない遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まる。終端状態からは出られない。定義は `worker/src/core/state.ts` の `TRANSITIONS` が唯一の正。
+許可されない遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まる。終端状態からは出られない。定義は `server/src/core/state.ts` の `TRANSITIONS` が唯一の正。
 
 ## ローカルでの動かし方
 
@@ -97,7 +97,7 @@ Cloudflare も wrangler も要らない。
 
 ```sh
 # Worker（TypeScript、vitest）
-cd worker && npm test
+cd server && npm test
 
 # Daemon（Go 1.26）
 cd daemon
@@ -130,7 +130,7 @@ cd daemon
 | `ORCA_BIN` | `orca` の実体（既定 `orca`） |
 
 `AGENT_RELAY_MCP_TOOL_NAME`（既定 `agent_relay`）で Bot に登録する MCP サーバー名を変えられる。
-Worker 側の環境変数は `worker/wrangler.toml` の `[vars]` と `worker/README.md` の「デプロイ前に人やること」を参照。
+Worker 側の環境変数は `server/wrangler.toml` の `[vars]` と `server/README.md` の「デプロイ前に人やること」を参照。
 
 ## セキュリティ上の前提（設計 Phase 0 で確認した事実）
 
@@ -153,6 +153,6 @@ Worker 側の環境変数は `worker/wrangler.toml` の `[vars]` と `worker/REA
 ## この骨格でやっていないこと
 
 - デプロイ、リソース作成、DNS、Service Token の発行（禁止事項）。
-- `worker/src/durable-object.ts` は workerd で実行していない（wrangler 不在）。ロジックの正は `src/core/*` と `src/tools.ts` にあり、テストはそちらを見ている。
+- `server/src/durable-object.ts` は workerd で実行していない（wrangler 不在）。ロジックの正は `src/core/*` と `src/tools.ts` にあり、テストはそちらを見ている。
 - リモート MCP クライアント側の OAuth / Connector の実設定。
 - Daemon の実機疎通（実 Worker との WSS、Bot からの `send_message`、Windows 常駐）。`daemon/README.md` の「残作業」を参照。

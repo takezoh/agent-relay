@@ -1,4 +1,4 @@
-# Worker — Cloudflare Worker + MessageRouter（TypeScript）
+# Relay Server — Cloudflare Worker + MessageRouter（TypeScript）
 
 任意のリモート MCP クライアントから、手元の Orca の Bot へ依頼を送り、返信を受け取るための
 Remote MCP 側（リレーサーバー）。Muse はそうしたクライアントの 1 つ。設計は `docs/design/design-20261206-muse-bridge.md`、言語の決定は
@@ -157,7 +157,7 @@ Device の同一性は WebSocket の tag / attachment（認証済み credential 
 Cloudflare のアカウントもデプロイも要らない（workerd は `@cloudflare/vitest-plugin` 同梱）。
 
 ```sh
-cd worker
+cd server
 npm install
 npm test              # = vitest run（92 tests / 12 files）
 npm run typecheck     # = tsc --noEmit

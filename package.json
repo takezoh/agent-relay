@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Agent Relay: a Cloudflare Worker relay server and the local daemon (Go) that connects Orca bots to remote MCP clients",
   "scripts": {
-    "test": "npm --prefix worker test",
-    "typecheck": "npm --prefix worker run typecheck"
+    "test": "npm --prefix server test",
+    "typecheck": "npm --prefix server run typecheck"
   }
 }

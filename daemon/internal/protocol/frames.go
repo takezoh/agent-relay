@@ -1,5 +1,5 @@
 // Package protocol holds the frames exchanged with the Worker's Durable
-// Object. The shapes mirror worker/src/durable-object.js; the Worker is the
+// Object. The shapes mirror server/src/durable-object.ts; the Worker is the
 // authority for message state, so this package only encodes and decodes.
 package protocol
 

@@ -152,7 +152,7 @@ Register-ScheduledTask -TaskName "MuseOrcaBridge" -Action $action -Trigger $trig
 
 ## Worker と共有するフレーム
 
-`worker/src/durable-object.ts` と同じ。詳細は `internal/protocol/frames.go`。
+`server/src/durable-object.ts` と同じ。詳細は `internal/protocol/frames.go`。
 
 ```text
 daemon → Worker  {"type":"hello","protocol":1,"device":{…},"bots":[{bot_id,name,specialty,paused}]}
@@ -289,5 +289,5 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
 - **mailbox の消費**: `--peek` で読むため、返信は Orca 側に残る。消費（`--ack` 等）
   の要否は未確認。
 - **二重実装の禁止**: Node 版（`src/`, `test/`, `package.json`）は削除済み。
-  ルートの `package.json` の `npm test` は `npm --prefix worker test`（Worker 側の vitest）を
+  ルートの `package.json` の `npm test` は `npm --prefix server test`（server 側の vitest）を
   呼ぶだけ。Daemon のテストは `cd daemon && go test ./...`。
