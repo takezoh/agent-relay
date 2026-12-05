@@ -19,7 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
 // Errors that stop the reconnect loop.
@@ -54,9 +54,9 @@ type Options struct {
 	URL     string
 	Headers http.Header
 	// Hello builds the frame sent immediately after each open.
-	Hello func(ctx context.Context) (protocol.Hello, error)
+	Hello func(ctx context.Context) (wire.Hello, error)
 	// OnFrame handles one inbound frame and may return a frame to answer with.
-	OnFrame func(ctx context.Context, frame protocol.Inbound) (any, error)
+	OnFrame func(ctx context.Context, frame wire.Inbound) (any, error)
 
 	Heartbeat    time.Duration
 	PingTimeout  time.Duration
@@ -305,7 +305,7 @@ func (c *Client) readLoop(ctx context.Context, conn Conn) error {
 			}
 			return fmt.Errorf("read: %w", err)
 		}
-		var frame protocol.Inbound
+		var frame wire.Inbound
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			c.log("ignoring frame that is not JSON: %v", err)
 			continue

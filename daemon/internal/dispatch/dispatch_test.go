@@ -10,7 +10,7 @@ import (
 
 	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
 const (
@@ -47,11 +47,11 @@ func newEngine(t *testing.T, sender *fakeSender) *Engine {
 	}
 }
 
-func dispatchFrame(id string) protocol.Inbound {
-	return protocol.Inbound{
-		Type:    protocol.TypeDispatch,
+func dispatchFrame(id string) wire.Inbound {
+	return wire.Inbound{
+		Type:    wire.TypeDispatch,
 		Attempt: 1,
-		Message: &protocol.Message{
+		Message: &wire.Message{
 			MessageID: id,
 			BotID:     botID,
 			Subject:   "CI is red",
@@ -209,11 +209,11 @@ func TestResolveFailureNacksWithoutSending(t *testing.T) {
 
 func TestMissingMessageIDAndNonDispatchFrames(t *testing.T) {
 	engine := newEngine(t, &fakeSender{})
-	bad := protocol.Inbound{Type: protocol.TypeDispatch, Message: &protocol.Message{Body: "x"}}
+	bad := wire.Inbound{Type: wire.TypeDispatch, Message: &wire.Message{Body: "x"}}
 	if out := engine.HandleDispatch(context.Background(), bad); out.Nack == nil || out.Nack.Code != "invalid_frame" {
 		t.Fatalf("expected invalid_frame: %+v", out)
 	}
-	if out := engine.HandleDispatch(context.Background(), protocol.Inbound{Type: "ping"}); out.Frame != nil {
+	if out := engine.HandleDispatch(context.Background(), wire.Inbound{Type: "ping"}); out.Frame != nil {
 		t.Fatalf("non-dispatch frames must be ignored: %+v", out)
 	}
 }
@@ -406,8 +406,8 @@ func TestPollRepliesRecordsAndReports(t *testing.T) {
 		{ID: "msg_unrelated", Body: "other", RequestID: "msg_ffff"},
 		{ID: "msg_5d74b9d681cb", Body: "the answer", FromHandle: "orca_session_id:abc", RequestID: orcaID},
 	}}
-	var sent []protocol.Reply
-	send := func(reply protocol.Reply) error {
+	var sent []wire.Reply
+	send := func(reply wire.Reply) error {
 		sent = append(sent, reply)
 		return nil
 	}

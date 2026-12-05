@@ -1,0 +1,7 @@
+{
+  "type": "welcome",
+  "protocol": 1,
+  "device_id": "stub:test-client-id",
+  "queued": 0,
+  "bots": 1
+}

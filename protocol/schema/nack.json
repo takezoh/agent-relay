@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "nack",
+  "description": "daemon -> router. This attempt did not deliver the message. `reason` is for humans, `code` is the stable classification the daemon chose (empty_body, bot_not_found, in_flight, unknown_outcome, ...).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "message_id", "reason", "code"],
+  "properties": {
+    "type": { "const": "nack" },
+    "message_id": { "type": "string", "pattern": "^msg_[0-9a-fA-F]{12,}$" },
+    "reason": { "type": "string" },
+    "code": { "type": "string" }
+  }
+}

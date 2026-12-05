@@ -1,0 +1,13 @@
+{
+  "type": "dispatch",
+  "message": {
+    "message_id": "msg_0123456789ab",
+    "bot_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
+    "bot_name": "Developer",
+    "subject": "PR",
+    "body": "please review",
+    "reply_to": null,
+    "created_at": "2026-12-06T12:00:00.000Z"
+  },
+  "attempt": 1
+}

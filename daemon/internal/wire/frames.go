@@ -1,0 +1,156 @@
+// Package wire holds the Go types for the frames exchanged with the Worker's
+// Durable Object. It encodes and decodes only; the contract itself (JSON
+// Schema and fixtures, shared with the TypeScript parser) lives in
+// `protocol/` at the repository root.
+//
+// Each type below is the Go half of one schema file; the mapping is one to one:
+//
+//	Hello  <-> protocol/schema/hello.json     (daemon -> router)
+//	Ack    <-> protocol/schema/ack.json       (daemon -> router, two stages)
+//	Nack   <-> protocol/schema/nack.json      (daemon -> router)
+//	Reply  <-> protocol/schema/reply.json     (daemon -> router)
+//	Inbound is the union of the router -> daemon frames:
+//	           protocol/schema/{welcome,dispatch,ack_recorded,pong,error}.json
+//
+// The Worker is the authority for message state, so this package never decides
+// transitions; it only says what the daemon sends and what it can read.
+package wire
+
+const (
+	// Version is the protocol revision advertised in `hello`. Its single
+	// source of truth is the `protocol/version` file; TestVersionMatchesFile
+	// keeps the two in step, and hello's schema pins the same value.
+	Version = 1
+
+	TypeHello    = "hello"
+	TypeDispatch = "dispatch"
+	TypeAck      = "ack"
+	TypeNack     = "nack"
+	TypeReply    = "reply"
+)
+
+// Ack stages. `daemon` means the daemon took the dispatch into its outbox;
+// `orca` means the Orca CLI returned a messageId for `orchestration send`.
+const (
+	StageDaemon = "daemon"
+	StageOrca   = "orca"
+)
+
+// Device describes who is connecting. The Durable Object decides the device id
+// from the verified Service Token, not from this label; ClientID here is the
+// token's client id so the operator can recognise the connection.
+type Device struct {
+	ClientID      string `json:"client_id"`
+	Name          string `json:"name"`
+	Platform      string `json:"platform"`
+	DaemonVersion string `json:"daemon_version"`
+}
+
+// Bot is one entry of the `orca bot list --json` snapshot.
+type Bot struct {
+	BotID     string `json:"bot_id"`
+	Name      string `json:"name"`
+	Specialty string `json:"specialty,omitempty"`
+	Paused    bool   `json:"paused,omitempty"`
+}
+
+// Hello is sent once per connection, immediately after the socket opens.
+type Hello struct {
+	Type     string `json:"type"`
+	Protocol int    `json:"protocol"`
+	Device   Device `json:"device"`
+	Bots     []Bot  `json:"bots"`
+}
+
+// NewHello builds a hello frame with the current protocol version.
+func NewHello(device Device, bots []Bot) Hello {
+	if bots == nil {
+		bots = []Bot{}
+	}
+	return Hello{Type: TypeHello, Protocol: Version, Device: device, Bots: bots}
+}
+
+// Message is the dispatch payload. CreatedAt is carried by the Worker but the
+// daemon does not use it; it is declared so the Go type stays one to one with
+// protocol/schema/dispatch.json. IdempotencyKey is optional on the wire today
+// (the Worker does not send it): when absent the message id stands in for it.
+type Message struct {
+	MessageID      string `json:"message_id"`
+	BotID          string `json:"bot_id,omitempty"`
+	BotName        string `json:"bot_name,omitempty"`
+	Subject        string `json:"subject,omitempty"`
+	Body           string `json:"body"`
+	ReplyTo        string `json:"reply_to,omitempty"`
+	CreatedAt      string `json:"created_at,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+}
+
+// Inbound is the union of frames the Worker can send. Unknown types keep an
+// empty payload; the caller decides whether that is an error.
+type Inbound struct {
+	Type    string   `json:"type"`
+	Message *Message `json:"message,omitempty"`
+	Attempt int      `json:"attempt,omitempty"`
+	Code    string   `json:"code,omitempty"`
+	Got     string   `json:"got,omitempty"`
+}
+
+// Ack confirms the daemon's progress on one message, in two stages:
+//
+//	{"type":"ack","stage":"daemon","message_id":"msg_…"}
+//	{"type":"ack","stage":"orca","message_id":"msg_…","orca_message_id":"msg_…","request_id":"msg_…"}
+//
+// A daemon-stage ack must not carry orca_message_id: nothing has been sent yet.
+// OrcaMessageID becomes the reply's requestId (design F4/F9); RequestID repeats
+// it for the daemon's own readers and is optional in the schema.
+type Ack struct {
+	Type          string `json:"type"`
+	Stage         string `json:"stage"`
+	MessageID     string `json:"message_id"`
+	OrcaMessageID string `json:"orca_message_id,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
+}
+
+// NewDaemonAck builds the receipt ack: the daemon took the dispatch into its
+// outbox, before the Orca CLI runs.
+func NewDaemonAck(messageID string) Ack {
+	return Ack{Type: TypeAck, Stage: StageDaemon, MessageID: messageID}
+}
+
+// NewAck builds the Orca-stage ack: the CLI accepted the send.
+func NewAck(messageID, orcaMessageID string) Ack {
+	return Ack{
+		Type:          TypeAck,
+		Stage:         StageOrca,
+		MessageID:     messageID,
+		OrcaMessageID: orcaMessageID,
+		RequestID:     orcaMessageID,
+	}
+}
+
+// Nack reports that this attempt did not deliver the message.
+type Nack struct {
+	Type      string `json:"type"`
+	MessageID string `json:"message_id"`
+	Reason    string `json:"reason"`
+	Code      string `json:"code"`
+}
+
+// NewNack builds a nack frame.
+func NewNack(messageID, reason, code string) Nack {
+	return Nack{Type: TypeNack, MessageID: messageID, Reason: reason, Code: code}
+}
+
+// Reply carries a bot's answer back to the Worker.
+type Reply struct {
+	Type          string `json:"type"`
+	RequestID     string `json:"request_id"`
+	OrcaMessageID string `json:"orca_message_id"`
+	Body          string `json:"body"`
+	FromHandle    string `json:"from_handle"`
+}
+
+// NewReply builds a reply frame.
+func NewReply(requestID, orcaMessageID, body, fromHandle string) Reply {
+	return Reply{Type: TypeReply, RequestID: requestID, OrcaMessageID: orcaMessageID, Body: body, FromHandle: fromHandle}
+}

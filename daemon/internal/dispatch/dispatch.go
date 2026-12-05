@@ -20,7 +20,7 @@ import (
 
 	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
 // State is a local message state. It is a subset of the Worker's states plus
@@ -141,12 +141,12 @@ func (r *Record) Clone() *Record {
 
 // Outcome is what the engine produced for one dispatch frame.
 type Outcome struct {
-	// Frame is the protocol frame to send back (protocol.Ack or
-	// protocol.Nack), or nil when the frame was ignored.
+	// Frame is the protocol frame to send back (wire.Ack or
+	// wire.Nack), or nil when the frame was ignored.
 	Frame any
 	// Ack and Nack are typed views of Frame.
-	Ack  *protocol.Ack
-	Nack *protocol.Nack
+	Ack  *wire.Ack
+	Nack *wire.Nack
 	// DryRunArgs is set instead of sending when the engine is in dry-run mode.
 	DryRunArgs []string
 	// Record is the stored record after handling.
@@ -189,14 +189,14 @@ func (e *Engine) now() time.Time {
 
 // HandleDispatch validates one `dispatch` frame, resolves the recipient anew,
 // sends it through Orca and returns the frame to answer with.
-func (e *Engine) HandleDispatch(ctx context.Context, frame protocol.Inbound) Outcome {
-	if frame.Type != protocol.TypeDispatch {
+func (e *Engine) HandleDispatch(ctx context.Context, frame wire.Inbound) Outcome {
+	if frame.Type != wire.TypeDispatch {
 		return Outcome{}
 	}
 	if e.Store == nil {
 		return nackOutcome("", "daemon has no outbox", "internal_error")
 	}
-	msg := protocol.Message{}
+	msg := wire.Message{}
 	if frame.Message != nil {
 		msg = *frame.Message
 	}
@@ -211,7 +211,7 @@ func (e *Engine) HandleDispatch(ctx context.Context, frame protocol.Inbound) Out
 		case StateDelivered, StateReplyReceived:
 			// Already sent: repeat the ack so the Worker can move on. This is
 			// the duplicate-prevention path and it survives a restart.
-			ack := protocol.NewAck(messageID, existing.OrcaMessageID)
+			ack := wire.NewAck(messageID, existing.OrcaMessageID)
 			return Outcome{Frame: ack, Ack: &ack, Record: existing, Duplicate: true}
 		case StateSending:
 			return nackOutcome(messageID, "another attempt for this message is in flight", "in_flight")
@@ -293,7 +293,7 @@ func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
 		if err := Transition(rec, StateDelivered, now); err != nil {
 			return nackOutcome(rec.MessageID, err.Error(), "illegal_transition")
 		}
-		ack := protocol.NewAck(rec.MessageID, rec.OrcaMessageID)
+		ack := wire.NewAck(rec.MessageID, rec.OrcaMessageID)
 		out := Outcome{Frame: ack, Ack: &ack, Record: rec}
 		out.Err = e.persist(rec)
 		return out
@@ -396,14 +396,14 @@ func (e *Engine) persist(rec *Record) error {
 }
 
 func (e *Engine) persistNack(rec *Record, reason, code string) Outcome {
-	n := protocol.NewNack(rec.MessageID, reason, code)
+	n := wire.NewNack(rec.MessageID, reason, code)
 	out := Outcome{Frame: n, Nack: &n, Record: rec}
 	out.Err = e.persist(rec)
 	return out
 }
 
 func nackOutcome(messageID, reason, code string) Outcome {
-	n := protocol.NewNack(messageID, reason, code)
+	n := wire.NewNack(messageID, reason, code)
 	return Outcome{Frame: n, Nack: &n}
 }
 

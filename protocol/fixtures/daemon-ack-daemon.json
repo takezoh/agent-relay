@@ -1,0 +1,5 @@
+{
+  "type": "ack",
+  "stage": "daemon",
+  "message_id": "msg_0123456789ab"
+}

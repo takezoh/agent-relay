@@ -1,0 +1,102 @@
+# protocol — Worker ↔ Daemon のワイヤ契約
+
+Daemon（Go）と Worker の Durable Object（TypeScript）が 1 本の WebSocket で
+やりとりするフレームの契約。**言語非依存**に保つ: 正はこのディレクトリの JSON
+Schema と fixtures で、Go の型は `daemon/internal/wire/`、TypeScript の型と
+パーサは `server/src/protocol.ts` が持つ。
+
+置き場の判断: これは現在有効な契約（実装を拘束する）であって変更の履歴ではない
+ので、`docs/design/*`（日付入りの検証記録）ではなく契約の隣に置く。設計判断の
+履歴は `docs/design/` に残す。
+
+## 版
+
+版は `protocol/version` の 1 つの値だけ（現在 `1`）。
+
+| 参照する側 | 揃え方 |
+|---|---|
+| schema | `hello.protocol` / `welcome.protocol` を `const: 1` で固定 |
+| Daemon | `wire.Version`（`hello.protocol` に入る）。`TestVersionMatchesFile` が `protocol/version` と一致することを検査 |
+| Worker | `server/test/protocol.spec.ts` が `protocol/version` を読み、fixture の `hello.protocol` と一致することを検査 |
+
+版を上げるときは `protocol/version` と schema の `const` を同時に直す
+（片方だけだと Go か TypeScript のテストが落ちる）。
+
+## ファイル
+
+```text
+protocol/
+  version                 版（1 つの整数）
+  schema/*.json           JSON Schema draft 2020-12。全フレームが additionalProperties: false
+  fixtures/daemon-*.json  daemon → router の実例（Worker のパーサに通す）
+  fixtures/worker-*.json  router → daemon の実例（現状のテストは daemon-* だけを読む）
+  README.md               この文書（版・フレーム一覧・ack の意味）
+```
+
+fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）。ファイル名の
+`daemon-` / `worker-` は送信側を表す。
+
+## フレーム一覧
+
+| フレーム | 送信側 | 必須項目 | 意味 |
+|---|---|---|---|
+| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意） | 接続のたびに 1 回。版と Bot snapshot |
+| `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | Daemon が dispatch を受け取った（CLI 実行前） |
+| `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id`（`request_id` は同じ値の重複で任意） | Orca CLI が受理し messageId を返した＝Bot が持った |
+| `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | この試行では届かなかった |
+| `reply` | daemon → router | `type`, `request_id`, `orca_message_id`, `body`, `from_handle` | Bot の返信（`request_id` は元メッセージの id） |
+| `ping` | daemon → router | `type` | router が `pong` を返す。現 Daemon は WS の制御 ping を使うため送らない |
+| `welcome` | router → daemon | `type`, `protocol`, `device_id`, `queued`, `bots` | `hello` 後の受付と、待っていた件数 |
+| `dispatch` | router → daemon | `type`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | 1 メッセージの配送（`attempt` は 1 始まり） |
+| `ack_recorded` | router → daemon | `type`, `stage`, `message_id`, `state` | ack / nack を適用した結果の状態 |
+| `pong` | router → daemon | `type` | `ping` への応答 |
+| `error` | router → daemon | `type`, `code`, `message` | 直前のフレームを使えなかった |
+
+`message_id` / `request_id` は `msg_` + 16 進 12 文字以上
+（`server/src/core/idempotency.ts` の `MESSAGE_ID_PATTERN`）。Daemon は受け取った
+値をそのまま返す。
+
+## ack の `stage`（3 段階のうち Daemon と Orca）
+
+ACK は 3 段階を区別する。Router 受付は `send_message` の応答（＝行の永続化）で
+フレームではない。Daemon が送るのは残り 2 つで、`stage` は必須。
+
+| stage | 何を意味するか | router 側の状態 |
+|---|---|---|
+| `daemon` | Daemon が dispatch を受け取り、この試行を始めた。まだ CLI を実行していない | `dispatching` のまま（`acks.daemon_at` を記録） |
+| `orca` | `orca orchestration send` が messageId を返した＝Bot がメッセージを持った。Bot の処理完了ではない | `delivered`（`orca_message_id` と `acks.orca_at` を記録） |
+
+- 順序: 同一ソケットで `stage=daemon` → `stage=orca`。`stage=daemon` は CLI 実行前、
+  `stage=orca` は CLI の結果受領後。`daemon` の後の `daemon`、`orca` の後の
+  `daemon` は router が不正遷移として `error`（`illegal_transition`）にする。
+- `stage=daemon` を送れなかった場合（ソケット断）: Daemon は CLI を実行せず、その
+  試行を中止する（同じメッセージを二重に送らない）。Worker 側の行は
+  `dispatching` のまま残る。
+- CLI が即座に失敗した場合: `stage=daemon` → `nack` の順。`stage=orca` は送らない。
+- Daemon の outbox への永続化は試行の最後（既存挙動）。`stage=daemon` はその前の
+  受領を示す。
+- `stage` が無い ack は router が `bad_frame` で捨てる。旧 Daemon はこれを送って
+  いたため、実接続では全 ACK が捨てられ、Daemon は `delivered`、Worker は
+  `dispatching` のまま TTL で `expired` になっていた（C-1）。
+
+## 両実装の突き合わせ
+
+| 検査 | 場所 | 何を見るか |
+|---|---|---|
+| Go | `daemon/internal/wire/schema_test.go` | Daemon が生成する `hello` / `ack`（両 stage）/ `nack` / `reply` が `protocol/schema` に適合する。`daemon-*.json` が Go の型で往復する（未知フィールドが無い） |
+| TypeScript | `server/test/protocol.spec.ts` | `daemon-*.json` が `parseDaemonFrame` を通り `bad_frame` にならない。stage 付き ack が読め、stage 無し ack が `bad_frame` になる |
+
+```sh
+go test -count=1 ./...
+cd server && npm test && npm run typecheck
+```
+
+契約を変えるときは schema → fixtures → 両実装 → 上記 2 本の順。片側だけ直すと
+どちらかが落ちる。
+
+## この契約に含めないもの（Step 8 以降の別 change）
+
+`acknowledge` / `unread_only` / `cursor` / `refresh` / `stale` / `observed_at`、
+`retryable` / `unknown` の語彙、ACK loss の再送、dispatch payload の `version` /
+`expiry`、Remote principal と Device の認可分離。いずれも schema を先に更新して
+から両実装を直す。

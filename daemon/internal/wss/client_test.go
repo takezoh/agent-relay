@@ -16,7 +16,7 @@ import (
 
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
 // testServer is a WebSocket endpoint that counts connections and pings.
@@ -58,8 +58,8 @@ func (ts *testServer) wsURL() string {
 	return "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/device"
 }
 
-func testHello() protocol.Hello {
-	return protocol.NewHello(protocol.Device{ClientID: "id", Name: "test-device", Platform: "linux", DaemonVersion: "test"}, []protocol.Bot{{BotID: "b-1", Name: "Developer"}})
+func testHello() wire.Hello {
+	return wire.NewHello(wire.Device{ClientID: "id", Name: "test-device", Platform: "linux", DaemonVersion: "test"}, []wire.Bot{{BotID: "b-1", Name: "Developer"}})
 }
 
 func readFrame(t *testing.T, conn *websocket.Conn) (map[string]any, error) {
@@ -93,7 +93,7 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, what string)
 }
 
 func TestHelloAndAckRoundTrip(t *testing.T) {
-	acked := make(chan protocol.Ack, 1)
+	acked := make(chan wire.Ack, 1)
 	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
 		hello, err := readFrame(t, conn)
 		if err != nil {
@@ -104,7 +104,7 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 			t.Errorf("first frame type = %v", hello["type"])
 			return
 		}
-		if got := int(hello["protocol"].(float64)); got != protocol.Version {
+		if got := int(hello["protocol"].(float64)); got != wire.Version {
 			t.Errorf("protocol = %d", got)
 		}
 		device := hello["device"].(map[string]any)
@@ -116,7 +116,7 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 			t.Errorf("bots = %v", bots)
 		}
 
-		frame := protocol.Inbound{Type: protocol.TypeDispatch, Message: &protocol.Message{MessageID: "msg_1", BotID: "b-1", Body: "hi"}}
+		frame := wire.Inbound{Type: wire.TypeDispatch, Message: &wire.Message{MessageID: "msg_1", BotID: "b-1", Body: "hi"}}
 		raw, _ := json.Marshal(frame)
 		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 			t.Errorf("write dispatch: %v", err)
@@ -127,7 +127,7 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 			t.Errorf("read ack: %v", err)
 			return
 		}
-		var ack protocol.Ack
+		var ack wire.Ack
 		raw, _ = json.Marshal(reply)
 		if err := json.Unmarshal(raw, &ack); err != nil {
 			t.Errorf("ack decode: %v", err)
@@ -140,15 +140,15 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 	defer cancel()
 	client, err := New(Options{
 		URL:       server.wsURL(),
-		Hello:     func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour, // not under test here
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  20 * time.Millisecond,
-		OnFrame: func(_ context.Context, frame protocol.Inbound) (any, error) {
-			if frame.Type != protocol.TypeDispatch || frame.Message == nil {
+		OnFrame: func(_ context.Context, frame wire.Inbound) (any, error) {
+			if frame.Type != wire.TypeDispatch || frame.Message == nil {
 				t.Errorf("unexpected frame %+v", frame)
 			}
-			return protocol.NewAck(frame.Message.MessageID, "msg_orca_1"), nil
+			return wire.NewAck(frame.Message.MessageID, "msg_orca_1"), nil
 		},
 	})
 	if err != nil {
@@ -192,7 +192,7 @@ func TestReconnectAfterServerCloses(t *testing.T) {
 	defer cancel()
 	client, err := New(Options{
 		URL:       server.wsURL(),
-		Hello:     func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour,
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  20 * time.Millisecond,
@@ -223,7 +223,7 @@ func TestHeartbeatPings(t *testing.T) {
 	defer cancel()
 	client, err := New(Options{
 		URL:       server.wsURL(),
-		Hello:     func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: 20 * time.Millisecond,
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  20 * time.Millisecond,
@@ -252,7 +252,7 @@ func TestUnauthorizedStopsWithoutRetrying(t *testing.T) {
 
 	client, err := New(Options{
 		URL:       "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/device",
-		Hello:     func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour,
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  10 * time.Millisecond,
@@ -296,12 +296,12 @@ func TestBackoffGrowsAndCaps(t *testing.T) {
 func TestSendWithoutConnection(t *testing.T) {
 	client, err := New(Options{
 		URL:   "ws://127.0.0.1:1/ws/device",
-		Hello: func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello: func(context.Context) (wire.Hello, error) { return testHello(), nil },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Send(protocol.NewAck("a", "b")); !errors.Is(err, ErrNotConnected) {
+	if err := client.Send(wire.NewAck("a", "b")); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("Send = %v, want ErrNotConnected", err)
 	}
 }
@@ -309,12 +309,12 @@ func TestSendWithoutConnection(t *testing.T) {
 // TestDispatchDedupeOverSocket wires the real client to the real dispatch
 // engine and sends the same dispatch frame twice: one Orca send, two acks.
 func TestDispatchDedupeOverSocket(t *testing.T) {
-	acks := make(chan protocol.Ack, 4)
+	acks := make(chan wire.Ack, 4)
 	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
 		if _, err := readFrame(t, conn); err != nil {
 			return
 		}
-		frame := protocol.Inbound{Type: protocol.TypeDispatch, Attempt: 1, Message: &protocol.Message{
+		frame := wire.Inbound{Type: wire.TypeDispatch, Attempt: 1, Message: &wire.Message{
 			MessageID: "msg_dup", BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Body: "hello",
 		}}
 		raw, _ := json.Marshal(frame)
@@ -326,7 +326,7 @@ func TestDispatchDedupeOverSocket(t *testing.T) {
 			if err != nil {
 				return
 			}
-			var ack protocol.Ack
+			var ack wire.Ack
 			body, _ := json.Marshal(reply)
 			if err := json.Unmarshal(body, &ack); err != nil {
 				return
@@ -351,11 +351,11 @@ func TestDispatchDedupeOverSocket(t *testing.T) {
 	defer cancel()
 	client, err := New(Options{
 		URL:       server.wsURL(),
-		Hello:     func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour,
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  20 * time.Millisecond,
-		OnFrame: func(ctx context.Context, frame protocol.Inbound) (any, error) {
+		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
 			out := engine.HandleDispatch(ctx, frame)
 			return out.Frame, nil
 		},
@@ -365,7 +365,7 @@ func TestDispatchDedupeOverSocket(t *testing.T) {
 	}
 	go func() { _ = client.Run(ctx) }()
 
-	var got []protocol.Ack
+	var got []wire.Ack
 	for i := 0; i < 2; i++ {
 		select {
 		case ack := <-acks:
@@ -407,7 +407,7 @@ func TestHeadersAreSentToTheServer(t *testing.T) {
 	client, err := New(Options{
 		URL:       "ws" + strings.TrimPrefix(plain.URL, "http") + "/ws/device",
 		Headers:   http.Header{"CF-Access-Client-Id": []string{"the-id"}, "CF-Access-Client-Secret": []string{"the-secret"}},
-		Hello:     func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour,
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  10 * time.Millisecond,
@@ -438,7 +438,7 @@ func TestRetryAfterNackSendsExactlyTwice(t *testing.T) {
 		if _, err := readFrame(t, conn); err != nil {
 			return
 		}
-		frame := protocol.Inbound{Type: protocol.TypeDispatch, Attempt: 1, Message: &protocol.Message{
+		frame := wire.Inbound{Type: wire.TypeDispatch, Attempt: 1, Message: &wire.Message{
 			MessageID: "msg_retry", BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Body: "hello",
 		}}
 		raw, _ := json.Marshal(frame)
@@ -472,11 +472,11 @@ func TestRetryAfterNackSendsExactlyTwice(t *testing.T) {
 	defer cancel()
 	client, err := New(Options{
 		URL:       server.wsURL(),
-		Hello:     func(context.Context) (protocol.Hello, error) { return testHello(), nil },
+		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour,
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  20 * time.Millisecond,
-		OnFrame: func(ctx context.Context, frame protocol.Inbound) (any, error) {
+		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
 			return engine.HandleDispatch(ctx, frame).Frame, nil
 		},
 	})

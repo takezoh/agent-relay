@@ -1,0 +1,222 @@
+package wire
+
+// Contract tests: the frames this package produces must match the JSON Schema
+// in protocol/schema, and the shared fixtures must decode into these types and
+// encode back to the same JSON. The TypeScript side runs the same fixtures
+// through its parser (server/test/protocol.spec.ts), so a shape change that
+// only one side makes fails a test instead of a live connection.
+//
+// The schema and fixtures are the contract; when they change, this package
+// changes with them.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/jsonschema-go/jsonschema"
+)
+
+const protocolDir = "../../../protocol"
+
+const (
+	fixtureMessageID = "msg_0123456789ab"
+	fixtureOrcaID    = "msg_0219ae473770"
+)
+
+func loadSchema(t *testing.T, name string) *jsonschema.Resolved {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(protocolDir, "schema", name))
+	if err != nil {
+		t.Fatalf("read schema %s: %v", name, err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("parse schema %s: %v", name, err)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		t.Fatalf("resolve schema %s: %v", name, err)
+	}
+	return resolved
+}
+
+// asJSON turns a Go value into the generic JSON value the validator expects.
+func asJSON(t *testing.T, value any) any {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal %T: %v", value, err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal %T: %v", value, err)
+	}
+	return out
+}
+
+func validate(t *testing.T, schemaName string, value any) {
+	t.Helper()
+	instance := asJSON(t, value)
+	if err := loadSchema(t, schemaName).Validate(instance); err != nil {
+		t.Errorf("%T does not match protocol/schema/%s: %v\nframe: %s", value, schemaName, err, mustJSON(t, instance))
+	}
+}
+
+func mustJSON(t *testing.T, value any) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "<unencodable>"
+	}
+	return string(raw)
+}
+
+// TestGeneratedFramesMatchSchema covers every frame the daemon can produce,
+// including both ack stages.
+func TestGeneratedFramesMatchSchema(t *testing.T) {
+	hello := NewHello(Device{
+		ClientID:      "4f1c2a7e9b3d5a60.access",
+		Name:          "studio-mac",
+		Platform:      "darwin/arm64",
+		DaemonVersion: "0.2.0",
+	}, []Bot{{BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer", Specialty: "coding", Paused: true}})
+
+	cases := []struct {
+		schema string
+		frame  any
+	}{
+		{"hello.json", hello},
+		{"ack.json", NewDaemonAck(fixtureMessageID)},
+		{"ack.json", NewAck(fixtureMessageID, fixtureOrcaID)},
+		{"nack.json", NewNack(fixtureMessageID, "orca orchestration send timed out", "cli_timeout")},
+		{"reply.json", NewReply(fixtureMessageID, fixtureOrcaID, "LGTM", "orca_session_id:aaa")},
+	}
+	for _, tc := range cases {
+		validate(t, tc.schema, tc.frame)
+	}
+}
+
+// TestAckStagesStayDistinct pins the two shapes: a daemon-stage ack carries no
+// Orca id (nothing has been sent yet), and an Orca-stage ack carries one.
+func TestAckStagesStayDistinct(t *testing.T) {
+	daemonAck := asJSON(t, NewDaemonAck(fixtureMessageID)).(map[string]any)
+	if daemonAck["stage"] != StageDaemon {
+		t.Fatalf("daemon ack stage = %v", daemonAck["stage"])
+	}
+	if _, ok := daemonAck["orca_message_id"]; ok {
+		t.Fatalf("a daemon ack must not carry orca_message_id: %v", daemonAck)
+	}
+
+	orcaAck := asJSON(t, NewAck(fixtureMessageID, fixtureOrcaID)).(map[string]any)
+	if orcaAck["stage"] != StageOrca || orcaAck["orca_message_id"] != fixtureOrcaID {
+		t.Fatalf("orca ack = %v", orcaAck)
+	}
+}
+
+// TestVersionMatchesFile keeps hello's protocol field, the Go constant, and the
+// shared version file in step.
+func TestVersionMatchesFile(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(protocolDir, "version"))
+	if err != nil {
+		t.Fatalf("read protocol/version: %v", err)
+	}
+	fromFile, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("protocol/version is not an integer: %q", string(raw))
+	}
+	if fromFile != Version {
+		t.Fatalf("protocol/version = %d but wire.Version = %d", fromFile, Version)
+	}
+	if got := NewHello(Device{}, nil).Protocol; got != fromFile {
+		t.Fatalf("hello.protocol = %d but protocol/version = %d", got, fromFile)
+	}
+}
+
+// TestDaemonFixturesMatchSchema validates every daemon -> router fixture and
+// decodes it into the Go type, which must re-encode to the same JSON.
+func TestDaemonFixturesMatchSchema(t *testing.T) {
+	entries, err := os.ReadDir(filepath.Join(protocolDir, "fixtures"))
+	if err != nil {
+		t.Fatalf("read fixtures: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "daemon-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		seen[fixtureSchema(name)] = true
+		raw, err := os.ReadFile(filepath.Join(protocolDir, "fixtures", name))
+		if err != nil {
+			t.Fatalf("read fixture %s: %v", name, err)
+		}
+		var instance any
+		if err := json.Unmarshal(raw, &instance); err != nil {
+			t.Fatalf("fixture %s is not JSON: %v", name, err)
+		}
+		schemaName := fixtureSchema(name)
+		if err := loadSchema(t, schemaName).Validate(instance); err != nil {
+			t.Errorf("fixture %s does not match protocol/schema/%s: %v", name, schemaName, err)
+			continue
+		}
+		decoded := decodeDaemonFrame(t, name, raw)
+		if got := asJSON(t, decoded); !reflect.DeepEqual(got, instance) {
+			t.Errorf("fixture %s does not round-trip through %T:\n got: %s\nwant: %s", name, decoded, mustJSON(t, got), mustJSON(t, instance))
+		}
+	}
+	// A fixture disappearing is a contract change too.
+	for _, want := range []string{"ack.json", "hello.json", "nack.json", "reply.json"} {
+		if !seen[want] {
+			t.Errorf("no daemon fixture for protocol/schema/%s", want)
+		}
+	}
+}
+
+// fixtureSchema maps a fixture file name to the schema it demonstrates:
+// daemon-ack-daemon.json and daemon-ack-orca.json are the two ack stages.
+func fixtureSchema(name string) string {
+	base := strings.TrimSuffix(strings.TrimPrefix(name, "daemon-"), ".json")
+	switch base {
+	case "ack-daemon", "ack-orca":
+		return "ack.json"
+	default:
+		return base + ".json"
+	}
+}
+
+// decodeDaemonFrame parses a fixture with the type the daemon would use for
+// that frame, so a field the Go type does not know is caught by the round-trip
+// comparison above.
+func decodeDaemonFrame(t *testing.T, name string, raw []byte) any {
+	t.Helper()
+	var probe struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		t.Fatalf("fixture %s: %v", name, err)
+	}
+	var target any
+	switch probe.Type {
+	case TypeHello:
+		target = &Hello{}
+	case TypeAck:
+		target = &Ack{}
+	case TypeNack:
+		target = &Nack{}
+	case TypeReply:
+		target = &Reply{}
+	case "ping", "pong":
+		target = &Inbound{}
+	default:
+		t.Fatalf("fixture %s has an unexpected type %q", name, probe.Type)
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		t.Fatalf("fixture %s does not decode: %v", name, err)
+	}
+	return target
+}

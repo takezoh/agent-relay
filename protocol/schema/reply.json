@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "reply",
+  "description": "daemon -> router. A bot's answer to a message the daemon delivered. `request_id` is the relay message id the answer belongs to; `orca_message_id` is the Orca message id of the answer itself.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "request_id", "orca_message_id", "body", "from_handle"],
+  "properties": {
+    "type": { "const": "reply" },
+    "request_id": { "type": "string", "pattern": "^msg_[0-9a-fA-F]{12,}$" },
+    "orca_message_id": { "type": "string" },
+    "body": { "type": "string" },
+    "from_handle": { "type": "string" }
+  }
+}

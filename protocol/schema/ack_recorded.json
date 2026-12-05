@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ack_recorded",
+  "description": "router -> daemon. Confirms that one ack (or nack) was applied and reports the state the record moved to. `stage` mirrors the ack stage the daemon sent; a nack is reported as stage=daemon.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "stage", "message_id", "state"],
+  "properties": {
+    "type": { "const": "ack_recorded" },
+    "stage": { "enum": ["daemon", "orca"] },
+    "message_id": { "type": "string", "pattern": "^msg_[0-9a-fA-F]{12,}$" },
+    "state": { "type": "string" }
+  }
+}

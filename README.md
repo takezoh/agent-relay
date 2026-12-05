@@ -27,8 +27,9 @@ daemon/   デバイスに 1 つ。LLM を持たない（Go、単一バイナリ�
    ├─ internal/localmcp/   127.0.0.1 限定の MCP サーバー（send_message）
    ├─ internal/dispatch/   状態機械・ファイル永続 outbox・返信の requestId 照合
    ├─ internal/device/     bot:<UUID> の解決（配送時に再解決）
-   └─ internal/protocol/   Worker と共有するフレーム
+   └─ internal/wire/       Worker と共有するフレームの型（契約は protocol/）
 adapters/orca/   daemon が使う Orca CLI アダプタ。daemon/internal へは依存しない
+protocol/        Worker ↔ Daemon の契約（JSON Schema / fixtures / version）。言語非依存
         ▼
 Orca Runtime（Bot の一覧・受信・実行の正本）
 ```

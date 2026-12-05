@@ -126,31 +126,35 @@ ACK は 3 段階を区別する（`acks.router_at` / `acks.daemon_at` / `acks.or
 Daemon には `{"type":"error","code":"illegal_transition"}` を返す。終端状態からは出られない。
 定義の正は `src/core/state.ts` の `TRANSITIONS`。
 
-## Daemon ↔ Router のフレーム（JSON 1 フレーム 1 メッセージ）
+## Daemon ↔ Worker のフレーム（契約の正は `protocol/`）
 
-Daemon → Router:
+同じ表を `protocol/README.md` に置いている（schema と fixtures もそこ）。ここは
+その写しで、両側の README が食い違わないようにしている。Daemon 側の型は
+`daemon/internal/wire/frames.go`、Worker 側のパーサは `server/src/protocol.ts`。
 
-```text
-{"type":"hello","protocol":1,"device":{"name":"…","platform":"linux"},"bots":[{"bot_id":"<uuid>","name":"Developer","specialty":"coding"}]}
-{"type":"ack","stage":"daemon","message_id":"msg_…"}                                  # outbox に取った
-{"type":"ack","stage":"orca","message_id":"msg_…","orca_message_id":"msg_…"}          # CLI が受理した
-{"type":"nack","message_id":"msg_…","reason":"…"}
-{"type":"reply","request_id":"msg_…","orca_message_id":"msg_…","body":"…","from_handle":"…"}
-{"type":"ping"}
-```
+| フレーム | 送信側 | 必須項目 | 意味 |
+|---|---|---|---|
+| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意） | 接続のたびに 1 回。版と Bot snapshot |
+| `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | Daemon が dispatch を受け取った（CLI 実行前） |
+| `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id`（`request_id` は同じ値の重複で任意） | Orca CLI が受理し messageId を返した＝Bot が持った |
+| `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | この試行では届かなかった |
+| `reply` | daemon → router | `type`, `request_id`, `orca_message_id`, `body`, `from_handle` | Bot の返信（`request_id` は元メッセージの id） |
+| `ping` | daemon → router | `type` | router が `pong` を返す。現 Daemon は WS の制御 ping を使うため送らない |
+| `welcome` | router → daemon | `type`, `protocol`, `device_id`, `queued`, `bots` | `hello` 後の受付と、待っていた件数 |
+| `dispatch` | router → daemon | `type`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | 1 メッセージの配送（`attempt` は 1 始まり） |
+| `ack_recorded` | router → daemon | `type`, `stage`, `message_id`, `state` | ack / nack を適用した結果の状態 |
+| `pong` | router → daemon | `type` | `ping` への応答 |
+| `error` | router → daemon | `type`, `code`, `message` | 直前のフレームを使えなかった |
 
-Router → Daemon:
+`ack` の `stage` は必須。`daemon` = Daemon が受領（CLI 実行前）、`orca` = CLI が
+受理して messageId を返した。Daemon は同一ソケットで `daemon` → `orca` の順に送る。
+`stage` の無い ack は Worker が `bad_frame` で捨てる。
 
-```text
-{"type":"welcome","protocol":1,"device_id":"…","queued":0,"bots":2}
-{"type":"dispatch","message":{"message_id":"msg_…","bot_id":"…","bot_name":"…","subject":null,"body":"…","reply_to":null,"created_at":"…"},"attempt":1}
-{"type":"ack_recorded","stage":"daemon|orca","message_id":"msg_…","state":"…"}
-{"type":"pong"}
-{"type":"error","code":"bad_frame|unknown_frame|unknown_message|illegal_transition|router_error","message":"…"}
-```
+`hello` は接続のたびに 1 回だけ送るので、Bot の増減は Daemon が再接続したときに
+反映される。
 
-Device の同一性は WebSocket の tag / attachment（認証済み credential 由来）だけで決める。
-フレーム内の自己申告は使わない。
+Device の同一性は WebSocket の tag / attachment（認証済み credential 由来）だけで
+決める。フレーム内の自己申告（`hello.device`）は表示用。
 
 ## ローカルで動かす・テストする
 

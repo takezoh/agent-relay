@@ -17,7 +17,7 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 	"github.com/takezoh/agent-relay/daemon/internal/wss"
 )
 
@@ -158,7 +158,7 @@ func runCommand(args []string) error {
 		BaseDelay: cfg.ReconnectBase,
 		MaxDelay:  cfg.ReconnectMax,
 		Log:       logf,
-		Hello: func(ctx context.Context) (protocol.Hello, error) {
+		Hello: func(ctx context.Context) (wire.Hello, error) {
 			bots, err := resolver.Snapshot(ctx)
 			if err != nil {
 				// A broken bot list must not keep the socket down; the next
@@ -166,14 +166,14 @@ func runCommand(args []string) error {
 				logf("bot list failed during hello: %v", err)
 				bots = nil
 			}
-			return protocol.NewHello(protocol.Device{
+			return wire.NewHello(wire.Device{
 				ClientID:      cfg.Token.ClientID.Value(),
 				Name:          cfg.DeviceName,
 				Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 				DaemonVersion: Version,
 			}, device.Payload(bots)), nil
 		},
-		OnFrame: func(ctx context.Context, frame protocol.Inbound) (any, error) {
+		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
 			out := engine.HandleDispatch(ctx, frame)
 			if out.Err != nil {
 				logf("outbox write failed: %v", out.Err)
@@ -202,7 +202,7 @@ func runCommand(args []string) error {
 	if cfg.OrcaFrom != "" {
 		go func() {
 			err := dispatch.PollReplies(ctx, cli, engine, cfg.OrcaFrom,
-				func(reply protocol.Reply) error { return client.Send(reply) },
+				func(reply wire.Reply) error { return client.Send(reply) },
 				cfg.ReplyPoll, logf)
 			if err != nil && ctx.Err() == nil {
 				logf("reply polling stopped: %v", err)

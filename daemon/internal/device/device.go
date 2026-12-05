@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
 // Resolution errors. They are distinct so the Worker and the logs can tell a
@@ -143,10 +143,10 @@ func Resolve(bots []orca.Bot, botID, botName string) (orca.Bot, error) {
 }
 
 // Payload converts bots to the snapshot shape sent in `hello`.
-func Payload(bots []orca.Bot) []protocol.Bot {
-	out := make([]protocol.Bot, 0, len(bots))
+func Payload(bots []orca.Bot) []wire.Bot {
+	out := make([]wire.Bot, 0, len(bots))
 	for _, bot := range bots {
-		out = append(out, protocol.Bot{
+		out = append(out, wire.Bot{
 			BotID:     bot.ID,
 			Name:      bot.Name,
 			Specialty: bot.Specialty,

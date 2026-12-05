@@ -1,0 +1,6 @@
+{
+  "type": "ack_recorded",
+  "stage": "daemon",
+  "message_id": "msg_0123456789ab",
+  "state": "dispatching"
+}

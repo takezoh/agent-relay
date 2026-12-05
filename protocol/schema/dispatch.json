@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dispatch",
+  "description": "router -> daemon. One message for a bot on this device. `attempt` is 1-based and grows when the router retries. `idempotency_key` is not sent today; the daemon falls back to message_id.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "message", "attempt"],
+  "properties": {
+    "type": { "const": "dispatch" },
+    "attempt": { "type": "integer", "minimum": 1 },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["message_id", "bot_id", "bot_name", "subject", "body", "reply_to", "created_at"],
+      "properties": {
+        "message_id": { "type": "string", "pattern": "^msg_[0-9a-fA-F]{12,}$" },
+        "bot_id": { "type": "string" },
+        "bot_name": { "type": ["string", "null"] },
+        "subject": { "type": ["string", "null"] },
+        "body": { "type": "string" },
+        "reply_to": { "type": ["string", "null"] },
+        "created_at": { "type": "string" },
+        "idempotency_key": { "type": "string" }
+      }
+    }
+  }
+}

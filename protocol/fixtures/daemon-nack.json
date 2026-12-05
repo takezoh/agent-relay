@@ -1,0 +1,6 @@
+{
+  "type": "nack",
+  "message_id": "msg_0123456789ab",
+  "reason": "orca orchestration send timed out; the outcome is unknown",
+  "code": "cli_timeout"
+}

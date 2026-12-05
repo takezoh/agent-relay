@@ -1,0 +1,7 @@
+{
+  "type": "ack",
+  "stage": "orca",
+  "message_id": "msg_0123456789ab",
+  "orca_message_id": "msg_0219ae473770",
+  "request_id": "msg_0219ae473770"
+}

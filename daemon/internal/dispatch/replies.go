@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/protocol"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
 // MailReader is the part of the Orca adapter reply polling needs.
@@ -54,7 +54,7 @@ func (e *Engine) RecordOrcaReply(ctx context.Context, record *Record, mail orca.
 // from the process that owns that handle (design F10), so the daemon needs its
 // own Orca terminal handle configured.
 func PollReplies(ctx context.Context, reader MailReader, engine *Engine, terminal string,
-	send func(protocol.Reply) error, interval time.Duration, logf func(format string, args ...any)) error {
+	send func(wire.Reply) error, interval time.Duration, logf func(format string, args ...any)) error {
 
 	if strings.TrimSpace(terminal) == "" {
 		return fmt.Errorf("an Orca terminal handle is required for reply polling")
@@ -81,7 +81,7 @@ func PollReplies(ctx context.Context, reader MailReader, engine *Engine, termina
 }
 
 func pollOnce(ctx context.Context, reader MailReader, engine *Engine, terminal string,
-	send func(protocol.Reply) error, logf func(format string, args ...any)) error {
+	send func(wire.Reply) error, logf func(format string, args ...any)) error {
 
 	pending := engine.PendingReplies()
 	if len(pending) == 0 {
@@ -104,7 +104,7 @@ func pollOnce(ctx context.Context, reader MailReader, engine *Engine, terminal s
 		if out.Duplicate {
 			continue
 		}
-		if err := send(protocol.NewReply(rec.Key(), row.ID, row.Body, row.FromHandle)); err != nil {
+		if err := send(wire.NewReply(rec.Key(), row.ID, row.Body, row.FromHandle)); err != nil {
 			logf("reply frame for %s: %v", rec.MessageID, err)
 		}
 	}
