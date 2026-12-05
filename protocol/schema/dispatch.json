@@ -1,12 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "dispatch",
-  "description": "router -> daemon. One message for a bot on this device. `attempt` is 1-based and grows when the router retries. `idempotency_key` is not sent today; the daemon falls back to message_id.",
+  "description": "router -> daemon. One message for a bot on this device. `protocol` is the frame's revision (the same value as protocol/version) and `expires_at` is the message's deadline: a daemon that receives the frame after it must not start a new attempt. `attempt` is 1-based and grows when the router retries. `idempotency_key` is not sent today; the daemon falls back to message_id.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["type", "message", "attempt"],
+  "required": ["type", "protocol", "expires_at", "message", "attempt"],
   "properties": {
     "type": { "const": "dispatch" },
+    "protocol": {
+      "const": 1,
+      "description": "Protocol revision. The single source of truth is protocol/version."
+    },
+    "expires_at": {
+      "type": "string",
+      "description": "RFC 3339 deadline (created_at + RELAY_TTL_SECONDS)."
+    },
     "attempt": { "type": "integer", "minimum": 1 },
     "message": {
       "type": "object",

@@ -141,7 +141,7 @@ Daemon には `{"type":"error","code":"illegal_transition"}` を返す。終端�
 | `reply` | daemon → router | `type`, `request_id`, `orca_message_id`, `body`, `from_handle` | Bot の返信（`request_id` は元メッセージの id） |
 | `ping` | daemon → router | `type` | router が `pong` を返す。現 Daemon は WS の制御 ping を使うため送らない |
 | `welcome` | router → daemon | `type`, `protocol`, `device_id`, `queued`, `bots` | `hello` 後の受付と、待っていた件数 |
-| `dispatch` | router → daemon | `type`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | 1 メッセージの配送（`attempt` は 1 始まり） |
+| `dispatch` | router → daemon | `type`, `protocol`, `expires_at`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | 1 メッセージの配送（`attempt` は 1 始まり。`expires_at` を過ぎたら daemon は新しい試行を始めない） |
 | `ack_recorded` | router → daemon | `type`, `stage`, `message_id`, `state` | ack / nack を適用した結果の状態 |
 | `pong` | router → daemon | `type` | `ping` への応答 |
 | `error` | router → daemon | `type`, `code`, `message` | 直前のフレームを使えなかった |

@@ -73,4 +73,49 @@ describe("router alarm", () => {
       await device.closed;
     }
   });
+
+  it("expires a queued row instead of sending a frame past its deadline", async () => {
+    const offline = await connectDevice();
+    await sayHello(offline);
+    offline.close();
+    await offline.closed;
+
+    // Queued while the device is away, then aged past RELAY_TTL_SECONDS.
+    const stale = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "too late" });
+    const staleId = (stale.message as Record<string, unknown>).message_id as string;
+    await runInDurableObject(routerStub(), (_instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE messages SET created_at = ? WHERE id = ?`,
+        "2020-01-01T00:00:00.000Z",
+        staleId,
+      );
+    });
+
+    const device = await connectDevice();
+    try {
+      await sayHello(device);
+      // A fresh message triggers delivery; the stale row must be expired, not
+      // sent with a deadline the daemon would refuse (C-8).
+      const fresh = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "on time" });
+      const freshId = (fresh.message as Record<string, unknown>).message_id as string;
+      const dispatch = await device.nextNewFrame(
+        (frame) =>
+          frame.type === "dispatch" &&
+          (frame.message as Record<string, unknown>).message_id === freshId,
+      );
+      expect(Date.parse(dispatch.expires_at as string)).toBeGreaterThan(Date.now());
+
+      const staleStatus = await callTool("get_message_status", { message_id: staleId });
+      expect(staleStatus).toMatchObject({ state: "expired", last_error: "ttl" });
+      const dispatched = device.frames.filter(
+        (frame) =>
+          frame.type === "dispatch" &&
+          (frame.message as Record<string, unknown>).message_id === staleId,
+      );
+      expect(dispatched).toEqual([]);
+    } finally {
+      device.close();
+      await device.closed;
+    }
+  });
 });

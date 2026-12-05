@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -186,6 +187,95 @@ func fixtureSchema(name string) string {
 		return "ack.json"
 	default:
 		return base + ".json"
+	}
+}
+
+// routerFixtureSchema does the same for the router -> daemon fixtures;
+// worker-ack_recorded-*.json are the two stages of one schema.
+func routerFixtureSchema(name string) string {
+	base := strings.TrimSuffix(strings.TrimPrefix(name, "worker-"), ".json")
+	if strings.HasPrefix(base, "ack_recorded-") {
+		return "ack_recorded.json"
+	}
+	return base + ".json"
+}
+
+// TestRouterFixturesMatchSchema is the other direction of
+// TestDaemonFixturesMatchSchema: every router -> daemon fixture must match its
+// schema and must decode into the type the daemon reads (Inbound), so a field
+// the Worker adds and this package does not know is caught here.
+func TestRouterFixturesMatchSchema(t *testing.T) {
+	entries, err := os.ReadDir(filepath.Join(protocolDir, "fixtures"))
+	if err != nil {
+		t.Fatalf("read fixtures: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, "worker-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(protocolDir, "fixtures", name))
+		if err != nil {
+			t.Fatalf("read fixture %s: %v", name, err)
+		}
+		var instance any
+		if err := json.Unmarshal(raw, &instance); err != nil {
+			t.Fatalf("fixture %s is not JSON: %v", name, err)
+		}
+		schemaName := routerFixtureSchema(name)
+		seen[schemaName] = true
+		if err := loadSchema(t, schemaName).Validate(instance); err != nil {
+			t.Errorf("fixture %s does not match protocol/schema/%s: %v", name, schemaName, err)
+			continue
+		}
+		var frame Inbound
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Errorf("fixture %s does not decode into Inbound: %v", name, err)
+			continue
+		}
+		if frame.Type == "" {
+			t.Errorf("fixture %s decoded without a type", name)
+		}
+	}
+	for _, want := range []string{"ack_recorded.json", "dispatch.json", "error.json", "pong.json", "welcome.json"} {
+		if !seen[want] {
+			t.Errorf("no worker fixture for protocol/schema/%s", want)
+		}
+	}
+}
+
+// TestDispatchFixtureCarriesVersionAndExpiry pins the two fields C-8 added to
+// the dispatch frame: the revision and the message's deadline, both at frame
+// level next to attempt (protocol/schema/dispatch.json).
+func TestDispatchFixtureCarriesVersionAndExpiry(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(protocolDir, "fixtures", "worker-dispatch.json"))
+	if err != nil {
+		t.Fatalf("read worker-dispatch.json: %v", err)
+	}
+	var frame Inbound
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		t.Fatalf("decode worker-dispatch.json: %v", err)
+	}
+	if frame.Type != TypeDispatch || frame.Message == nil || frame.Message.MessageID == "" {
+		t.Fatalf("fixture is not a dispatch frame: %s", raw)
+	}
+	if frame.Protocol != Version {
+		t.Fatalf("dispatch.protocol = %d, want %d", frame.Protocol, Version)
+	}
+	if frame.Attempt < 1 {
+		t.Fatalf("dispatch.attempt = %d, want 1-based", frame.Attempt)
+	}
+	deadline, err := time.Parse(time.RFC3339, frame.ExpiresAt)
+	if err != nil {
+		t.Fatalf("dispatch.expires_at = %q: %v", frame.ExpiresAt, err)
+	}
+	created, err := time.Parse(time.RFC3339, frame.Message.CreatedAt)
+	if err != nil {
+		t.Fatalf("message.created_at = %q: %v", frame.Message.CreatedAt, err)
+	}
+	if !deadline.After(created) {
+		t.Fatalf("expires_at %s is not after created_at %s", deadline, created)
 	}
 }
 

@@ -2,7 +2,9 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +20,10 @@ const (
 	msgID  = "msg_0123456789ab"
 	orcaID = "msg_0219ae473770"
 )
+
+// fixtureNow is the clock every test starts from; the shared dispatch fixture
+// was created at the same instant (protocol/fixtures/worker-dispatch.json).
+var fixtureNow = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
 type fakeSender struct {
 	calls  []orca.SendRequest
@@ -36,7 +42,7 @@ func (f *fakeSender) send(_ context.Context, req orca.SendRequest) (orca.SendRes
 
 func newEngine(t *testing.T, sender *fakeSender) *Engine {
 	t.Helper()
-	fixed := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	fixed := fixtureNow
 	return &Engine{
 		Resolve: func(context.Context, string, string) (orca.Bot, error) {
 			return orca.Bot{ID: botID, Name: "Developer"}, nil
@@ -49,8 +55,10 @@ func newEngine(t *testing.T, sender *fakeSender) *Engine {
 
 func dispatchFrame(id string) wire.Inbound {
 	return wire.Inbound{
-		Type:    wire.TypeDispatch,
-		Attempt: 1,
+		Type:      wire.TypeDispatch,
+		Protocol:  wire.Version,
+		ExpiresAt: fixtureNow.Add(24 * time.Hour).Format(time.RFC3339),
+		Attempt:   1,
 		Message: &wire.Message{
 			MessageID: id,
 			BotID:     botID,
@@ -58,6 +66,36 @@ func dispatchFrame(id string) wire.Inbound {
 			Body:      "please look",
 		},
 	}
+}
+
+// dispatchFixture decodes protocol/fixtures/worker-dispatch.json: the frame the
+// tests below use is the one the Worker actually emits (schema and fixture are
+// the contract, protocol/README).
+func dispatchFixture(t *testing.T) wire.Inbound {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "fixtures", "worker-dispatch.json"))
+	if err != nil {
+		t.Fatalf("read dispatch fixture: %v", err)
+	}
+	var frame wire.Inbound
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		t.Fatalf("decode dispatch fixture: %v", err)
+	}
+	if frame.Type != wire.TypeDispatch || frame.Message == nil || frame.Message.MessageID == "" {
+		t.Fatalf("dispatch fixture is not a dispatch frame: %s", raw)
+	}
+	return frame
+}
+
+// fixtureDeadline is the expires_at of the shared dispatch fixture.
+func fixtureDeadline(t *testing.T) time.Time {
+	t.Helper()
+	frame := dispatchFixture(t)
+	deadline, err := parseDispatchExpiry(frame.ExpiresAt)
+	if err != nil {
+		t.Fatalf("fixture expires_at: %v", err)
+	}
+	return deadline
 }
 
 func TestDispatchDeliversAndAcks(t *testing.T) {
@@ -513,5 +551,74 @@ func TestMatchReplyNeedsAnExactRequestID(t *testing.T) {
 	}
 	if _, ok := MatchReply(rows, ""); ok {
 		t.Fatal("an empty request id must not match")
+	}
+}
+
+func TestExpiredDispatchStartsNoAttempt(t *testing.T) {
+	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	engine := newEngine(t, sender)
+	receipts := 0
+	engine.OnReceived = func(*Record) error {
+		receipts++
+		return nil
+	}
+	frame := dispatchFixture(t)
+	// One second past the fixture's deadline: the daemon must not run the CLI.
+	engine.Now = func() time.Time { return fixtureDeadline(t).Add(time.Second) }
+
+	out := engine.HandleDispatch(context.Background(), frame)
+	if out.Nack == nil || out.Nack.Code != "dispatch_expired" {
+		t.Fatalf("expected a dispatch_expired nack, got %+v", out)
+	}
+	if out.Nack.MessageID != frame.Message.MessageID {
+		t.Fatalf("nack for %q", out.Nack.MessageID)
+	}
+	if len(sender.calls) != 0 {
+		t.Fatal("an expired dispatch must not reach the Orca CLI")
+	}
+	if receipts != 0 {
+		t.Fatal("an expired dispatch must not get a daemon-stage ack")
+	}
+	if engine.Store.Len() != 0 {
+		t.Fatal("an expired dispatch must not leave an outbox record")
+	}
+}
+
+func TestLateDispatchForADeliveredMessageIsAckedNotResent(t *testing.T) {
+	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	engine := newEngine(t, sender)
+	frame := dispatchFixture(t)
+
+	if out := engine.HandleDispatch(context.Background(), frame); out.Ack == nil {
+		t.Fatalf("first dispatch failed: %+v", out)
+	}
+	// The same frame is re-sent after its deadline (ACK loss re-delivery). The
+	// outbox already holds the delivery, so the deadline is irrelevant: the
+	// daemon repeats the ack and sends nothing.
+	engine.Now = func() time.Time { return fixtureDeadline(t).Add(time.Hour) }
+	late := engine.HandleDispatch(context.Background(), frame)
+	if late.Ack == nil || !late.Duplicate {
+		t.Fatalf("expected a duplicate ack for the late frame: %+v", late)
+	}
+	if late.Ack.OrcaMessageID != orcaID {
+		t.Fatalf("duplicate ack = %+v", late.Ack)
+	}
+	if len(sender.calls) != 1 {
+		t.Fatalf("the late frame must not be sent again, got %d sends", len(sender.calls))
+	}
+}
+
+func TestDispatchWithoutExpiryIsRefused(t *testing.T) {
+	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	engine := newEngine(t, sender)
+	frame := dispatchFixture(t)
+	frame.ExpiresAt = ""
+
+	out := engine.HandleDispatch(context.Background(), frame)
+	if out.Nack == nil || out.Nack.Code != "invalid_frame" {
+		t.Fatalf("expected an invalid_frame nack, got %+v", out)
+	}
+	if len(sender.calls) != 0 {
+		t.Fatal("a frame without a deadline must not reach the Orca CLI")
 	}
 }

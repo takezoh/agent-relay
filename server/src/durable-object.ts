@@ -30,7 +30,13 @@ import {
 import { MessageTransitionError } from "./core/state.js";
 import type { Principal } from "./core/authorization.js";
 import { handleJsonRpc, parseJsonRpcBody } from "./mcp.js";
-import { encodeFrame, parseDaemonFrame, type RouterFrame } from "./protocol.js";
+import {
+  buildDispatchFrame,
+  encodeFrame,
+  parseDaemonFrame,
+  PROTOCOL_VERSION,
+  type RouterFrame,
+} from "./protocol.js";
 import { createSqlStore, SCHEMA, type RelayStore, type SqlRow } from "./store.js";
 import type { ToolContext } from "./tools.js";
 
@@ -177,7 +183,7 @@ export class MessageRouter extends DurableObject<Env> {
           const queued = this.store.listQueued(attachment.deviceId, 1).length;
           send(ws, {
             type: "welcome",
-            protocol: 1,
+            protocol: PROTOCOL_VERSION,
             device_id: attachment.deviceId,
             queued,
             bots: frame.bots.length,
@@ -300,21 +306,15 @@ export class MessageRouter extends DurableObject<Env> {
     let dispatched = 0;
     for (const record of queued) {
       const now = new Date().toISOString();
+      if (isExpired(record, { now, ttl_seconds: this.ttlSeconds() })) {
+        // Past its deadline: the daemon would refuse the frame (dispatch_expired),
+        // and the expiry sweep will reach it anyway. Do not send it.
+        this.store.updateMessage(markExpired(record, { reason: "ttl", now }));
+        continue;
+      }
       const next = markDispatching(record, now);
       this.store.updateMessage(next);
-      const frame = encodeFrame({
-        type: "dispatch",
-        message: {
-          message_id: next.id,
-          bot_id: next.bot_id,
-          bot_name: next.bot_name ?? null,
-          subject: next.subject ?? null,
-          body: next.body,
-          reply_to: next.reply_to ?? null,
-          created_at: next.created_at,
-        },
-        attempt: next.attempts,
-      });
+      const frame = encodeFrame(buildDispatchFrame(next, next.attempts, this.ttlSeconds()));
       let sent = false;
       for (const socket of sockets) {
         try {

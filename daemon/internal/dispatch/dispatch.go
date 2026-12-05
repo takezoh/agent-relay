@@ -8,7 +8,10 @@
 //  2. an irreversible send whose result is unknown is recorded as `unknown`
 //     and never retried automatically;
 //  3. a reply is only accepted for a recipient the daemon itself dispatched to
-//     (Local MCP `send_message(reply_to)` is checked against these records).
+//     (Local MCP `send_message(reply_to)` is checked against these records);
+//  4. a dispatch frame whose `expires_at` has passed never starts a new attempt
+//     (it is nacked with `dispatch_expired`, unless the outbox already holds the
+//     delivery, in which case only the ack is repeated).
 package dispatch
 
 import (
@@ -216,6 +219,15 @@ func (e *Engine) HandleDispatch(ctx context.Context, frame wire.Inbound) Outcome
 	}
 
 	now := e.now()
+	deadline, expiryErr := parseDispatchExpiry(frame.ExpiresAt)
+	if expiryErr != nil {
+		return nackOutcome(messageID, expiryErr.Error(), "invalid_frame")
+	}
+	// A frame past its deadline may not start a new attempt. It may still be
+	// acked when the outbox already holds the delivery: the deadline bounds
+	// attempts, and reporting what already happened is not an attempt.
+	expired := !now.Before(deadline)
+
 	if existing, ok := e.Store.Get(messageID); ok {
 		switch existing.State {
 		case StateDelivered, StateReplyReceived:
@@ -231,6 +243,9 @@ func (e *Engine) HandleDispatch(ctx context.Context, frame wire.Inbound) Outcome
 		case StateUnknown:
 			return nackOutcome(messageID, "a previous attempt has an unknown outcome; not resending automatically", "unknown_outcome")
 		case StateFailed, StateReceived:
+			if expired {
+				return expiredOutcome(messageID, now, deadline)
+			}
 			if err := Transition(existing, StateSending, now); err != nil {
 				return nackOutcome(messageID, err.Error(), "illegal_transition")
 			}
@@ -238,6 +253,10 @@ func (e *Engine) HandleDispatch(ctx context.Context, frame wire.Inbound) Outcome
 		default:
 			return nackOutcome(messageID, "unrecognised record state "+string(existing.State), "unknown_state")
 		}
+	}
+
+	if expired {
+		return expiredOutcome(messageID, now, deadline)
 	}
 
 	rec := &Record{
@@ -435,6 +454,32 @@ func (e *Engine) persistNack(rec *Record, reason, code string) Outcome {
 func nackOutcome(messageID, reason, code string) Outcome {
 	n := wire.NewNack(messageID, reason, code)
 	return Outcome{Frame: n, Nack: &n}
+}
+
+// parseDispatchExpiry reads the frame-level deadline. A dispatch frame without
+// a readable expires_at is refused: the Worker always sends one
+// (protocol/schema/dispatch.json), and treating a missing deadline as "no
+// deadline" would silently drop the guarantee that an expired frame never
+// starts an attempt. No backward compatibility is kept; nothing is deployed.
+func parseDispatchExpiry(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, errors.New("dispatch frame has no expires_at")
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("dispatch frame has an unreadable expires_at %q", raw)
+	}
+	return parsed, nil
+}
+
+// expiredOutcome refuses to start an attempt for a frame whose deadline has
+// passed. Nothing runs and nothing is written; the Worker classifies the nack
+// code (protocol/README).
+func expiredOutcome(messageID string, now, deadline time.Time) Outcome {
+	reason := fmt.Sprintf("dispatch expired at %s (received %s); no attempt was started",
+		deadline.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+	return nackOutcome(messageID, reason, "dispatch_expired")
 }
 
 func dryRunArgs(botID, subject, selfBotID string) []string {

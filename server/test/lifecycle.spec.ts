@@ -158,6 +158,10 @@ describe("message lifecycle through the daemon", () => {
         subject: "PR",
       });
       expect(dispatch.attempt).toBe(1);
+      // C-8: the frame carries its revision and the message's deadline.
+      expect(dispatch.protocol).toBe(1);
+      expect(dispatch.expires_at).toBeTypeOf("string");
+      expect(Date.parse(dispatch.expires_at as string)).toBeGreaterThan(Date.now());
       expect((await callTool("get_message_status", { message_id: messageId })).state).toBe(
         "dispatching",
       );

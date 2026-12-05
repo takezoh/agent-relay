@@ -58,6 +58,22 @@ func (ts *testServer) wsURL() string {
 	return "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/device"
 }
 
+// dispatchFrameInbound builds the frame the Worker sends, including the
+// frame-level protocol and expires_at that C-8 made mandatory.
+func dispatchFrameInbound(messageID string, attempt int) wire.Inbound {
+	return wire.Inbound{
+		Type:      wire.TypeDispatch,
+		Protocol:  wire.Version,
+		ExpiresAt: time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		Attempt:   attempt,
+		Message: &wire.Message{
+			MessageID: messageID,
+			BotID:     "c915bfa1-c423-4deb-96f3-3552d45f0222",
+			Body:      "hello",
+		},
+	}
+}
+
 func testHello() wire.Hello {
 	return wire.NewHello(wire.Device{ClientID: "id", Name: "test-device", Platform: "linux", DaemonVersion: "test"}, []wire.Bot{{BotID: "b-1", Name: "Developer"}})
 }
@@ -116,7 +132,7 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 			t.Errorf("bots = %v", bots)
 		}
 
-		frame := wire.Inbound{Type: wire.TypeDispatch, Message: &wire.Message{MessageID: "msg_1", BotID: "b-1", Body: "hi"}}
+		frame := dispatchFrameInbound("msg_1", 1)
 		raw, _ := json.Marshal(frame)
 		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 			t.Errorf("write dispatch: %v", err)
@@ -314,9 +330,7 @@ func TestDispatchDedupeOverSocket(t *testing.T) {
 		if _, err := readFrame(t, conn); err != nil {
 			return
 		}
-		frame := wire.Inbound{Type: wire.TypeDispatch, Attempt: 1, Message: &wire.Message{
-			MessageID: "msg_dup", BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Body: "hello",
-		}}
+		frame := dispatchFrameInbound("msg_dup", 1)
 		raw, _ := json.Marshal(frame)
 		for i := 0; i < 2; i++ {
 			if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
@@ -399,9 +413,7 @@ func TestTwoStageAckOverSocket(t *testing.T) {
 		if _, err := readFrame(t, conn); err != nil {
 			return
 		}
-		frame := wire.Inbound{Type: wire.TypeDispatch, Attempt: 1, Message: &wire.Message{
-			MessageID: messageID, BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Body: "hello",
-		}}
+		frame := dispatchFrameInbound(messageID, 1)
 		raw, _ := json.Marshal(frame)
 		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 			return
@@ -539,9 +551,7 @@ func TestRetryAfterNackSendsExactlyTwice(t *testing.T) {
 		if _, err := readFrame(t, conn); err != nil {
 			return
 		}
-		frame := wire.Inbound{Type: wire.TypeDispatch, Attempt: 1, Message: &wire.Message{
-			MessageID: "msg_retry", BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Body: "hello",
-		}}
+		frame := dispatchFrameInbound("msg_retry", 1)
 		raw, _ := json.Marshal(frame)
 		for i := 0; i < 2; i++ {
 			if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {

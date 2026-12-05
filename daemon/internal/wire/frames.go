@@ -16,6 +16,11 @@
 // transitions; it only says what the daemon sends and what it can read.
 package wire
 
+import (
+	"encoding/json"
+	"strings"
+)
+
 const (
 	// Version is the protocol revision advertised in `hello`. Its single
 	// source of truth is the `protocol/version` file; TestVersionMatchesFile
@@ -87,12 +92,53 @@ type Message struct {
 
 // Inbound is the union of frames the Worker can send. Unknown types keep an
 // empty payload; the caller decides whether that is an error.
+//
+// Protocol and ExpiresAt belong to the dispatch frame and sit at frame level,
+// next to Attempt (protocol/schema/dispatch.json): Protocol is the revision the
+// frame was written with, ExpiresAt the message's deadline.
 type Inbound struct {
-	Type    string   `json:"type"`
-	Message *Message `json:"message,omitempty"`
-	Attempt int      `json:"attempt,omitempty"`
-	Code    string   `json:"code,omitempty"`
-	Got     string   `json:"got,omitempty"`
+	Type      string   `json:"type"`
+	Protocol  int      `json:"protocol,omitempty"`
+	ExpiresAt string   `json:"expires_at,omitempty"`
+	Message   *Message `json:"message,omitempty"`
+	Attempt   int      `json:"attempt,omitempty"`
+	Code      string   `json:"code,omitempty"`
+	Got       string   `json:"got,omitempty"`
+}
+
+// UnmarshalJSON reads `message` as a dispatch payload only when it is an
+// object. The router's `error` frame carries a human-readable string in the
+// same field (protocol/schema/error.json), so a plain struct decode would fail
+// and the daemon would drop the frame instead of logging it.
+func (i *Inbound) UnmarshalJSON(raw []byte) error {
+	var shadow struct {
+		Type      string          `json:"type"`
+		Protocol  int             `json:"protocol"`
+		ExpiresAt string          `json:"expires_at"`
+		Message   json.RawMessage `json:"message"`
+		Attempt   int             `json:"attempt"`
+		Code      string          `json:"code"`
+		Got       string          `json:"got"`
+	}
+	if err := json.Unmarshal(raw, &shadow); err != nil {
+		return err
+	}
+	*i = Inbound{
+		Type:      shadow.Type,
+		Protocol:  shadow.Protocol,
+		ExpiresAt: shadow.ExpiresAt,
+		Attempt:   shadow.Attempt,
+		Code:      shadow.Code,
+		Got:       shadow.Got,
+	}
+	if len(shadow.Message) > 0 && strings.HasPrefix(strings.TrimSpace(string(shadow.Message)), "{") {
+		var msg Message
+		if err := json.Unmarshal(shadow.Message, &msg); err != nil {
+			return err
+		}
+		i.Message = &msg
+	}
+	return nil
 }
 
 // Ack confirms the daemon's progress on one message, in two stages:

@@ -181,9 +181,19 @@ export interface DispatchFrameMessage {
   created_at: string;
 }
 
+/** The revision this implementation speaks; protocol/version is its source. */
+export const PROTOCOL_VERSION = 1 as const;
+
 export type RouterFrame =
-  | { type: "welcome"; protocol: 1; device_id: string; queued: number; bots: number }
-  | { type: "dispatch"; message: DispatchFrameMessage; attempt: number }
+  | { type: "welcome"; protocol: typeof PROTOCOL_VERSION; device_id: string; queued: number; bots: number }
+  | {
+      type: "dispatch";
+      protocol: typeof PROTOCOL_VERSION;
+      /** The message's deadline (created_at + TTL); a daemon must not start an attempt after it. */
+      expires_at: string;
+      message: DispatchFrameMessage;
+      attempt: number;
+    }
   | {
       type: "ack_recorded";
       stage: "daemon" | "orca";
@@ -192,6 +202,45 @@ export type RouterFrame =
     }
   | { type: "pong" }
   | { type: "error"; code: string; message: string };
+
+/**
+ * Build one dispatch frame. Pure and exported so the test can compare it with
+ * protocol/fixtures/worker-dispatch.json: the fixture is the contract, this is
+ * the only place that produces the frame.
+ */
+export function buildDispatchFrame(
+  record: {
+    id: string;
+    bot_id: string;
+    bot_name?: string;
+    subject?: string;
+    body: string;
+    reply_to?: string;
+    created_at: string;
+  },
+  attempt: number,
+  ttlSeconds: number,
+): RouterFrame {
+  const created = Date.parse(record.created_at);
+  const deadline = Number.isNaN(created)
+    ? new Date(Date.now() + ttlSeconds * 1000)
+    : new Date(created + ttlSeconds * 1000);
+  return {
+    type: "dispatch",
+    protocol: PROTOCOL_VERSION,
+    expires_at: deadline.toISOString(),
+    message: {
+      message_id: record.id,
+      bot_id: record.bot_id,
+      bot_name: record.bot_name ?? null,
+      subject: record.subject ?? null,
+      body: record.body,
+      reply_to: record.reply_to ?? null,
+      created_at: record.created_at,
+    },
+    attempt,
+  };
+}
 
 export function encodeFrame(frame: RouterFrame): string {
   return JSON.stringify(frame);

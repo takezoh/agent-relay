@@ -18,6 +18,7 @@ import hello from "../../protocol/fixtures/daemon-hello.json";
 import nack from "../../protocol/fixtures/daemon-nack.json";
 import ping from "../../protocol/fixtures/daemon-ping.json";
 import reply from "../../protocol/fixtures/daemon-reply.json";
+import dispatchFixture from "../../protocol/fixtures/worker-dispatch.json";
 import {
   IllegalAckError,
   applyAck,
@@ -25,9 +26,13 @@ import {
   enqueue,
   markDispatching,
 } from "../src/core/messages.js";
-import { parseDaemonFrame } from "../src/protocol.js";
+import {
+  PROTOCOL_VERSION,
+  buildDispatchFrame,
+  parseDaemonFrame,
+} from "../src/protocol.js";
 
-const PROTOCOL_VERSION = Number(versionRaw.trim());
+const PROTOCOL_VERSION_FROM_FILE = Number(versionRaw.trim());
 
 /** Every daemon -> router fixture; the list is explicit so a new file is added here too. */
 const DAEMON_FIXTURES: Array<{ name: string; frame: unknown }> = [
@@ -59,7 +64,7 @@ describe("daemon frames from protocol/fixtures", () => {
     const frame = parse(hello);
     expect(frame.type).toBe("hello");
     if (frame.type !== "hello") throw new Error("not a hello");
-    expect(frame.protocol).toBe(PROTOCOL_VERSION);
+    expect(frame.protocol).toBe(PROTOCOL_VERSION_FROM_FILE);
     expect(frame.device).toMatchObject({ name: "studio-mac", platform: "darwin/arm64" });
     expect(frame.bots).toHaveLength(1);
     expect(frame.bots[0]).toMatchObject({ name: "Developer", specialty: "coding" });
@@ -105,6 +110,34 @@ describe("daemon frames from protocol/fixtures", () => {
 
   it("accepts the JSON ping the daemon does not currently send", () => {
     expect(parse(ping)).toEqual({ type: "ping" });
+  });
+});
+
+describe("router frames from protocol/fixtures", () => {
+  it("emits the dispatch frame the fixture shows (C-8)", () => {
+    const ttlSeconds = Math.round(
+      (Date.parse(dispatchFixture.expires_at) - Date.parse(dispatchFixture.message.created_at)) / 1000,
+    );
+    const frame = buildDispatchFrame(
+      {
+        id: dispatchFixture.message.message_id,
+        bot_id: dispatchFixture.message.bot_id,
+        ...(dispatchFixture.message.bot_name ? { bot_name: dispatchFixture.message.bot_name } : {}),
+        ...(dispatchFixture.message.subject ? { subject: dispatchFixture.message.subject } : {}),
+        body: dispatchFixture.message.body,
+        ...(dispatchFixture.message.reply_to ? { reply_to: dispatchFixture.message.reply_to } : {}),
+        created_at: dispatchFixture.message.created_at,
+      },
+      dispatchFixture.attempt,
+      ttlSeconds,
+    );
+    expect(frame).toEqual(dispatchFixture);
+    expect(frame.type).toBe("dispatch");
+    if (frame.type !== "dispatch") throw new Error("not a dispatch frame");
+    expect(frame.protocol).toBe(PROTOCOL_VERSION);
+    expect(PROTOCOL_VERSION).toBe(PROTOCOL_VERSION_FROM_FILE);
+    expect(frame.expires_at).toBe("2026-12-07T12:00:00.000Z");
+    expect(frame.attempt).toBe(1);
   });
 });
 

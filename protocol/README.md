@@ -29,7 +29,8 @@ protocol/
   version                 版（1 つの整数）
   schema/*.json           JSON Schema draft 2020-12。全フレームが additionalProperties: false
   fixtures/daemon-*.json  daemon → router の実例（Worker のパーサに通す）
-  fixtures/worker-*.json  router → daemon の実例（現状のテストは daemon-* だけを読む）
+  fixtures/worker-*.json  router → daemon の実例（Go の schema テストが読み、
+                          dispatch は TS の生成関数とも突き合わせる）
   README.md               この文書（版・フレーム一覧・ack の意味）
 ```
 
@@ -47,7 +48,7 @@ fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）�
 | `reply` | daemon → router | `type`, `request_id`, `orca_message_id`, `body`, `from_handle` | Bot の返信（`request_id` は元メッセージの id） |
 | `ping` | daemon → router | `type` | router が `pong` を返す。現 Daemon は WS の制御 ping を使うため送らない |
 | `welcome` | router → daemon | `type`, `protocol`, `device_id`, `queued`, `bots` | `hello` 後の受付と、待っていた件数 |
-| `dispatch` | router → daemon | `type`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | 1 メッセージの配送（`attempt` は 1 始まり） |
+| `dispatch` | router → daemon | `type`, `protocol`, `expires_at`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | 1 メッセージの配送（`attempt` は 1 始まり。`expires_at` を過ぎたら daemon は新しい試行を始めない） |
 | `ack_recorded` | router → daemon | `type`, `stage`, `message_id`, `state` | ack / nack を適用した結果の状態 |
 | `pong` | router → daemon | `type` | `ping` への応答 |
 | `error` | router → daemon | `type`, `code`, `message` | 直前のフレームを使えなかった |
@@ -79,12 +80,36 @@ ACK は 3 段階を区別する。Router 受付は `send_message` の応答（�
   いたため、実接続では全 ACK が捨てられ、Daemon は `delivered`、Worker は
   `dispatching` のまま TTL で `expired` になっていた（C-1）。
 
+## dispatch の版と期限（C-8）
+
+`dispatch` はフレーム直下に `protocol` と `expires_at` を持つ（`attempt` と同じ階層）。
+
+| フィールド | 値 | 意味 |
+|---|---|---|
+| `protocol` | `protocol/version` と同じ値（現在 `1`） | このフレームを書いた版。schema は `const` で固定 |
+| `expires_at` | RFC 3339 | メッセージの期限（`created_at` + `RELAY_TTL_SECONDS`） |
+
+- router は `queued` の行を送るときに必ず両方を入れる（schema で必須）。期限を過ぎた行は
+  送らずに `expired` にする。
+- daemon は `expires_at` を過ぎたフレームで**新しい試行を始めない**。`nack`（`code` =
+  `dispatch_expired`）を返し、Orca CLI を実行せず outbox にも書かない。
+- ただし outbox がすでに `delivered` / `reply_received` なら、期限に関係なく `ack`
+  （`stage=orca`）を繰り返す。期限は「新しい試行」にだけ効き、起きた事実の報告は止めない。
+  ACK loss の再送でこの経路に入る（下の「ACK loss」）。
+- `expires_at` が無い・解釈できないフレームは `invalid_frame` で nack する。後方互換は
+  取らない（未デプロイで、旧フレームを送る相手がいない）。
+- `protocol` は現状 daemon が値を検査せずに読むだけ（非互換を拒否する方針は未決）。
+  版は `hello` / `welcome` でも突き合わせている。
+
 ## 両実装の突き合わせ
 
 | 検査 | 場所 | 何を見るか |
 |---|---|---|
 | Go | `daemon/internal/wire/schema_test.go` | Daemon が生成する `hello` / `ack`（両 stage）/ `nack` / `reply` が `protocol/schema` に適合する。`daemon-*.json` が Go の型で往復する（未知フィールドが無い） |
+| Go | `daemon/internal/wire/schema_test.go` の `TestRouterFixturesMatchSchema` / `TestDispatchFixtureCarriesVersionAndExpiry` | **`worker-*.json` を schema で検証し、`dispatch` は `wire.Inbound` で読めること**（`protocol` / `expires_at` / `attempt`） |
+| Go | `daemon/internal/dispatch/dispatch_test.go` の `TestExpiredDispatchStartsNoAttempt` ほか | `worker-dispatch.json` をそのまま dispatch フレームとして使い、期限切れの拒否と idempotency を固定する |
 | TypeScript | `server/test/protocol.spec.ts` | `daemon-*.json` が `parseDaemonFrame` を通り `bad_frame` にならない。stage 付き ack が読め、stage 無し ack が `bad_frame` になる |
+| TypeScript | `server/test/protocol.spec.ts` の「router frames from protocol/fixtures」 | `worker-dispatch.json` と `buildDispatchFrame` の出力が一致する（Worker が送る形を 1 箸所で固定） |
 
 ```sh
 go test -count=1 ./...
@@ -94,9 +119,7 @@ cd server && npm test && npm run typecheck
 契約を変えるときは schema → fixtures → 両実装 → 上記 2 本の順。片側だけ直すと
 どちらかが落ちる。
 
-## この契約に含めないもの（Step 8 以降の別 change）
+## この契約に含めないもの（Step 8 の別 change）
 
 `acknowledge` / `unread_only` / `cursor` / `refresh` / `stale` / `observed_at`、
-`retryable` / `unknown` の語彙、ACK loss の再送、dispatch payload の `version` /
-`expiry`、Remote principal と Device の認可分離。いずれも schema を先に更新して
-から両実装を直す。
+Remote principal と Device の認可分離。いずれも schema を先に更新してから両実装を直す。

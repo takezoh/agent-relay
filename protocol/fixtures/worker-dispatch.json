@@ -1,5 +1,7 @@
 {
   "type": "dispatch",
+  "protocol": 1,
+  "expires_at": "2026-12-07T12:00:00.000Z",
   "message": {
     "message_id": "msg_0123456789ab",
     "bot_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
