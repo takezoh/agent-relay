@@ -19,7 +19,10 @@ import nack from "../../protocol/fixtures/daemon-nack.json";
 import nackUnknown from "../../protocol/fixtures/daemon-nack-unknown.json";
 import ping from "../../protocol/fixtures/daemon-ping.json";
 import reply from "../../protocol/fixtures/daemon-reply.json";
+import botsRefreshFailed from "../../protocol/fixtures/daemon-bots_refresh_failed.json";
+import botsSnapshot from "../../protocol/fixtures/daemon-bots_snapshot.json";
 import dispatchFixture from "../../protocol/fixtures/worker-dispatch.json";
+import botsRefreshFixture from "../../protocol/fixtures/worker-bots_refresh.json";
 import {
   IllegalAckError,
   applyAck,
@@ -30,6 +33,7 @@ import {
 import {
   PROTOCOL_VERSION,
   buildDispatchFrame,
+  encodeFrame,
   parseDaemonFrame,
 } from "../src/protocol.js";
 
@@ -44,6 +48,8 @@ const DAEMON_FIXTURES: Array<{ name: string; frame: unknown }> = [
   { name: "daemon-nack-unknown.json", frame: nackUnknown },
   { name: "daemon-reply.json", frame: reply },
   { name: "daemon-ping.json", frame: ping },
+  { name: "daemon-bots_snapshot.json", frame: botsSnapshot },
+  { name: "daemon-bots_refresh_failed.json", frame: botsRefreshFailed },
 ];
 
 function parse(fixture: unknown) {
@@ -150,9 +156,42 @@ describe("daemon frames from protocol/fixtures", () => {
   it("accepts the JSON ping the daemon does not currently send", () => {
     expect(parse(ping)).toEqual({ type: "ping" });
   });
+
+  it("reads a refreshed inventory and a failed re-read (C-3)", () => {
+    const snapshot = parse(botsSnapshot);
+    expect(snapshot).toMatchObject({
+      type: "bots_snapshot",
+      observed_at: "2026-12-06T12:00:05Z",
+      skipped_bots: 0,
+    });
+    if (snapshot.type !== "bots_snapshot") throw new Error("not a snapshot");
+    expect(snapshot.bots.map((bot) => bot.name)).toEqual(["Developer", "Reviewer"]);
+
+    expect(parse(botsRefreshFailed)).toEqual({
+      type: "bots_refresh_failed",
+      code: "cli_timeout",
+      reason: "orca bot list timed out after 120s",
+    });
+  });
+
+  it("rejects a snapshot without an observation time and a failure without a code", () => {
+    const noTime = parseDaemonFrame(
+      JSON.stringify({ type: "bots_snapshot", bots: [{ bot_id: "x", name: "Bot" }] }),
+    );
+    expect(noTime).toMatchObject({ ok: false, code: "bad_frame" });
+
+    const noCode = parseDaemonFrame(
+      JSON.stringify({ type: "bots_refresh_failed", reason: "broke" }),
+    );
+    expect(noCode).toMatchObject({ ok: false, code: "bad_frame" });
+  });
 });
 
 describe("router frames from protocol/fixtures", () => {
+  it("asks for a re-read with the frame the fixture shows (C-3)", () => {
+    expect(JSON.parse(encodeFrame({ type: "bots_refresh" }))).toEqual(botsRefreshFixture);
+  });
+
   it("emits the dispatch frame the fixture shows (C-8)", () => {
     const ttlSeconds = Math.round(
       (Date.parse(dispatchFixture.expires_at) - Date.parse(dispatchFixture.message.created_at)) / 1000,

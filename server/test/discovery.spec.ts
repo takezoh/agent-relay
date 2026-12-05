@@ -12,6 +12,16 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { callTool, connectDevice, deviceIdFor, sayHello } from "./helpers.js";
 
+/** Poll until `probe` returns a value (the frame and the MCP call are async). */
+async function waitFor<T>(probe: () => Promise<T | null>): Promise<T> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const value = await probe();
+    if (value !== null) return value;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("condition was not met within 1s");
+}
+
 beforeEach(async () => {
   await reset();
 });
@@ -55,6 +65,32 @@ describe("observed_at", () => {
       const after = await callTool("list_bots", { device_id: deviceIdFor() });
       expect(after.bots).toHaveLength(2);
       expect(after.observed_at).toBe(observedAt);
+    } finally {
+      device.close();
+      await device.closed;
+    }
+  });
+
+  it("stores a snapshot the daemon sends on request", async () => {
+    const device = await connectDevice();
+    try {
+      await sayHello(device, undefined, undefined, new Date(Date.now() - 120_000).toISOString());
+      const before = await callTool("list_bots", { device_id: deviceIdFor() });
+      expect(before.bots).toHaveLength(2);
+
+      device.send({
+        type: "bots_snapshot",
+        observed_at: new Date(Date.now() - 1000).toISOString(),
+        bots: [{ bot_id: "11111111-2222-3333-4444-555555555555", name: "Only" }],
+      });
+      const after = await waitFor(async () => {
+        const listed = await callTool("list_bots", { device_id: deviceIdFor() });
+        return (listed.bots as Record<string, unknown>[]).length === 1 ? listed : null;
+      });
+      expect((after.bots as Record<string, unknown>[])[0]?.name).toBe("Only");
+      expect(Date.parse(String(after.observed_at))).toBeGreaterThan(
+        Date.parse(String(before.observed_at)),
+      );
     } finally {
       device.close();
       await device.closed;

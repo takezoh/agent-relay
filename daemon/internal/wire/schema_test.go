@@ -96,6 +96,9 @@ func TestGeneratedFramesMatchSchema(t *testing.T) {
 		{"ack.json", NewAck(fixtureMessageID, fixtureOrcaID)},
 		{"nack.json", NewNack(fixtureMessageID, "orca orchestration send timed out", "cli_timeout")},
 		{"reply.json", NewReply(fixtureMessageID, fixtureOrcaID, "LGTM", "orca_session_id:aaa")},
+		{"bots_snapshot.json", NewBotsSnapshot([]Bot{{BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer", Specialty: "coding"}}, "2026-12-06T12:00:05Z")},
+		{"bots_snapshot.json", NewBotsSnapshot(nil, "2026-12-06T12:00:05Z")},
+		{"bots_refresh_failed.json", NewBotsRefreshFailed("cli_timeout", "orca bot list timed out after 120s")},
 	}
 	for _, tc := range cases {
 		validate(t, tc.schema, tc.frame)
@@ -171,7 +174,7 @@ func TestDaemonFixturesMatchSchema(t *testing.T) {
 		}
 	}
 	// A fixture disappearing is a contract change too.
-	for _, want := range []string{"ack.json", "hello.json", "nack.json", "reply.json"} {
+	for _, want := range []string{"ack.json", "hello.json", "nack.json", "reply.json", "bots_snapshot.json", "bots_refresh_failed.json"} {
 		if !seen[want] {
 			t.Errorf("no daemon fixture for protocol/schema/%s", want)
 		}
@@ -242,7 +245,7 @@ func TestRouterFixturesMatchSchema(t *testing.T) {
 			t.Errorf("fixture %s decoded without a type", name)
 		}
 	}
-	for _, want := range []string{"ack_recorded.json", "dispatch.json", "error.json", "pong.json", "welcome.json"} {
+	for _, want := range []string{"ack_recorded.json", "bots_refresh.json", "dispatch.json", "error.json", "pong.json", "welcome.json"} {
 		if !seen[want] {
 			t.Errorf("no worker fixture for protocol/schema/%s", want)
 		}
@@ -304,6 +307,10 @@ func decodeDaemonFrame(t *testing.T, name string, raw []byte) any {
 		target = &Nack{}
 	case TypeReply:
 		target = &Reply{}
+	case TypeBotsSnapshot:
+		target = &BotsSnapshot{}
+	case TypeBotsRefreshFailed:
+		target = &BotsRefreshFailed{}
 	case "ping", "pong":
 		target = &Inbound{}
 	default:

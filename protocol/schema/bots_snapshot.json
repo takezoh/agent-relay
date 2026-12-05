@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bots_snapshot",
+  "description": "daemon -> router. The answer to bots_refresh: the bot inventory and when the daemon read it. Replaces the device's snapshot (the same shape hello sends, plus observed_at).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "observed_at",
+    "bots"
+  ],
+  "properties": {
+    "type": {
+      "const": "bots_snapshot"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When `orca bot list --json` finished, on the daemon's clock (RFC 3339)."
+    },
+    "bots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bot_id",
+          "name"
+        ],
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "specialty": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

@@ -52,6 +52,9 @@ fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）�
 | `ack_recorded` | router → daemon | `type`, `stage`, `message_id`, `state` | ack / nack を適用した結果の状態 |
 | `pong` | router → daemon | `type` | `ping` への応答 |
 | `error` | router → daemon | `type`, `code`, `message` | 直前のフレームを使えなかった |
+| `bots_refresh` | router → daemon | `type` | Bot 一覧の再取得要求。daemon は `bots_snapshot` か `bots_refresh_failed` で答える |
+| `bots_snapshot` | daemon → router | `type`, `observed_at`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意） | 再取得の結果。device の snapshot を置き換える（要求が無くても受理する） |
+| `bots_refresh_failed` | daemon → router | `type`, `code`, `reason` | 再取得の失敗。snapshot は残したまま、疑わしいものとして記録する |
 
 `message_id` / `request_id` は `msg_` + 16 進 12 文字以上
 （`server/src/core/idempotency.ts` の `MESSAGE_ID_PATTERN`）。Daemon は受け取った
@@ -67,8 +70,14 @@ snapshot を「いま観測した」と偽らないため。
 | 契機 | 経路 |
 |---|---|
 | 接続・再接続 | `hello.observed_at`。daemon は接続のたびに `bot list` を読み直す |
+| 明示的な再取得要求 | `bots_refresh` → `bots_snapshot`（成功）/ `bots_refresh_failed`（失敗） |
 
 周期更新は実装しない（未決）。必要になった時点で周期と鮮度の閾値をまとめて決める。
+
+再取得の失敗（Orca CLI のエラー、タイムアウト）は `bots_refresh_failed` で返る。`code` は
+`bot_list_failed`（CLI が非ゼロ終了・実行できない）と `cli_timeout`（時間切れ）で、`reason` は
+ログ用。router は snapshot を消さずに「最後の再取得が失敗した」ことを device に残す。
+**失敗した再取得は成功として扱わない**（古い snapshot を現在の一覧として返さない）。
 
 - `observed_at` は省略できる。省略した `hello` は**観測を主張しない**ので、router は保存済みの
   Bot 一覧と `observed_at` をそのまま残す。daemon は `bot list` に失敗したとき、キャッシュが

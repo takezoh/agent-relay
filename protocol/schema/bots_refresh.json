@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bots_refresh",
+  "description": "router -> daemon. Asks for a fresh `orca bot list --json`. The daemon answers with bots_snapshot (success) or bots_refresh_failed. The router waits a bounded time, so a late answer is still accepted; a request that is never answered is not an error.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type"
+  ],
+  "properties": {
+    "type": {
+      "const": "bots_refresh"
+    }
+  }
+}

@@ -31,13 +31,14 @@ import {
   type MessageRecord,
 } from "./core/messages.js";
 import { MessageTransitionError } from "./core/state.js";
-import type { Principal } from "./core/authorization.js";
+import type { BotRecord, Principal } from "./core/authorization.js";
 import { handleJsonRpc, parseJsonRpcBody } from "./mcp.js";
 import {
   buildDispatchFrame,
   encodeFrame,
   parseDaemonFrame,
   PROTOCOL_VERSION,
+  type BotSnapshot,
   type RouterFrame,
 } from "./protocol.js";
 import { createSqlStore, SCHEMA, type RelayStore, type SqlRow } from "./store.js";
@@ -179,13 +180,7 @@ export class MessageRouter extends DurableObject<Env> {
           if (frame.observed_at !== undefined) {
             this.store.recordBotsSnapshot(
               attachment.deviceId,
-              frame.bots.map((bot) => ({
-                device_id: attachment.deviceId,
-                bot_id: bot.bot_id,
-                name: bot.name,
-                ...(bot.specialty ? { specialty: bot.specialty } : {}),
-                ...(bot.paused ? { paused: true } : {}),
-              })),
+              botRecords(attachment.deviceId, frame.bots),
               clampObservedAt(frame.observed_at, now),
             );
           }
@@ -198,6 +193,24 @@ export class MessageRouter extends DurableObject<Env> {
             bots: this.store.listBots(attachment.deviceId).length,
           });
           await this.deliverQueued(attachment.deviceId);
+          return;
+        }
+
+        case "bots_snapshot": {
+          // The answer to bots_refresh. Stored even when no request is pending:
+          // a late answer is still a real observation (the router stops waiting
+          // after a limit, it does not declare the daemon's read invalid).
+          this.store.recordBotsSnapshot(
+            attachment.deviceId,
+            botRecords(attachment.deviceId, frame.bots),
+            clampObservedAt(frame.observed_at, now),
+          );
+          return;
+        }
+
+        case "bots_refresh_failed": {
+          // Keep the snapshot, mark it doubtful until the next observation.
+          this.store.setBotsRefreshError(attachment.deviceId, `${frame.code}: ${frame.reason}`);
           return;
         }
 
@@ -434,6 +447,16 @@ function principalFromHeaders(headers: Headers): Principal | null {
     clientId,
     via: via === "stub" ? "stub" : "access-jwt",
   };
+}
+
+function botRecords(deviceId: string, bots: readonly BotSnapshot[]): BotRecord[] {
+  return bots.map((bot) => ({
+    device_id: deviceId,
+    bot_id: bot.bot_id,
+    name: bot.name,
+    ...(bot.specialty ? { specialty: bot.specialty } : {}),
+    ...(bot.paused ? { paused: true } : {}),
+  }));
 }
 
 function readAttachment(ws: WebSocket): SocketAttachment | null {

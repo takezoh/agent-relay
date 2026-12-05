@@ -170,6 +170,9 @@ Register-ScheduledTask -TaskName "AgentRelay" -Action $action -Trigger $trigger 
 | `ack_recorded` | router → daemon | `type`, `stage`, `message_id`, `state` | ack / nack を適用した結果の状態 |
 | `pong` | router → daemon | `type` | `ping` への応答 |
 | `error` | router → daemon | `type`, `code`, `message` | 直前のフレームを使えなかった |
+| `bots_refresh` | router → daemon | `type` | Bot 一覧の再取得要求。daemon は `bots_snapshot` か `bots_refresh_failed` で答える |
+| `bots_snapshot` | daemon → router | `type`, `observed_at`, `bots[{bot_id,name}]`（`specialty` / `paused` は任意） | 再取得の結果。device の snapshot を置き換える（要求が無くても受理する） |
+| `bots_refresh_failed` | daemon → router | `type`, `code`, `reason` | 再取得の失敗。snapshot は残したまま、疑わしいものとして記録する |
 
 `ack` の `stage` は必須。`daemon` = Daemon が受領（CLI 実行前）、`orca` = CLI が
 受理して messageId を返した。Daemon は同一ソケットで `daemon` → `orca` の順に送る。
@@ -312,7 +315,8 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
   `--register-tools` の実行はオーナーの了承後に行う。
 - **返信ポーリング**: `--orca-from` に渡す terminal handle の用意（その handle を
   持つ端末でしか `orca orchestration check --terminal` は実行できない）。
-- **Bot 増減の反映**: 現在は再接続時の `hello` でのみ Worker に snapshot を送る。
+- **Bot 増減の反映**: 再接続時の `hello` と、Worker からの `bots_refresh` 要求に答えるとき
+  （`bots_snapshot` / `bots_refresh_failed`）に snapshot を送る。周期更新は無い。
   接続を保ったままの差分送信は未実装（Worker 側にフレームが無い）。
 - **mailbox の消費**: `--peek` で読むため、返信は Orca 側に残る。消費（`--ack` 等）
   の要否は未確認。

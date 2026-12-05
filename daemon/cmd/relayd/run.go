@@ -184,6 +184,13 @@ func runCommand(args []string) error {
 			}, device.Payload(snap.Bots), observedAt(snap.ObservedAt)), nil
 		},
 		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
+			// The router asks for a fresh inventory when a remote caller wants
+			// the current bot list (list_bots with refresh). One request is one
+			// `orca bot list --json`; the answer is either the snapshot or the
+			// reason it could not be read.
+			if frame.Type == wire.TypeBotsRefresh {
+				return botsRefreshFrame(ctx, resolver, logf), nil
+			}
 			out := engine.HandleDispatch(ctx, frame)
 			if out.Err != nil {
 				logf("outbox write failed: %v", out.Err)
@@ -252,6 +259,23 @@ func runCommand(args []string) error {
 		return nil
 	}
 	return err
+}
+
+// botsRefreshFrame re-reads the inventory for a `bots_refresh` request. A
+// failure is answered with a frame, not silence: the router must be able to
+// mark the stored snapshot stale instead of serving it as current.
+func botsRefreshFrame(ctx context.Context, resolver *device.Resolver, logf func(string, ...any)) any {
+	snap, err := resolver.Refresh(ctx)
+	if err != nil {
+		code := "bot_list_failed"
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, orca.ErrTimeout) {
+			code = "cli_timeout"
+		}
+		logf("bot list refresh failed: %v", err)
+		return wire.NewBotsRefreshFailed(code, err.Error())
+	}
+	logf("bot list refreshed: %d bots", len(snap.Bots))
+	return wire.NewBotsSnapshot(device.Payload(snap.Bots), observedAt(snap.ObservedAt))
 }
 
 // replyHint is the reply contract appended to each dispatched body: it is how

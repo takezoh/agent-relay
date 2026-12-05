@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bots_refresh_failed",
+  "description": "daemon -> router. The re-read failed. The router keeps the stored snapshot and reports it as stale until the next observation; `code` is the stable classification (bot_list_failed, cli_timeout, ...) and `reason` is for logs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "code",
+    "reason"
+  ],
+  "properties": {
+    "type": {
+      "const": "bots_refresh_failed"
+    },
+    "code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 500
+    }
+  }
+}

@@ -38,6 +38,15 @@ export type DaemonFrame =
   | { type: "ack"; stage: "orca"; message_id: string; orca_message_id: string }
   | { type: "nack"; message_id: string; reason: string; code: string }
   | {
+      type: "bots_snapshot";
+      /** When the daemon finished `orca bot list --json` (its clock, RFC 3339). */
+      observed_at: string;
+      bots: BotSnapshot[];
+      /** Bots dropped because they did not parse. */
+      skipped_bots: number;
+    }
+  | { type: "bots_refresh_failed"; code: string; reason: string }
+  | {
       type: "reply";
       request_id: string;
       orca_message_id: string;
@@ -160,6 +169,34 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
       };
     }
 
+    case "bots_snapshot": {
+      if (!isIsoTime(frame.observed_at)) {
+        return fail("bad_frame", "bots_snapshot needs observed_at (an RFC 3339 time).");
+      }
+      const { bots, skipped } = parseBots(frame.bots);
+      return {
+        ok: true,
+        frame: {
+          type: "bots_snapshot",
+          observed_at: frame.observed_at,
+          bots,
+          skipped_bots: skipped,
+        },
+      };
+    }
+
+    case "bots_refresh_failed": {
+      // The code classifies the failure for the router and the caller; without
+      // it the frame could only be recorded as an anonymous error.
+      const code = typeof frame.code === "string" ? frame.code.trim().slice(0, MAX_CODE_LENGTH) : "";
+      if (code === "") {
+        return fail("bad_frame", "bots_refresh_failed needs a code.");
+      }
+      const reason =
+        typeof frame.reason === "string" ? frame.reason.slice(0, MAX_REASON_LENGTH) : "bot list failed";
+      return { ok: true, frame: { type: "bots_refresh_failed", code, reason } };
+    }
+
     case "ping":
       return { ok: true, frame: { type: "ping" } };
 
@@ -237,7 +274,9 @@ export type RouterFrame =
       state: string;
     }
   | { type: "pong" }
-  | { type: "error"; code: string; message: string };
+  | { type: "error"; code: string; message: string }
+  /** Asks the daemon for a fresh `orca bot list --json` (list_bots refresh). */
+  | { type: "bots_refresh" };
 
 /**
  * Build one dispatch frame. Pure and exported so the test can compare it with

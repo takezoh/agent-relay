@@ -32,6 +32,12 @@ const (
 	TypeAck      = "ack"
 	TypeNack     = "nack"
 	TypeReply    = "reply"
+
+	// Discovery frames (C-3): the router asks for a fresh bot list, and the
+	// daemon answers with one or with the reason it could not read it.
+	TypeBotsRefresh       = "bots_refresh"
+	TypeBotsSnapshot      = "bots_snapshot"
+	TypeBotsRefreshFailed = "bots_refresh_failed"
 )
 
 // Ack stages. `daemon` means the daemon took the dispatch into its outbox;
@@ -79,6 +85,46 @@ func NewHello(device Device, bots []Bot, observedAt string) Hello {
 		bots = []Bot{}
 	}
 	return Hello{Type: TypeHello, Protocol: Version, ObservedAt: observedAt, Device: device, Bots: bots}
+}
+
+// BotsRefresh asks the daemon for a fresh inventory (the router sends it for
+// `list_bots` with refresh). No fields: one request is one re-read.
+type BotsRefresh struct {
+	Type string `json:"type"`
+}
+
+// NewBotsRefresh builds the request frame.
+func NewBotsRefresh() BotsRefresh { return BotsRefresh{Type: TypeBotsRefresh} }
+
+// BotsSnapshot is the answer to BotsRefresh: the inventory and when it was
+// read. ObservedAt is the daemon's clock (RFC 3339); the router dates the
+// snapshot with it instead of its own receipt time.
+type BotsSnapshot struct {
+	Type       string `json:"type"`
+	ObservedAt string `json:"observed_at"`
+	Bots       []Bot  `json:"bots"`
+}
+
+// NewBotsSnapshot builds the success frame.
+func NewBotsSnapshot(bots []Bot, observedAt string) BotsSnapshot {
+	if bots == nil {
+		bots = []Bot{}
+	}
+	return BotsSnapshot{Type: TypeBotsSnapshot, ObservedAt: observedAt, Bots: bots}
+}
+
+// BotsRefreshFailed reports that the re-read failed (Orca CLI error or
+// timeout). The router keeps the snapshot it has and marks it stale.
+type BotsRefreshFailed struct {
+	Type   string `json:"type"`
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+}
+
+// NewBotsRefreshFailed builds the failure frame. Code is the stable
+// classification (`bot_list_failed`, `cli_timeout`), Reason is for logs.
+func NewBotsRefreshFailed(code, reason string) BotsRefreshFailed {
+	return BotsRefreshFailed{Type: TypeBotsRefreshFailed, Code: code, Reason: reason}
 }
 
 // Message is the dispatch payload. CreatedAt is carried by the Worker but the
