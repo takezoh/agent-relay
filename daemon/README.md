@@ -1,6 +1,6 @@
-# Local Daemon（Go）
+# relayd — Local Daemon（Go）
 
-デバイスに 1 つ置く常駐プロセス。Worker と WSS でつながり、`dispatch` を
+デバイスに 1 つ置く常駐プロセス。バイナリ名は `relayd`。Worker と WSS でつながり、`dispatch` を
 `orca orchestration send` に変え、Bot からの返信をループバックの MCP tool
 `send_message` で受ける。LLM は持たない。
 
@@ -18,10 +18,10 @@
 ```text
 daemon/
   go.mod                     module github.com/takezoh/agent-relay/daemon, go 1.26
-  cmd/bridge/main.go         subcommand: run / inventory / doctor / version
-  cmd/bridge/run.go          配線: config → outbox → orca CLI → resolver → engine → local MCP → wss
-  cmd/bridge/inventory.go    `orca bot list --json` の表示
-  cmd/bridge/doctor.go       設定と CLI の疎通検査（送信はしない）
+  cmd/relayd/main.go         subcommand: run / inventory / doctor / version
+  cmd/relayd/run.go          配線: config → outbox → orca CLI → resolver → engine → local MCP → wss
+  cmd/relayd/inventory.go    `orca bot list --json` の表示
+  cmd/relayd/doctor.go       設定と CLI の疎通検査（送信はしない）
   internal/config/           設定の読み込みと境界での検証。トークンは Secret 型で出力しない
   internal/orca/             Orca CLI アダプタ（実行ファイル + 引数配列、JSON、timeout、終了コード）
   internal/wss/              Worker への WebSocket クライアント（再接続・heartbeat・失効で終了）
@@ -79,20 +79,20 @@ daemon/
 
 ```sh
 cd daemon
-go build -o bridge ./cmd/bridge
+go build -o relayd ./cmd/relayd
 
 # 設定の検査（送信しない）
-./bridge doctor --url wss://bridge.example.com/ws/device --token-file ~/.config/muse/token.json
+./relayd doctor --url wss://relay.example.com/ws/device --token-file ~/.config/agent-relay/token.json
 
 # Bot 一覧（読み取りのみ）
-./bridge inventory
-./bridge inventory --json
+./relayd inventory
+./relayd inventory --json
 
 # 常駐（Ctrl-C / SIGTERM で終了）
-./bridge run --url wss://bridge.example.com/ws/device --token-file ~/.config/muse/token.json
+./relayd run --url wss://relay.example.com/ws/device --token-file ~/.config/agent-relay/token.json
 
 # 何も送らずに配送計画だけ見る
-./bridge run --dry-run --url ws://127.0.0.1:8787/ws/device
+./relayd run --dry-run --url ws://127.0.0.1:8787/ws/device
 ```
 
 `run` の起動時に stderr へ出すもの: 接続先の host（path/query は伏せる）、
@@ -105,20 +105,20 @@ go build -o bridge ./cmd/bridge
 
 ### Linux（systemd, user unit）
 
-`~/.config/systemd/user/muse-bridge.service`:
+`~/.config/systemd/user/agent-relay.service`:
 
 ```ini
 [Unit]
-Description=Muse ↔ Orca bridge daemon
+Description=Agent Relay daemon (relayd)
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/bin/bridge run --token-file %h/.config/muse/token.json --url wss://bridge.example.com/ws/device
+ExecStart=%h/bin/relayd run --token-file %h/.config/agent-relay/token.json --url wss://relay.example.com/ws/device
 Restart=on-failure
 RestartSec=5
 # 秘密は EnvironmentFile ではなく 0600 のファイルに置く
-Environment=AGENT_RELAY_STATE_DIR=%h/.local/state/muse-orca-bridge
+Environment=AGENT_RELAY_STATE_DIR=%h/.local/state/agent-relay
 NoNewPrivileges=true
 PrivateTmp=true
 
@@ -128,23 +128,23 @@ WantedBy=default.target
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now muse-bridge.service   # ← 人が実行する
-journalctl --user -u muse-bridge -f
+systemctl --user enable --now agent-relay.service   # ← 人が実行する
+journalctl --user -u agent-relay -f
 ```
 
 ### Windows（タスクスケジューラ）
 
 ```powershell
 # 例: ログオン時に起動するタスク。管理者権限は不要（HKCU の資格情報を使う場合）
-$action  = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\muse\bridge.exe" `
-  -Argument "run --token-file `"$env:APPDATA\muse\token.json`" --url wss://bridge.example.com/ws/device"
+$action  = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\agent-relay\relayd.exe" `
+  -Argument "run --token-file `"$env:APPDATA\agent-relay\token.json`" --url wss://relay.example.com/ws/device"
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
   -StartWhenAvailable
-Register-ScheduledTask -TaskName "MuseOrcaBridge" -Action $action -Trigger $trigger -Settings $settings
+Register-ScheduledTask -TaskName "AgentRelay" -Action $action -Trigger $trigger -Settings $settings
 ```
 
-- 秘密は `%APPDATA%\muse\token.json`（ユーザー専用 ACL）に置き、引数や環境変数に
+- 秘密は `%APPDATA%\agent-relay\token.json`（ユーザー専用 ACL）に置き、引数や環境変数に
   実際の値は書かない。DPAPI で暗号化する場合は復号した値を
   `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` に渡す小さなラッパーが要る
   （未実装。下の「残作業」）。
@@ -227,7 +227,7 @@ cd daemon
 go vet ./...
 go test ./...
 go test -race ./...
-GOOS=windows GOARCH=amd64 go build ./cmd/bridge
+GOOS=windows GOARCH=amd64 go build ./cmd/relayd
 ```
 
 85 ケース（サブテスト含む、skip なし）。fake で確かめていること:

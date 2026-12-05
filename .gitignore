@@ -2,8 +2,8 @@
 node_modules/
 server/node_modules/
 
-# Build output / binaries (anchored: an unanchored "bridge" would also hide
-# the daemon/cmd/bridge source directory)
+# Build output / binaries (anchored: a bare name would also hide any source
+# directory that happens to use it)
 /relayd
 /daemon/relayd
 /bridge

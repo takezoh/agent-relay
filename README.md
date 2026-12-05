@@ -21,7 +21,7 @@ server/   Cloudflare Worker + Durable Object (SQLite)
         │ WSS (Cloudflare Access Service Token)
         ▼
 daemon/   デバイスに 1 つ。LLM を持たない（Go、単一バイナリ）
-   ├─ cmd/bridge/          run / inventory / doctor
+   ├─ cmd/relayd/          run / inventory / doctor
    ├─ internal/config/     設定と境界の検証（トークンは出力しない）
    ├─ internal/orca/       Orca CLI を実行ファイル + 引数配列で起動（シェル無し）
    ├─ internal/wss/        WSS クライアント（再接続・heartbeat・失効）
@@ -102,14 +102,14 @@ cd server && npm test
 # Daemon（Go 1.26）
 cd daemon
 go vet ./... && go test ./... && go test -race ./...
-go build -o bridge ./cmd/bridge
+go build -o relayd ./cmd/relayd
 ```
 
 Daemon を、サーバ無しで流れだけ確認する:
 
 ```sh
 cd daemon
-./bridge run --dry-run --url ws://example.invalid/ws/device
+./relayd run --dry-run --url ws://example.invalid/ws/device
 # hello を作り、dispatch を受けたら `orca orchestration send …` の argv を stderr に出すだけ（送らない）
 ```
 

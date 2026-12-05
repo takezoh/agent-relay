@@ -1,4 +1,4 @@
-// Command bridge is the Local Daemon: it keeps one WebSocket open to the
+// Command relayd is the Local Daemon: it keeps one WebSocket open to the
 // Worker, turns `dispatch` frames into `orca orchestration send` calls, and
 // serves the loopback MCP tool bots use to answer.
 //
@@ -27,7 +27,7 @@ const Version = "0.1.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "bridge:", err)
+		fmt.Fprintln(os.Stderr, "relayd:", err)
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(2)
 		}
@@ -60,7 +60,7 @@ func run(args []string) error {
 }
 
 func usage(w *os.File) {
-	fmt.Fprint(w, `usage: bridge <command> [flags]
+	fmt.Fprint(w, `usage: relayd <command> [flags]
 
 commands:
   run         connect to the Worker and serve the local MCP tool
@@ -68,7 +68,7 @@ commands:
   doctor      check configuration and Orca CLI connectivity
   version     print the daemon version
 
-run "bridge <command> -h" for the flags of a command.
+run "relayd <command> -h" for the flags of a command.
 `)
 }
 
