@@ -50,6 +50,8 @@ export type DaemonFrame =
       type: "reply";
       request_id: string;
       orca_message_id: string;
+      /** Which answer this is: one request may get several (protocol/README). */
+      kind: ReplyKind;
       body: string;
       from_handle: string;
     }
@@ -63,6 +65,14 @@ const MAX_REASON_LENGTH = 500;
 const MAX_CODE_LENGTH = 100;
 const MAX_REPLY_BODY_BYTES = 64 * 1024;
 const MAX_BOTS = 500;
+
+/** Answer labels a reply frame may carry (protocol/schema/reply.json, Local MCP `kind`). */
+export const REPLY_KINDS = ["reply", "progress", "error"] as const;
+export type ReplyKind = (typeof REPLY_KINDS)[number];
+
+export function isReplyKind(value: unknown): value is ReplyKind {
+  return typeof value === "string" && (REPLY_KINDS as readonly string[]).includes(value);
+}
 
 export function parseDaemonFrame(raw: unknown): ParseResult {
   if (typeof raw !== "string") {
@@ -153,6 +163,13 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
       if (!isMessageId(frame.request_id)) {
         return fail("bad_frame", "reply needs request_id (the relay msg_... it answers).");
       }
+      // An absent kind means an answer (the Local MCP default). A kind neither
+      // side knows is a broken frame: the router would store a label nobody
+      // could interpret (C-12).
+      const kind = frame.kind === undefined ? "reply" : frame.kind;
+      if (!isReplyKind(kind)) {
+        return fail("bad_frame", "reply.kind must be one of reply, progress, error.");
+      }
       const body = typeof frame.body === "string" ? frame.body : "";
       if (new TextEncoder().encode(body).length > MAX_REPLY_BODY_BYTES) {
         return fail("bad_frame", "reply body is too large.");
@@ -163,6 +180,7 @@ export function parseDaemonFrame(raw: unknown): ParseResult {
           type: "reply",
           request_id: frame.request_id,
           orca_message_id: typeof frame.orca_message_id === "string" ? frame.orca_message_id : "",
+          kind,
           body,
           from_handle: typeof frame.from_handle === "string" ? frame.from_handle : "",
         },

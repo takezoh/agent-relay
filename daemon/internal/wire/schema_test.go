@@ -95,7 +95,8 @@ func TestGeneratedFramesMatchSchema(t *testing.T) {
 		{"ack.json", NewDaemonAck(fixtureMessageID)},
 		{"ack.json", NewAck(fixtureMessageID, fixtureOrcaID)},
 		{"nack.json", NewNack(fixtureMessageID, "orca orchestration send timed out", "cli_timeout")},
-		{"reply.json", NewReply(fixtureMessageID, fixtureOrcaID, "LGTM", "orca_session_id:aaa")},
+		{"reply.json", NewReply(fixtureMessageID, fixtureOrcaID, ReplyKindReply, "LGTM", "orca_session_id:aaa")},
+		{"reply.json", NewReply(fixtureMessageID, "msg_8c31f0a42d67", ReplyKindProgress, "running the migration now", "orca_session_id:aaa")},
 		{"bots_snapshot.json", NewBotsSnapshot([]Bot{{BotID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer", Specialty: "coding"}}, "2026-12-06T12:00:05Z")},
 		{"bots_snapshot.json", NewBotsSnapshot(nil, "2026-12-06T12:00:05Z")},
 		{"bots_refresh_failed.json", NewBotsRefreshFailed("cli_timeout", "orca bot list timed out after 120s")},
@@ -192,6 +193,9 @@ func fixtureSchema(name string) string {
 	case strings.HasPrefix(base, "nack-"):
 		// daemon-nack-unknown.json is the same schema with another code.
 		return "nack.json"
+	case strings.HasPrefix(base, "reply-"):
+		// daemon-reply-progress.json is the same frame with another kind.
+		return "reply.json"
 	default:
 		return base + ".json"
 	}

@@ -19,6 +19,7 @@ import nack from "../../protocol/fixtures/daemon-nack.json";
 import nackUnknown from "../../protocol/fixtures/daemon-nack-unknown.json";
 import ping from "../../protocol/fixtures/daemon-ping.json";
 import reply from "../../protocol/fixtures/daemon-reply.json";
+import replyProgress from "../../protocol/fixtures/daemon-reply-progress.json";
 import botsRefreshFailed from "../../protocol/fixtures/daemon-bots_refresh_failed.json";
 import botsSnapshot from "../../protocol/fixtures/daemon-bots_snapshot.json";
 import dispatchFixture from "../../protocol/fixtures/worker-dispatch.json";
@@ -47,6 +48,7 @@ const DAEMON_FIXTURES: Array<{ name: string; frame: unknown }> = [
   { name: "daemon-nack.json", frame: nack },
   { name: "daemon-nack-unknown.json", frame: nackUnknown },
   { name: "daemon-reply.json", frame: reply },
+  { name: "daemon-reply-progress.json", frame: replyProgress },
   { name: "daemon-ping.json", frame: ping },
   { name: "daemon-bots_snapshot.json", frame: botsSnapshot },
   { name: "daemon-bots_refresh_failed.json", frame: botsRefreshFailed },
@@ -141,9 +143,25 @@ describe("daemon frames from protocol/fixtures", () => {
       type: "reply",
       request_id: "msg_0123456789ab",
       orca_message_id: "msg_5d74b9d681cb",
+      kind: "reply",
       body: "LGTM",
       from_handle: "orca_session_id:aaa",
     });
+    // A second answer to the same request is another frame with the same
+    // request_id and another kind; the router keeps both (Step 8 batch 2b).
+    expect(parse(replyProgress)).toMatchObject({
+      type: "reply",
+      request_id: "msg_0123456789ab",
+      kind: "progress",
+      body: "running the migration now",
+    });
+    // An absent kind is an answer; a label neither side knows is refused.
+    const unlabelled = { ...(reply as Record<string, unknown>) };
+    delete unlabelled.kind;
+    expect(parse(unlabelled)).toMatchObject({ type: "reply", kind: "reply" });
+    expect(
+      parseDaemonFrame(JSON.stringify({ ...(reply as Record<string, unknown>), kind: "shrug" })),
+    ).toMatchObject({ ok: false, code: "bad_frame" });
   });
 
   it("rejects a nack without a code", () => {

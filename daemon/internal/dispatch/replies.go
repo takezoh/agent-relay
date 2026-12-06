@@ -42,7 +42,7 @@ func (e *Engine) RecordOrcaReply(ctx context.Context, record *Record, mail orca.
 		OrcaMessageID: mail.ID,
 		Body:          body,
 		FromHandle:    mail.FromHandle,
-		Kind:          "answer",
+		Kind:          wire.ReplyKindReply,
 		ReceivedAt:    e.now(),
 	}, body)
 }
@@ -104,7 +104,7 @@ func pollOnce(ctx context.Context, reader MailReader, engine *Engine, terminal s
 		if out.Duplicate {
 			continue
 		}
-		if err := send(wire.NewReply(rec.Key(), row.ID, row.Body, row.FromHandle)); err != nil {
+		if err := send(wire.NewReply(rec.Key(), row.ID, wire.ReplyKindReply, row.Body, row.FromHandle)); err != nil {
 			logf("reply frame for %s: %v", rec.MessageID, err)
 		}
 	}

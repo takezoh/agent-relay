@@ -49,7 +49,7 @@ fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）�
 | `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | Daemon が dispatch を受け取った（CLI 実行前） |
 | `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id`（`request_id` は同じ値の重複で任意） | Orca CLI が受理し messageId を返した＝Bot が持った |
 | `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | この試行では届かなかった |
-| `reply` | daemon → router | `type`, `request_id`, `orca_message_id`, `body`, `from_handle` | Bot の返信（`request_id` は元メッセージの id） |
+| `reply` | daemon → router | `type`, `request_id`, `orca_message_id`, `body`, `from_handle`, `kind`（任意、既定 `reply`） | Bot の返信（`request_id` は元メッセージの id。同じ依頼に複数通ありうる） |
 | `ping` | daemon → router | `type` | router が `pong` を返す。現 Daemon は WS の制御 ping を使うため送らない |
 | `welcome` | router → daemon | `type`, `protocol`, `device_id`, `queued`, `bots` | `hello` 後の受付と、待っていた件数 |
 | `dispatch` | router → daemon | `type`, `protocol`, `expires_at`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | 1 メッセージの配送（`attempt` は 1 始まり。`expires_at` を過ぎたら daemon は新しい試行を始めない） |
@@ -253,7 +253,9 @@ Bot が返信に付ける `kind` は次の 3 つ。既定は `reply`。
 
 `answer` は Step 8 より前の綴りで、`reply` の別名として受理する（記録には `reply` で残る）。
 それ以外の値は tool の `isError` にして dispatcher に渡さない（両実装が知らないラベルを
-作らせない）。`kind` は `reply` フレームには載らない（daemon の outbox にだけ残る）。
+作らせない）。`kind` は `reply` フレームの `kind` に載り（任意、既定 `reply`）、router は
+返信メッセージの `kind` として保存する。daemon は正規化した値（`reply` / `progress` /
+`error`）だけを送り、それ以外の `kind` は router が `bad_frame` にする（C-12）。
 
 ## `--type`（`orca orchestration send`）
 

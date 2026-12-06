@@ -239,16 +239,31 @@ func NewNack(messageID, reason, code string) Nack {
 	return Nack{Type: TypeNack, MessageID: messageID, Reason: reason, Code: code}
 }
 
-// Reply carries a bot's answer back to the Worker.
+// Reply kinds. One request may get several answers (an answer, progress, an
+// error), and the router keeps each of them as its own message.
+const (
+	ReplyKindReply    = "reply"
+	ReplyKindProgress = "progress"
+	ReplyKindError    = "error"
+)
+
+// Reply carries a bot's answer back to the Worker. RequestID is the relay
+// message id being answered, so several frames may carry the same value (one
+// request : N answers); Kind labels which answer this is.
 type Reply struct {
 	Type          string `json:"type"`
 	RequestID     string `json:"request_id"`
 	OrcaMessageID string `json:"orca_message_id"`
+	Kind          string `json:"kind,omitempty"`
 	Body          string `json:"body"`
 	FromHandle    string `json:"from_handle"`
 }
 
-// NewReply builds a reply frame.
-func NewReply(requestID, orcaMessageID, body, fromHandle string) Reply {
-	return Reply{Type: TypeReply, RequestID: requestID, OrcaMessageID: orcaMessageID, Body: body, FromHandle: fromHandle}
+// NewReply builds a reply frame. An empty kind means an answer, which is what
+// a bot replying without a label intends (protocol/README, Local MCP `kind`).
+func NewReply(requestID, orcaMessageID, kind, body, fromHandle string) Reply {
+	if kind == "" {
+		kind = ReplyKindReply
+	}
+	return Reply{Type: TypeReply, RequestID: requestID, OrcaMessageID: orcaMessageID, Kind: kind, Body: body, FromHandle: fromHandle}
 }
