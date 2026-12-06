@@ -9,8 +9,13 @@
  * (design F10 — a sender handle is a self-declaration, not authentication).
  */
 
-import type { AccessJwtVerifier } from "./core/auth.js";
-import { authenticateDevice, authInputFromEnv, normaliseMode } from "./core/auth.js";
+import type { AccessConfig, AccessAudienceKind, AccessJwtVerifier } from "./core/auth.js";
+import {
+  accessConfigFromEnv,
+  authenticateDevice,
+  authInputFromEnv,
+  normaliseMode,
+} from "./core/auth.js";
 import { healthBody, matchRoute } from "./core/routing.js";
 import { createAccessJwtVerifier } from "./access-jwt.js";
 import { ROUTER_NAME } from "./durable-object.js";
@@ -27,15 +32,18 @@ const MAX_MCP_BODY_BYTES = 1024 * 1024;
 
 const verifiers = new Map<string, AccessJwtVerifier>();
 
-/** Access verification needs the team domain and the application AUD. */
-function accessVerifierFor(env: RelayEnv): AccessJwtVerifier | undefined {
-  const teamDomain = env.ACCESS_TEAM_DOMAIN?.trim() ?? "";
-  const audience = env.ACCESS_AUD?.trim() ?? "";
-  if (teamDomain === "" || audience === "") return undefined;
-  const cacheKey = `${teamDomain}\u0000${audience}`;
+/**
+ * Access verification is per route: `/ws/device` sits behind the Service Token
+ * application and `/mcp` behind the owner-login one, so each trusts its own
+ * AUD. Sharing one AUD would let a service token holder (or the reverse) cross
+ * the boundary. `accessConfigFromEnv` returns nothing until both are set.
+ */
+function accessVerifierFor(config: AccessConfig, kind: AccessAudienceKind): AccessJwtVerifier {
+  const audience = kind === "device" ? config.device : config.mcp;
+  const cacheKey = `${config.teamDomain}\u0000${audience}`;
   let verifier = verifiers.get(cacheKey);
   if (!verifier) {
-    verifier = createAccessJwtVerifier({ teamDomain, audience });
+    verifier = createAccessJwtVerifier({ teamDomain: config.teamDomain, audience });
     verifiers.set(cacheKey, verifier);
   }
   return verifier;
@@ -64,10 +72,14 @@ export default {
       );
     }
 
+    const accessConfig = accessConfigFromEnv(env);
+    const verifyAccessJwt = accessConfig
+      ? accessVerifierFor(accessConfig, route.kind === "device-ws" ? "device" : "mcp")
+      : undefined;
     const decision = await authenticateDevice({
       headers: request.headers,
       ...authInputFromEnv(env),
-      ...(accessVerifierFor(env) ? { verifyAccessJwt: accessVerifierFor(env) } : {}),
+      ...(verifyAccessJwt ? { verifyAccessJwt } : {}),
     });
     if (!decision.ok) {
       return json(

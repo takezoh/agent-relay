@@ -11,8 +11,10 @@ interface RelayEnv {
   readonly DEVICE_AUTH_STUB_CLIENT_SECRET?: string;
   /** <team>.cloudflareaccess.com (no scheme). */
   readonly ACCESS_TEAM_DOMAIN?: string;
-  /** Cloudflare Access application audience tag. */
-  readonly ACCESS_AUD?: string;
+  /** AUD of the Access application guarding `/ws/device` (Service Token). */
+  readonly ACCESS_AUD_DEVICE?: string;
+  /** AUD of the Access application guarding `/mcp` (owner login). */
+  readonly ACCESS_AUD_MCP?: string;
   readonly RELAY_TTL_SECONDS?: string;
   readonly RELAY_MAX_ATTEMPTS?: string;
   readonly RELAY_ACK_TIMEOUT_SECONDS?: string;

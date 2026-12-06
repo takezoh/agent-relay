@@ -6,9 +6,10 @@ Remote MCP 側（リレーサーバー）。Muse はそうしたクライアン�
 
 **デプロイ済み（2026-12-06、`DEVICE_AUTH = "access-jwt"`）**。Worker `agent-relay` は
 `https://<relay-host>` で動いており、`/ws/device` は Service Token（Access `non_identity`）、
-`/mcp` は本人ログイン（Access `allow`）で保護されている。Service Token はまだ発行しておらず、
-`ACCESS_AUD` は device 用アプリの AUD を入れているため、`/mcp` のユーザ JWT は現状 `wrong_audience` で
-拒否される（経緯と解消案は `docs/operations/deploy-cloudflare-muse.md` §4.4）。`wrangler deploy` は scripts に入れていない。
+`/mcp` は本人ログイン（Access `allow`）で保護されている。AUD は経路ごとに検証する
+（`ACCESS_AUD_DEVICE` = `/ws/device`、`ACCESS_AUD_MCP` = `/mcp`。両方必須で、欠けたら全拒否）。
+Service Token はまだ発行しておらず、正しい JWT での疎通は人が実機で確かめる。
+手順は `docs/operations/deploy-cloudflare-muse.md`。`wrangler deploy` は scripts に入れていない。
 
 ## 構成
 
@@ -250,9 +251,10 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
   `DEVICE_AUTH_STUB_CLIENT_ID/SECRET` と定数時間比較。**ローカル試験専用**。
 - `DEVICE_AUTH=access-jwt`: `Cf-Access-Jwt-Assertion` を実検証する。
   JWKS（`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`）を取得して RS256 署名を検証し、
-  `iss` = team domain、`aud` ⊇ `ACCESS_AUD`、`exp` / `nbf`（30 秒の skew）を確認する。
+  `iss` = team domain、`aud` ⊇ その経路のアプリの AUD（`/ws/device` は `ACCESS_AUD_DEVICE`、
+  `/mcp` は `ACCESS_AUD_MCP`）、`exp` / `nbf`（30 秒の skew）を確認する。
   同一性は `common_name`（Service Token）→ `email` → `sub` の順で採る。
-  鍵はすべて設定（`ACCESS_TEAM_DOMAIN` / `ACCESS_AUD`）から。差し込み用のプレースホルダは無い。
+  鍵はすべて設定（`ACCESS_TEAM_DOMAIN` / `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP`）から。差し込み用のプレースホルダは無い。
 - 認証済みの principal は **自分の device だけ**を見る。`device_id` を本文で自己申告しても
   権限にはならず、引数の `device_id` が自分の device でなければ 403 `device_not_visible`。
   他 device の Bot を `bot_id` に指定しても 404 `unknown_bot`（存在を漏らさない）。
@@ -272,8 +274,9 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
 | `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` | `5` | `list_bots(refresh: true)` が再取得の答えを待つ上限（秒）。遅れて届いた答えも保存する |
 
 secret（`wrangler secret put`、リポジトリに書かない）:
-`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`。`stub` を使うときだけ
+`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`。`stub` を使うときだけ
 `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`。
+AUD は経路ごとに分ける（`/ws/device` は Service Token 用アプリ、`/mcp` は本人ログイン用アプリ）。
 
 ## デプロイ前に人がやること
 
@@ -282,7 +285,7 @@ secret（`wrangler secret put`、リポジトリに書かない）:
 2. **Cloudflare Access アプリケーション**（セルフホスト）を作り、**AUD** と **team domain** を控える。
 3. **Service Token の発行**（Daemon 用）。client id / secret は OS の資格情報域へ。
    `common_name` が device の同一性になるので、**device ごとに別の Service Token** を発行する。
-4. **secret の投入**: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`（`wrangler secret put`）。
+4. **secret の投入**: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`（`wrangler secret put`）。
 5. **`DEVICE_AUTH` を `access-jwt` に変更**（`wrangler.toml` の `[vars]`）。`stub` のまま出さない。
 6. **workers.dev を無効にする**（`wrangler.toml` の `workers_dev = false` を維持する）。
    `*.workers.dev` は Access を通らない公開経路になるため、デプロイ後に

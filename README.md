@@ -163,7 +163,7 @@ Worker 側の環境変数は `server/wrangler.toml` の `[vars]` と `server/REA
 1. **Cloudflare アカウントとプラン**の決定（Durable Object は SQLite クラス。無料枠の範囲を確認する）。アカウント ID はリポジトリに書かない。
 2. **Durable Object の作成**（`wrangler.toml` の migration `v1` で `new_sqlite_classes`）。`wrangler` の導入はこのリポジトリでは行っていない（別タスク）。
 3. **Cloudflare Access アプリケーション**（セルフホスト）と **Service Token** の発行。Team domain と AUD を控える。
-4. **Secret の投入**: `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD`, `ACCESS_TEAM_DOMAIN`（`wrangler secret put`）。`DEVICE_AUTH=access-jwt` に切り替える前に `setAccessJwtVerifier()` へ本物の検証（JWKS、iss/aud、Service Token の common name）を実装する。
+4. **Secret の投入**: `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD_DEVICE`（`/ws/device` 用）, `ACCESS_AUD_MCP`（`/mcp` 用）, `ACCESS_TEAM_DOMAIN`（`wrangler secret put`）。
 5. **カスタムドメイン / ルート**の決定（`wrangler.toml` の `routes` はコメントアウトしたまま）。
 6. **リモート MCP クライアント側の Custom Connector 設定**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。クライアントが Service Token ヘッダを送れない場合、Access のポリシーをどう通すか（Access for SaaS / 別トークン方式）を先に決める。ここは未確認。
 7. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できない（agent session に束縛されたプロセスは `consumer_fencing` で拒否される）。

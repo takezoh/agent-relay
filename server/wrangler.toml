@@ -40,9 +40,10 @@ new_sqlite_classes = ["MessageRouter"]
 # device request with 401.
 #
 # Active mode: Cloudflare Access fronts both "/ws/device" (Service Token) and
-# "/mcp" (owner login); the Worker verifies the `Cf-Access-Jwt-Assertion` header
-# against ACCESS_TEAM_DOMAIN / ACCESS_AUD and refuses everything when either
-# secret is missing.
+# "/mcp" (owner login). They are separate Access applications with separate
+# AUDs: `/ws/device` is verified against ACCESS_AUD_DEVICE and `/mcp` against
+# ACCESS_AUD_MCP. If either AUD or ACCESS_TEAM_DOMAIN is missing, the Worker
+# refuses every request rather than serving a half-configured deployment.
 DEVICE_AUTH = "access-jwt"
 RELAY_TTL_SECONDS = "86400"
 RELAY_MAX_ATTEMPTS = "5"
@@ -63,7 +64,8 @@ RELAY_BOTS_REFRESH_TIMEOUT_SECONDS = "5"
 #   DEVICE_AUTH_STUB_CLIENT_ID       (only when DEVICE_AUTH=stub)
 #   DEVICE_AUTH_STUB_CLIENT_SECRET   (only when DEVICE_AUTH=stub)
 #   ACCESS_TEAM_DOMAIN               <team>.cloudflareaccess.com
-#   ACCESS_AUD                       Access application AUD tag
+#   ACCESS_AUD_DEVICE                AUD of the app in front of /ws/device
+#   ACCESS_AUD_MCP                   AUD of the app in front of /mcp
 #
 # Account ids are not committed. Pass CLOUDFLARE_ACCOUNT_ID (or rely on the
 # account the API token belongs to) when running `wrangler deploy`.

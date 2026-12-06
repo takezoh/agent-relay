@@ -22,7 +22,10 @@ export default defineConfig({
           DEVICE_AUTH_STUB_CLIENT_ID: "test-client-id",
           DEVICE_AUTH_STUB_CLIENT_SECRET: "test-client-secret",
           ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
-          ACCESS_AUD: "test-aud",
+          // Unused while DEVICE_AUTH=stub; access-jwt mode reads both, and
+          // test/auth-jwt.spec.ts overrides them per case.
+          ACCESS_AUD_DEVICE: "test-aud-device",
+          ACCESS_AUD_MCP: "test-aud-mcp",
           // The Durable Object reads its own settings from these bindings (a
           // per-request env override does not reach `this.env`), so the
           // bounded wait for a bot re-read is shortened here: one test has to

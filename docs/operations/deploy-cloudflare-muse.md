@@ -1,15 +1,13 @@
 # Agent Relay を Cloudflare へ出す手順（2026-12-06 版、4 まで実施済み）
 
 **2026-12-06 時点の状態**: 1〜4 まで実施済み。Worker `agent-relay` は Version ID
-`9ad50633-7f6a-49f0-a666-06ca8df48f3f` で動き、`DEVICE_AUTH = "access-jwt"`、`ACCESS_AUD` /
-`ACCESS_TEAM_DOMAIN` は secret として投入済み。`https://<relay-host>/healthz` は 200、
-`/mcp` と `/ws/device` は Access の背後にあり、JWT 無しでは到達できない。
-**Service Token はまだ発行していない**（人が発行する）。
+`113e2989-a4b7-4d49-bbbd-dfdb3ce0326f` で動き、`DEVICE_AUTH = "access-jwt"`、
+`ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` / `ACCESS_TEAM_DOMAIN` は secret として投入済み。
+`https://<relay-host>/healthz` は 200、`/mcp` と `/ws/device` は Access の背後にあり、
+JWT 無しでは到達できない。**Service Token はまだ発行していない**（人が発行する）。
 
-**既知の制約（実装側・未修正）**: Worker は `ACCESS_AUD` 1 つだけを検証し、`/mcp` も `/ws/device` と
-同じ device 認証を通る。Access アプリを 2 つに分けたため AUD も 2 つあり、現状 `ACCESS_AUD` には
-**device 用アプリ**の AUD を入れてあるので、`/mcp` のユーザ JWT（aud = MCP 用アプリ AUD）は
-Worker に届いても `wrong_audience` で 403 になる。解消案は §4.4。
+**AUD は経路ごとに検証する**: `/ws/device` は device 用アプリの AUD、`/mcp` は MCP 用アプリの AUD。
+片方の AUD で両方を通すと、service token 保持者が `/mcp` に入れる（またはその逆）ので境界が崩れる。
 
 ## 0. 必要なもの（人の判断）
 | 項目 | 例 | 備考 |
@@ -18,7 +16,7 @@ Worker に届いても `wrong_audience` で 403 になる。解消案は §4.4�
 | ホスト名 | **`<relay-host>`**（2026-12-06 決定。`<zone>` のサブドメイン） | `workers.dev` は**使わない**（Access を迂回できるため `workers_dev = false`） |
 | Access のセルフホストアプリ | `<relay-host>` | device（daemon）は **Service Token**、Muse などの MCP クライアントは **OAuth** |
 | Service Token | device ごとに 1 つ | `CF-Access-Client-Id` / `CF-Access-Client-Secret`。OS の資格情報域に置く |
-| `ACCESS_AUD` | Access アプリの AUD タグ | Worker が JWT の aud を検証する |
+| `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` | 各 Access アプリの AUD タグ | Worker が経路ごとに JWT の aud を検証する（両方必須） |
 
 ## 1. 認証（デプロイする端末で 1 回）
 ```sh
@@ -59,31 +57,30 @@ AUD タグは秘密ではない（Access のログイン URL に `kid` として
 team domain: `<team>.cloudflareaccess.com`。
 
 ## 4.1 secret の投入（実施済み）
-`ACCESS_AUD` と `ACCESS_TEAM_DOMAIN` を `wrangler secret put` で入れた（値は表示していない）。
+`ACCESS_AUD_DEVICE`（device 用アプリ）、`ACCESS_AUD_MCP`（MCP 用アプリ）、`ACCESS_TEAM_DOMAIN`
+の 3 つを `wrangler secret put` で入れた（値は表示していない。古い `ACCESS_AUD` は削除済み）。
 ```sh
 cd server
-jq -r .aud path/to/app.json | npx wrangler secret put ACCESS_AUD
+jq -r .aud path/to/device-app.json | npx wrangler secret put ACCESS_AUD_DEVICE
+jq -r .aud path/to/mcp-app.json    | npx wrangler secret put ACCESS_AUD_MCP
 printf '%s' '<team>.cloudflareaccess.com' | npx wrangler secret put ACCESS_TEAM_DOMAIN
-npx wrangler secret list   # ACCESS_AUD / ACCESS_TEAM_DOMAIN の 2 つがあればよい
+npx wrangler secret list   # 上の 3 つがあればよい（ACCESS_AUD は残さない）
 ```
 
-## 4.2 `ACCESS_AUD` にどちらの AUD を入れるか（現時点の判断）
-`server/src/index.ts` は `/healthz` 以外のすべての経路を `authenticateDevice` に通し、
-`server/src/access-jwt.ts` の `validateAccessClaims` は `ACCESS_AUD` を含むかだけを許す（単一 aud）。
-つまり **2 つのアプリを分けたままでは、片方の入口しか Worker を通れない**。
-`DEVICE_AUTH=access-jwt` は daemon（Service Token）のための設定で、identity も service token の
-`common_name` 前提なので、`ACCESS_AUD` には device 用アプリの AUD を入れてある。
+## 4.2 AUD は経路ごとに検証する（実装済み）
+- `server/src/core/auth.ts` の `accessConfigFromEnv` が `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD_DEVICE` /
+  `ACCESS_AUD_MCP` を読み、**どれか 1 つでも欠けたら検証器を作らない**（= 全経路 401、fail closed）。
+  片方だけ設定された中途半端なデプロイで、無防備な経路が生まれないようにするため。
+- `server/src/index.ts` が経路で使い分ける: `/ws/device` → `ACCESS_AUD_DEVICE`、`/mcp` → `ACCESS_AUD_MCP`。
+  `/healthz` は Access の対象外（認証不要）。
+- `src/access-jwt.ts` の検証自体（JWKS、iss、aud、exp、kid ローテーション）は変えていない。
+- テスト: `test/auth-jwt.spec.ts` の「checks each path against its own application AUD」で
+  `/ws/device` + device AUD は 426（認証は通過、upgrade 不足）、`/ws/device` + MCP AUD は 403、
+  `/mcp` + MCP AUD は 200、`/mcp` + device AUD は 403、未設定はどちらの経路も 401 を確認している。
 
 ## 4.3 `DEVICE_AUTH` の切り替えと再デプロイ（実施済み）
-`server/wrangler.toml` の `DEVICE_AUTH` を `"access-jwt"` に変えて `npx wrangler deploy` した
-（Version ID `9ad50633-7f6a-49f0-a666-06ca8df48f3f`）。
-
-## 4.4 残っている設計判断（未修正。人が選ぶ）
-`/mcp` を現在のコードで通すには、次のどちらかが要る。
-1. **Access アプリを 1 つに統合する**（コード変更なし）: `<relay-host>` 全体を 1 アプリにし、
-   ポリシーを 2 つ（`allow` email と `non_identity` `any_valid_service_token`）持たせる。AUD が 1 つになる。
-2. **AUD を経路ごとに持つ**（実装変更）: `src/access-jwt.ts` の検証に audience の配列を許し、
-   `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` のように secret を 2 つに分けて `index.ts` で経路ごとに選ぶ。
+`server/wrangler.toml` の `DEVICE_AUTH` を `"access-jwt"` にした上で `npx wrangler deploy`。
+最新は Version ID `113e2989-a4b7-4d49-bbbd-dfdb3ce0326f`（AUD 分割版）。
 
 ## 5. daemon 側（Windows）
 ```powershell
@@ -101,7 +98,7 @@ relayd.exe run `
 
 ## 7. 疎通の確認（順に）
 
-2026-12-06 にブラウザ無しで確かめた結果（Access 有効化後、Version ID `9ad50633`）:
+2026-12-06 にブラウザ無しで確かめた結果（Access 有効化後。AUD 分割版の再デプロイ後も同じ）:
 
 | 確認 | コマンド | 実測 |
 |---|---|---|
@@ -121,6 +118,10 @@ relayd.exe run `
 | WS | `relayd run` のログ | 接続と heartbeat |
 | 配送 | MCP から `send_message` | `accepted`、daemon が実 Orca に配送 |
 | 返信 | `list_messages` | `reply_received` / `has_reply: true` |
+
+**正しい JWT で通ることは、ブラウザ無しでは確かめられない**: デプロイ済みの環境では Access が先に
+検証するので、Service Token（device）かブラウザログイン（`/mcp`）が無いと Worker まで届かない。
+AUD の経路ごとの使い分けは workerd のテスト（§4.2）で確かめている。
 
 ## 8. 戻し方
 - `npx wrangler rollback` で前のバージョンへ。DO のデータは残る（消すなら `wrangler delete` の前にエクスポート）。

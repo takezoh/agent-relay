@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  accessConfigFromEnv,
   authenticateDevice,
   authInputFromEnv,
   constantTimeEqual,
@@ -14,11 +15,6 @@ const headers = (init: Record<string, string>) => new Headers(init);
 const stubConfig = {
   stubClientId: "client-1",
   stubClientSecret: "secret-1",
-};
-
-const accessConfig = {
-  accessAudience: "aud-1",
-  accessIssuer: "team.cloudflareaccess.com",
 };
 
 describe("device auth mode", () => {
@@ -127,7 +123,6 @@ describe("access-jwt mode", () => {
     const decision = await authenticateDevice({
       headers: headers({ "cf-access-jwt-assertion": "abc.def.ghi" }),
       mode: "access-jwt",
-      config: accessConfig,
     });
     expect(decision.ok).toBe(false);
     if (!decision.ok) {
@@ -140,7 +135,6 @@ describe("access-jwt mode", () => {
     const decision = await authenticateDevice({
       headers: new Headers(),
       mode: "access-jwt",
-      config: accessConfig,
       verifyAccessJwt: async () => ({ clientId: "unused", via: "access-jwt" }),
     });
     expect(decision.ok).toBe(false);
@@ -154,7 +148,6 @@ describe("access-jwt mode", () => {
     const decision = await authenticateDevice({
       headers: headers({ "cf-access-jwt-assertion": "abc.def.ghi" }),
       mode: "access-jwt",
-      config: accessConfig,
       verifyAccessJwt: async (jwt) => {
         expect(jwt).toBe("abc.def.ghi");
         return { clientId: "service-token-1", via: "access-jwt" };
@@ -174,7 +167,6 @@ describe("access-jwt mode", () => {
     const throwing = await authenticateDevice({
       headers: headers({ "cf-access-jwt-assertion": "abc.def.ghi" }),
       mode: "access-jwt",
-      config: accessConfig,
       verifyAccessJwt: async () => {
         throw new Error("signature does not verify");
       },
@@ -189,7 +181,6 @@ describe("access-jwt mode", () => {
     const empty = await authenticateDevice({
       headers: headers({ "cf-access-jwt-assertion": "abc.def.ghi" }),
       mode: "access-jwt",
-      config: accessConfig,
       verifyAccessJwt: async () => ({ clientId: "", via: "access-jwt" }),
     });
     expect(empty.ok).toBe(false);
@@ -229,17 +220,36 @@ describe("header helpers", () => {
     expect(
       authInputFromEnv({
         DEVICE_AUTH: "access-jwt",
-        ACCESS_AUD: "aud-1",
         ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+        ACCESS_AUD_DEVICE: "aud-device",
+        ACCESS_AUD_MCP: "aud-mcp",
       } as RelayEnv),
     ).toEqual({
       mode: "access-jwt",
       config: {
         stubClientId: undefined,
         stubClientSecret: undefined,
-        accessAudience: "aud-1",
-        accessIssuer: "team.cloudflareaccess.com",
       },
     });
+  });
+
+  it("needs both application AUDs before Access verification is usable", () => {
+    const base = {
+      ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+      ACCESS_AUD_DEVICE: "aud-device",
+      ACCESS_AUD_MCP: "aud-mcp",
+    };
+    expect(accessConfigFromEnv(base)).toEqual({
+      teamDomain: "team.cloudflareaccess.com",
+      device: "aud-device",
+      mcp: "aud-mcp",
+    });
+    // Trims, and refuses a half-configured deployment either way round.
+    expect(accessConfigFromEnv({ ...base, ACCESS_AUD_MCP: "  " })).toBeUndefined();
+    expect(accessConfigFromEnv({ ...base, ACCESS_AUD_DEVICE: "" })).toBeUndefined();
+    expect(accessConfigFromEnv({ ...base, ACCESS_TEAM_DOMAIN: undefined })).toBeUndefined();
+    expect(
+      accessConfigFromEnv({ ...base, ACCESS_TEAM_DOMAIN: " team.cloudflareaccess.com " }),
+    ).toEqual({ teamDomain: "team.cloudflareaccess.com", device: "aud-device", mcp: "aud-mcp" });
   });
 });

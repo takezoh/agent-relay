@@ -247,10 +247,15 @@ describe("Access JWT verification", () => {
 });
 
 describe("worker boundary with Access JWT", () => {
+  const MCP_AUD = "aud-mcp";
+  const DEVICE_AUD = "aud-device";
+  // Both AUDs are required: /ws/device trusts the Service Token application,
+  // /mcp the owner-login one.
   const accessEnv = {
     DEVICE_AUTH: "access-jwt" as const,
     ACCESS_TEAM_DOMAIN: TEAM,
-    ACCESS_AUD: AUD,
+    ACCESS_AUD_DEVICE: DEVICE_AUD,
+    ACCESS_AUD_MCP: MCP_AUD,
   };
 
   function initializeRequest(headers: Record<string, string> = {}) {
@@ -261,22 +266,63 @@ describe("worker boundary with Access JWT", () => {
     } satisfies RequestInit;
   }
 
-  it("accepts a valid Access JWT", async () => {
+  /** A GET without the upgrade header: past auth the Worker answers 426. */
+  function deviceRequest(headers: Record<string, string> = {}) {
+    return { method: "GET", headers } satisfies RequestInit;
+  }
+
+  it("accepts a valid Access JWT on /mcp", async () => {
     mockJwks([primary.jwk]);
-    const jwt = await signToken(primary, claimsAt());
+    const jwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
     const response = await fetchAs("/mcp", initializeRequest({ "cf-access-jwt-assertion": jwt }), accessEnv);
     expect(response.status).toBe(200);
     const body = (await response.json()) as { result: { serverInfo: { name: string } } };
     expect(body.result.serverInfo.name).toBe("agent-relay");
   });
 
-  it("refuses a missing, expired or wrongly-audienced JWT", async () => {
+  it("checks each path against its own application AUD", async () => {
+    mockJwks([primary.jwk]);
+    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
+    const mcpJwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
+
+    // /ws/device: the Service Token application is the only one that opens it.
+    const deviceOk = await fetchAs(
+      "/ws/device",
+      deviceRequest({ "cf-access-jwt-assertion": deviceJwt }),
+      accessEnv,
+    );
+    expect(deviceOk.status).toBe(426);
+    const deviceBody = (await deviceOk.json()) as { error: { code: string } };
+    expect(deviceBody.error.code).toBe("upgrade_required");
+
+    const deviceWrongAud = await fetchAs(
+      "/ws/device",
+      deviceRequest({ "cf-access-jwt-assertion": mcpJwt }),
+      accessEnv,
+    );
+    expect(deviceWrongAud.status).toBe(403);
+    const wrongBody = (await deviceWrongAud.json()) as { error: { code: string } };
+    expect(wrongBody.error.code).toBe("invalid_access_jwt");
+
+    // /mcp: the owner-login application, and not the device one.
+    const mcpWrongAud = await fetchAs(
+      "/mcp",
+      initializeRequest({ "cf-access-jwt-assertion": deviceJwt }),
+      accessEnv,
+    );
+    expect(mcpWrongAud.status).toBe(403);
+    const mcpBody = (await mcpWrongAud.json()) as { error: { code: string; message: string } };
+    expect(mcpBody.error.code).toBe("invalid_access_jwt");
+    expect(mcpBody.error.message).toContain("aud");
+  });
+
+  it("refuses a missing, expired or unknown-audience JWT", async () => {
     mockJwks([primary.jwk]);
     const missing = await fetchAs("/mcp", initializeRequest(), accessEnv);
     expect(missing.status).toBe(401);
 
     const now = Math.floor(Date.now() / 1000);
-    const expired = await signToken(primary, claimsAt({ exp: now - 120 }));
+    const expired = await signToken(primary, claimsAt({ aud: [MCP_AUD], exp: now - 120 }));
     const denied = await fetchAs(
       "/mcp",
       initializeRequest({ "cf-access-jwt-assertion": expired }),
@@ -295,16 +341,49 @@ describe("worker boundary with Access JWT", () => {
     expect(deniedAud.status).toBe(403);
   });
 
-  it("refuses access-jwt mode when the team domain or AUD is missing", async () => {
-    const jwt = await signToken(primary, claimsAt());
-    const response = await fetchAs(
-      "/mcp",
-      initializeRequest({ "cf-access-jwt-assertion": jwt }),
-      { DEVICE_AUTH: "access-jwt", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "" },
-    );
-    expect(response.status).toBe(401);
-    const body = (await response.json()) as { error: { code: string } };
-    expect(body.error.code).toBe("device_auth_unconfigured");
+  it("refuses every path until both AUDs and the team domain are set", async () => {
+    mockJwks([primary.jwk]);
+    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
+    const mcpJwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
+    const envWithout = {
+      DEVICE_AUTH: "access-jwt" as const,
+      ACCESS_TEAM_DOMAIN: TEAM,
+      ACCESS_AUD_DEVICE: undefined,
+      ACCESS_AUD_MCP: undefined,
+    };
+
+    const cases: Array<[string, RequestInit, Partial<RelayEnv>]> = [
+      ["/mcp", initializeRequest({ "cf-access-jwt-assertion": mcpJwt }), envWithout],
+      [
+        "/ws/device",
+        deviceRequest({ "cf-access-jwt-assertion": deviceJwt }),
+        envWithout,
+      ],
+      // Only one of the two applications configured is still incomplete.
+      [
+        "/mcp",
+        initializeRequest({ "cf-access-jwt-assertion": mcpJwt }),
+        { ...envWithout, ACCESS_AUD_MCP: MCP_AUD },
+      ],
+      [
+        "/ws/device",
+        deviceRequest({ "cf-access-jwt-assertion": deviceJwt }),
+        { ...envWithout, ACCESS_AUD_DEVICE: DEVICE_AUD },
+      ],
+      // The team domain is required too.
+      [
+        "/mcp",
+        initializeRequest({ "cf-access-jwt-assertion": mcpJwt }),
+        { ...accessEnv, ACCESS_TEAM_DOMAIN: "" },
+      ],
+    ];
+
+    for (const [path, init, overrides] of cases) {
+      const response = await fetchAs(path, init, overrides);
+      expect(response.status, `${path} ${JSON.stringify(overrides)}`).toBe(401);
+      const body = (await response.json()) as { error: { code: string } };
+      expect(body.error.code).toBe("device_auth_unconfigured");
+    }
   });
 
   it("refuses stub credentials when DEVICE_AUTH is reject", async () => {

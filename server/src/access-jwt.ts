@@ -19,7 +19,7 @@ import type { AccessJwtVerifier } from "./core/auth.js";
 export interface AccessJwtVerifierOptions {
   /** <team>.cloudflareaccess.com — a scheme and trailing slash are tolerated. */
   teamDomain: string;
-  /** Access application audience tag (ACCESS_AUD). */
+  /** Access application audience tag (ACCESS_AUD_DEVICE or ACCESS_AUD_MCP). */
   audience: string;
   /** Override for tests; defaults to https://<teamDomain>/cdn-cgi/access/certs. */
   certsUrl?: string;
@@ -149,7 +149,7 @@ export function validateAccessClaims(input: {
       ? [claims.aud]
       : [];
   if (!audiences.includes(audience)) {
-    throw new AccessJwtError("wrong_audience", "Access JWT aud does not include ACCESS_AUD.");
+    throw new AccessJwtError("wrong_audience", "Access JWT aud does not include the application AUD for this path.");
   }
   if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) {
     throw new AccessJwtError("malformed_token", "Access JWT carries no exp.");

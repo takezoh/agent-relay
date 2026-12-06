@@ -10,6 +10,11 @@
  *   DEVICE_AUTH=stub             -> compare headers with DEVICE_AUTH_STUB_*
  *   DEVICE_AUTH=access-jwt       -> verify the JWT (JWKS, iss, aud, exp)
  *
+ * In access-jwt mode the trusted audience depends on the route: `/ws/device` is
+ * behind the Service Token application and `/mcp` behind the owner-login one,
+ * so the Worker holds two AUDs (ACCESS_AUD_DEVICE / ACCESS_AUD_MCP) and neither
+ * path is served until both are configured.
+ *
  * The device id always comes from the verified credential, never from a tool
  * argument (design F10).
  */
@@ -21,8 +26,33 @@ export type DeviceAuthMode = "reject" | "stub" | "access-jwt";
 export interface DeviceAuthConfig {
   stubClientId?: string;
   stubClientSecret?: string;
-  accessAudience?: string;
-  accessIssuer?: string;
+}
+
+/** Which Access application guards a route; each has its own AUD. */
+export type AccessAudienceKind = "device" | "mcp";
+
+/** Everything the Access JWT verifier needs, per application. */
+export interface AccessConfig {
+  teamDomain: string;
+  /** AUD of the application in front of `/ws/device` (Service Token). */
+  device: string;
+  /** AUD of the application in front of `/mcp` (owner login). */
+  mcp: string;
+}
+
+/**
+ * All three values are required: with only one AUD set, half the deployment
+ * would look authenticated while the other Access application is missing, so
+ * `access-jwt` mode refuses everything until the setup is complete.
+ */
+export function accessConfigFromEnv(
+  env: Pick<RelayEnv, "ACCESS_TEAM_DOMAIN" | "ACCESS_AUD_DEVICE" | "ACCESS_AUD_MCP">,
+): AccessConfig | undefined {
+  const teamDomain = (env.ACCESS_TEAM_DOMAIN ?? "").trim();
+  const device = (env.ACCESS_AUD_DEVICE ?? "").trim();
+  const mcp = (env.ACCESS_AUD_MCP ?? "").trim();
+  if (teamDomain === "" || device === "" || mcp === "") return undefined;
+  return { teamDomain, device, mcp };
 }
 
 /**
@@ -139,7 +169,7 @@ export async function authenticateDevice(input: AuthenticateInput): Promise<Devi
     return deny(
       401,
       "device_auth_unconfigured",
-      "DEVICE_AUTH=access-jwt needs ACCESS_TEAM_DOMAIN and ACCESS_AUD. Refusing until both are set.",
+      "DEVICE_AUTH=access-jwt needs ACCESS_TEAM_DOMAIN, ACCESS_AUD_DEVICE and ACCESS_AUD_MCP. Refusing until all three are set.",
     );
   }
   const { jwt } = readDeviceCredentials(input.headers);
@@ -182,8 +212,6 @@ export function authInputFromEnv(env: RelayEnv): {
     config: {
       stubClientId: env.DEVICE_AUTH_STUB_CLIENT_ID,
       stubClientSecret: env.DEVICE_AUTH_STUB_CLIENT_SECRET,
-      accessAudience: env.ACCESS_AUD,
-      accessIssuer: env.ACCESS_TEAM_DOMAIN,
     },
   };
 }
