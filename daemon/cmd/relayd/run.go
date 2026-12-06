@@ -69,6 +69,13 @@ func runCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Configuration errors are fatal on purpose: a missing token would make
+	// every handshake fail, and `run` retries failures forever (it is a
+	// resident process), so it must not start at all in that state.
+	if !cfg.Token.Present() {
+		return errors.New("no Service Token configured: set " + config.EnvTokenFile +
+			" or " + config.EnvClientID + "/" + config.EnvClientSecret + " (this is a configuration error, so run exits instead of retrying)")
+	}
 	if _, err := cfg.EnsureStateDir(); err != nil {
 		return err
 	}
@@ -269,15 +276,15 @@ func runCommand(args []string) error {
 	logf("device %q via %s (token: %s), state %s", cfg.DeviceName, redactURL(cfg.WorkerURL), cfg.TokenSource, cfg.StateDir)
 	logf("local MCP endpoint: http://%s/t/<token>/mcp (token in %s)", cfg.MCPAddr, cfg.MCPTokenPath)
 
-	err = client.Run(ctx)
-	if errors.Is(err, wss.ErrUnauthorized) {
-		return errors.New("the Worker rejected the Service Token (401/403); issue a new token and restart")
+	// client.Run is the resident loop: it reconnects (exponential backoff) on a
+	// refused dial, a dropped socket, a rejected credential or a failing
+	// heartbeat, and only returns when the context is cancelled — Ctrl-C or the
+	// service manager. Nothing here may turn a connection failure into an exit.
+	if err := client.Run(ctx); err != nil && ctx.Err() == nil {
+		return err
 	}
-	if ctx.Err() != nil {
-		logf("shutting down")
-		return nil
-	}
-	return err
+	logf("shutting down")
+	return nil
 }
 
 // shortText keeps a router-provided message one log line long; it can be a

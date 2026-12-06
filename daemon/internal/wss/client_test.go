@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -258,30 +259,121 @@ func TestHeartbeatPings(t *testing.T) {
 	<-done
 }
 
-func TestUnauthorizedStopsWithoutRetrying(t *testing.T) {
-	var hits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		http.Error(w, "denied", http.StatusForbidden)
-	}))
-	defer server.Close()
+// A rejected credential (401/403) is a reason to wait, not to exit: the daemon
+// is a resident process, and exiting takes the device offline until someone
+// notices. The reason code is logged; the token never is.
+func TestRejectedCredentialKeepsRetrying(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				http.Error(w, "denied", status)
+			}))
+			defer server.Close()
 
+			var logs []string
+			var mu sync.Mutex
+			client, err := New(Options{
+				URL:       "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/device",
+				Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
+				Heartbeat: time.Hour,
+				BaseDelay: 5 * time.Millisecond,
+				MaxDelay:  10 * time.Millisecond,
+				Log: func(format string, args ...any) {
+					mu.Lock()
+					logs = append(logs, fmt.Sprintf(format, args...))
+					mu.Unlock()
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- client.Run(ctx) }()
+
+			waitFor(t, 5*time.Second, func() bool { return hits.Load() >= 3 }, "repeated attempts")
+			cancel()
+			err = <-done
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run = %v, want context.Canceled (only the caller stops it)", err)
+			}
+			if hits.Load() < 3 {
+				t.Fatalf("a rejected credential must be retried, got %d attempts", hits.Load())
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			joined := strings.Join(logs, "\n")
+			if !strings.Contains(joined, "credential_rejected_"+fmt.Sprint(status)) {
+				t.Fatalf("the log must name the reason code:\n%s", joined)
+			}
+		})
+	}
+}
+
+// Unreachable Workers are retried too: the daemon survives a network or proxy
+// outage and connects once it is back.
+func TestDialFailuresAreRetried(t *testing.T) {
+	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+		}
+	})
+	var dials atomic.Int32
+	real := DefaultDialer
 	client, err := New(Options{
-		URL:       "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/device",
+		URL:       server.wsURL(),
 		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour,
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  10 * time.Millisecond,
+		Dial: func(ctx context.Context, url string, headers http.Header) (Conn, error) {
+			if dials.Add(1) <= 2 {
+				return nil, errors.New("connection refused")
+			}
+			return real(ctx, url, headers)
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = client.Run(context.Background())
-	if !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("Run = %v, want ErrUnauthorized", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	waitFor(t, 5*time.Second, func() bool { return server.conns.Load() >= 1 }, "a connection after the failures")
+	if dials.Load() < 3 {
+		t.Fatalf("expected the two failures plus a success, got %d dials", dials.Load())
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("a rejected credential must not be retried, got %d attempts", hits.Load())
+	cancel()
+	<-done
+}
+
+func TestReasonCodeIsShortAndCredentialFree(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{nil, "none"},
+		{fmt.Errorf("%w: %w", ErrUnauthorized, &StatusError{Code: 401}), "credential_rejected_401"},
+		{fmt.Errorf("%w: %w", ErrUnauthorized, &StatusError{Code: 403}), "credential_rejected_403"},
+		{&StatusError{Code: 502}, "handshake_http_502"},
+		{&stageError{stage: "hello", err: errors.New("reader failed")}, "hello_failed"},
+		{&stageError{stage: "read", err: errors.New("gone")}, "read_failed"},
+		{&stageError{stage: "heartbeat", err: errors.New("no pong")}, "heartbeat_failed"},
+		{context.DeadlineExceeded, "timeout"},
+		{errors.New("something else"), "connection_lost"},
+	}
+	for _, tc := range cases {
+		if got := ReasonCode(tc.err); got != tc.want {
+			t.Fatalf("ReasonCode(%v) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
 

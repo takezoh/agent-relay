@@ -24,7 +24,7 @@ daemon/
   cmd/relayd/inventory.go    `orca bot list --json` の表示
   cmd/relayd/doctor.go       設定と CLI の疎通検査（送信はしない）
   internal/config/           設定の読み込みと境界での検証。トークンは Secret 型で出力しない
-  internal/wss/              Worker への WebSocket クライアント（再接続・heartbeat・失効で終了）
+  internal/wss/              Worker への WebSocket クライアント（再接続・heartbeat・常駐）
   internal/localmcp/         127.0.0.1 限定の Streamable HTTP MCP サーバー（send_message）
   internal/dispatch/         状態機械・outbox（ファイル永続）・返信の相関・ポーリング
   internal/device/           Bot 一覧の TTL 付き snapshot と配送時の再解決
@@ -109,6 +109,19 @@ go build -o relayd ./cmd/relayd
 # 何も送らずに配送計画だけ見る
 ./relayd run --dry-run --url ws://127.0.0.1:8787/ws/device
 ```
+
+### `run` は常駐プロセス（切断しても終わらない）
+
+`run` は**常駐前提**で、WS が切れたとき・handshake に失敗したとき・heartbeat が通らないとき・
+Worker が 401/403 を返し続けるときも、**指数バックオフ（1s → 60s 上限 + ジッタ）で再接続し続ける**。
+止まるのは **Ctrl-C / SIGTERM / サービスの停止**だけで、自分から終了しない（終了すると device が
+黙って offline になり、誰も気づかないまま届かなくなるため）。ログには理由コードだけを出す
+（`credential_rejected_403`、`handshake_http_502`、`dial_failed`、`hello_failed`、`read_failed`、
+`heartbeat_failed`、`timeout`。トークンの値は出さない）。
+
+**設定エラーは例外で、即座に終了する**: Worker URL・Service Token が無い、state dir が書けない、
+loopback の port が使えない、などは再試行しても直らないので `run` は起動時にエラーで止まる
+（黙って再接続し続けない）。常駐化の例は次の節。
 
 `run` の起動時に stderr へ出すもの: 接続先の host（path/query は伏せる）、
 トークンの出所、state dir、Local MCP の URL（トークンは `<token>` と伏せる）と
@@ -306,7 +319,7 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 | 対象 | 内容 |
 |---|---|
 | `adapters/orca` | 引数配列が固定（本文・件名が argv に出ない）、自分の Bot だけ `--chat new`、UUID 以外を拒否、`messageId` のパース、警告行の読み飛ばし、`toolNameTaken` を成功扱い、timeout は `unknown`、JSON 付き非ゼロ終了は `refused`、JSON 無し非ゼロ終了は `unknown`、起動失敗は `refused`、実スクリプトで `$(…)` や `;` がリテラルなまま渡ること |
-| `internal/wss` | 実 WebSocket サーバーに対する hello → dispatch → ACK の往復、サーバー切断後の再接続、heartbeat の ping、401/403 で再試行せず終了、バックオフとジッタ、同じ dispatch を 2 回受けて Orca 送信が 1 回・ACK が 2 回 |
+| `internal/wss` | 実 WebSocket サーバーに対する hello → dispatch → ACK の往復、サーバー切断後の再接続、heartbeat の ping、401/403 でも終了せず再試行（理由コードをログ）、バックオフとジッタ、同じ dispatch を 2 回受けて Orca 送信が 1 回・ACK が 2 回 |
 | `internal/localmcp` | `send_message` の一覧と schema、既知 `reply_to` の受理、未知 `reply_to` の `isError`、必須入力の検証、トークン無し/誤りは 401、パス形式のトークン、非ループバックの RemoteAddr は 403、`0.0.0.0` の待受を拒否、トークンファイル 0600 |
 | `internal/dispatch` | 遷移表の全辺と不正遷移、重複配送の抑止（再起動を跨ぐものを含む）、`unknown` の記録と自動再送拒否、`failed` からの明示再試行、宛先解決失敗、空本文、返信の 3 キー照合、同一返信の冪等と上書き拒否、`requestId` 照合とポーリング |
 | `internal/device` | TTL キャッシュ、接続時と要求時の読み直し（`Refresh`）とその観測時刻、配送時の毎回再読み、同名の曖昧、不在、UUID 以外 |
@@ -327,7 +340,7 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 7. `--from` は名乗りであって認証ではない（設計 F10）。権限判定に使わない。
 
 Node 版から増えたもの: Local MCP サーバー、ファイル永続の outbox と `unknown`、
-`EnsureTool`、`inventory` / `doctor`、heartbeat、失効時の終了。
+`EnsureTool`、`inventory` / `doctor`、heartbeat、常駐（切断・401 でも再接続し、止めるのは利用者だけ）。
 
 ## 設計からの逸脱・実装上の判断
 

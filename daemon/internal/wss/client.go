@@ -1,9 +1,11 @@
 // Package wss is the daemon's WebSocket client for the Worker.
 //
 // One connection at a time. It reconnects with exponential backoff and jitter,
-// sends a hello frame on open, keeps the link alive with protocol pings, and
-// stops for good when the credential is rejected (design: 失効時は終了, since a
-// revoked Service Token will not start working again by retrying).
+// sends a hello frame on open, and keeps the link alive with protocol pings.
+// Run only returns when its context is cancelled: a refused connection, a
+// dropped socket, a rejected credential and a failing heartbeat are all reasons
+// to wait and try again, because a daemon that exits is a device that silently
+// disappears. The operator stops it with Ctrl-C / the service manager.
 package wss
 
 import (
@@ -25,7 +27,9 @@ import (
 // Errors that stop the reconnect loop.
 var (
 	// ErrUnauthorized means the Worker rejected the Service Token (401/403 or
-	// a policy-violation close). Retrying cannot fix it; the operator must.
+	// a policy-violation close). It is reported (ReasonCode) and retried: the
+	// cause may be fixed on the Worker side while the daemon keeps running, and
+	// exiting would take the device offline until someone notices.
 	ErrUnauthorized = errors.New("worker rejected the device credential")
 	// ErrNotConnected means Send was called while the socket is down.
 	ErrNotConnected = errors.New("not connected to the worker")
@@ -124,8 +128,9 @@ func New(opts Options) (*Client, error) {
 	return &Client{opts: opts, dial: dial, log: logf}, nil
 }
 
-// Run connects and reconnects until ctx is cancelled or the credential is
-// rejected. The returned error is ctx.Err() on shutdown.
+// Run connects and reconnects until ctx is cancelled. It never returns because
+// a connection failed: only the caller can stop it. The returned error is
+// ctx.Err().
 func (c *Client) Run(ctx context.Context) error {
 	attempt := 0
 	for {
@@ -137,19 +142,18 @@ func (c *Client) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, ErrUnauthorized) {
-			c.log("device credential rejected; not retrying: %v", err)
-			return ErrUnauthorized
-		}
-		if err != nil {
-			c.log("connection closed: %v", err)
-		}
 		if time.Since(started) >= 30*time.Second {
 			attempt = 0
 		}
 		attempt++
+		reason := ReasonCode(err)
+		if err != nil {
+			// The code carries no credential and no URL: the operator reads
+			// `credential_rejected_403` and knows what to fix.
+			c.log("connection failed (reason=%s); retrying", reason)
+		}
 		delay := Backoff(attempt, c.opts.BaseDelay, c.opts.MaxDelay, c.opts.Jitter)
-		c.log("reconnecting in %s", delay.Round(time.Millisecond))
+		c.log("reconnecting in %s (reason=%s)", delay.Round(time.Millisecond), reason)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -157,6 +161,42 @@ func (c *Client) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-timer.C:
 		}
+	}
+}
+
+// stageError names the step that failed, so ReasonCode can report a fixed code
+// instead of repeating the error text (which may hold a URL).
+type stageError struct {
+	stage string
+	err   error
+}
+
+func (e *stageError) Error() string { return e.stage + ": " + e.err.Error() }
+func (e *stageError) Unwrap() error { return e.err }
+
+// ReasonCode classifies a connection failure into a short, credential-free code
+// for logs: `credential_rejected_403`, `handshake_http_502`, `dial_failed`,
+// `hello_failed`, `read_failed`, `heartbeat_failed`, `timeout`, `none`.
+func ReasonCode(err error) string {
+	if err == nil {
+		return "none"
+	}
+	var stage *stageError
+	var status *StatusError
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		if errors.As(err, &status) {
+			return fmt.Sprintf("credential_rejected_%d", status.Code)
+		}
+		return "credential_rejected"
+	case errors.As(err, &status):
+		return fmt.Sprintf("handshake_http_%d", status.Code)
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "timeout"
+	case errors.As(err, &stage):
+		return stage.stage + "_failed"
+	default:
+		return "connection_lost"
 	}
 }
 
@@ -232,9 +272,9 @@ func (c *Client) connectOnce(ctx context.Context) error {
 	conn, err := c.dial(ctx, c.opts.URL, c.opts.Headers)
 	if err != nil {
 		if isUnauthorized(err) {
-			return fmt.Errorf("%w: %v", ErrUnauthorized, err)
+			return fmt.Errorf("%w: %w", ErrUnauthorized, err)
 		}
-		return fmt.Errorf("dial: %w", err)
+		return &stageError{stage: "dial", err: err}
 	}
 	c.setConn(conn)
 	defer func() {
@@ -246,10 +286,10 @@ func (c *Client) connectOnce(ctx context.Context) error {
 
 	hello, err := c.opts.Hello(ctx)
 	if err != nil {
-		return fmt.Errorf("hello: %w", err)
+		return &stageError{stage: "hello", err: err}
 	}
 	if err := c.writeJSON(ctx, conn, hello); err != nil {
-		return fmt.Errorf("hello: %w", err)
+		return &stageError{stage: "hello", err: err}
 	}
 
 	hbCtx, stopHeartbeat := context.WithCancel(ctx)
@@ -286,7 +326,7 @@ func (c *Client) heartbeat(ctx context.Context, conn Conn, out chan<- error) {
 					return
 				}
 				_ = conn.Close(websocket.StatusPolicyViolation, "heartbeat failed")
-				out <- fmt.Errorf("heartbeat: %w", err)
+				out <- &stageError{stage: "heartbeat", err: err}
 				return
 			}
 		}
@@ -303,7 +343,7 @@ func (c *Client) readLoop(ctx context.Context, conn Conn) error {
 			if isUnauthorized(err) {
 				return fmt.Errorf("%w: %v", ErrUnauthorized, err)
 			}
-			return fmt.Errorf("read: %w", err)
+			return &stageError{stage: "read", err: err}
 		}
 		var frame wire.Inbound
 		if err := json.Unmarshal(raw, &frame); err != nil {
@@ -322,7 +362,7 @@ func (c *Client) readLoop(ctx context.Context, conn Conn) error {
 			continue
 		}
 		if err := c.writeJSON(ctx, conn, reply); err != nil {
-			return fmt.Errorf("write reply: %w", err)
+			return &stageError{stage: "write", err: err}
 		}
 	}
 }
