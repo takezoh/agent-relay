@@ -146,6 +146,22 @@ Version ID `20b230e1-8749-45b8-a54c-90c47b0b30c3`）で **device は見えるよ
 WS が維持されていない（送信中または再接続待ち）。最終状態は `RELAY_MCP_ADMINS = ""`、
 Version ID `5d3f2820-6dfa-4cd2-85c1-5f841dca4a7a`、テスト用 Service Token は削除済み。
 
+2026-12-06 10:42 の再試行（daemon が常駐で接続、管理者あり: Version ID
+`a3285630-6b62-48a1-8be2-640cd526db2e`）で **relay から daemon まで届いた**:
+`list_devices` は `DESKTOP-PJNFA6R` を `connected: true` / `stale: false`（`observed_at` 10:40:32）で返し、
+`list_bots` は 6 bots（Developer `c915bfa1-…` を含む）、`send_message` は `accepted: true`
+（`msg_b15a7bde267c`、10:42:16）で daemon 段の ack（`daemon_at` 10:42:16.354）まで記録された。
+その後の `get_message_status` は `state: queued` / `attempts: 2` / `has_reply: false` で、
+`last_error` は
+`orca send refused: code=no_active_sender_terminal: Could not determine the calling terminal for this
+orchestration command. Pass --from with your own terminal's handle …`。daemon が Orca の terminal
+handle を持たない（`AGENT_RELAY_ORCA_FROM` / `--orca-from` 未設定で、生きた Orca terminal の中で
+動いていない）ため **daemon → Orca の送信段で止まる**。`list_messages`（受信箱）は空。
+同じ設定が返信のポーリングにも必要なので、`--orca-from` を渡す（または live terminal 内で起動する）
+まで配送は完了しない。relay・Access・AUD・snapshot の側は正常。
+最終状態は `RELAY_MCP_ADMINS = ""`、Version ID `da4e2afb-6e42-46f3-9b35-cab75bea9592`、
+テスト用 Service Token は削除済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
