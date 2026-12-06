@@ -125,6 +125,18 @@ Upgrade を投げると **426 `upgrade_required`**（= Access と Worker の認�
 `--url`、ハンドシェイクの失敗）を確認する必要がある。最終状態は `RELAY_MCP_ADMINS = ""`、
 Version ID `7f29ed3b-5e60-4e19-9594-74fcbb435eee`、テスト用 Service Token は削除済み。
 
+2026-12-06 10:03 の再試行（daemon を Windows host で `relayd doctor` → `run`、管理者あり:
+Version ID `20b230e1-8749-45b8-a54c-90c47b0b30c3`）で **device は見えるようになった**:
+`access:353db92d…access` / name `DESKTOP-PJNFA6R` / `windows/amd64` / `connected: true`。
+ただし `list_bots(refresh: true)` の再読が
+`bot_list_failed: exec: "orca": executable file not found in %PATH%` で失敗し、Bot 一覧は空のまま
+（`observed_at: null`、stale_reasons `never_observed` / `refresh_failed`）。daemon が `orca` CLI を
+解決できないのが原因なので、`relayd run --orca <orca のパス>` か PATH の設定が要る。
+`send_message` は `unknown_bot`（snapshot が無いので宛先が引けない）。
+`/ws/device` に有効な Service Token で Upgrade すると 426 `upgrade_required`（認証は通過）。
+最終状態は `RELAY_MCP_ADMINS = ""`、Version ID `6bee720d-488a-482f-b72c-e1999c4ba5be`、
+テスト用 Service Token は削除済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
