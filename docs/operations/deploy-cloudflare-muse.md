@@ -6,9 +6,9 @@
 ## 0. 必要なもの（人の判断）
 | 項目 | 例 | 備考 |
 |---|---|---|
-| Cloudflare アカウント | 既存のもの | Workers 有料/無料は DO の SQLite と Hibernation が使える範囲で選ぶ |
-| ホスト名 | `relay.example.com` | 自分のドメインのサブドメイン。`workers.dev` は**使わない**（Access を迂回できるため `workers_dev = false`） |
-| Access のセルフホストアプリ | `relay.example.com` | device（daemon）は **Service Token**、Muse などの MCP クライアントは **OAuth** |
+| Cloudflare アカウント | **デフォルトアカウント**（2026-12-06 決定） | Workers 有料/無料は DO の SQLite と Hibernation が使える範囲で選ぶ |
+| ホスト名 | **`<relay-host>`**（2026-12-06 決定。`<zone>` のサブドメイン） | `workers.dev` は**使わない**（Access を迂回できるため `workers_dev = false`） |
+| Access のセルフホストアプリ | `<relay-host>` | device（daemon）は **Service Token**、Muse などの MCP クライアントは **OAuth** |
 | Service Token | device ごとに 1 つ | `CF-Access-Client-Id` / `CF-Access-Client-Secret`。OS の資格情報域に置く |
 | `ACCESS_AUD` | Access アプリの AUD タグ | Worker が JWT の aud を検証する |
 
@@ -32,17 +32,17 @@ npx wrangler deploy
 ```sh
 npx wrangler routes list      # 現状の確認
 # ダッシュボード: Workers → agent-relay → Settings → Domains & Routes → Add custom domain
-#   例: relay.example.com（DNS レコードは Cloudflare が作る）
+#   例: <relay-host>（DNS レコードは Cloudflare が作る）
 ```
 `wrangler.toml` に `routes` を書く場合はデプロイ前に足す:
 
 ```toml
-routes = [{ pattern = "relay.example.com", custom_domain = true }]
+routes = [{ pattern = "<relay-host>", custom_domain = true }]
 ```
 
 ## 4. Access アプリ（2 つの入口を分ける）
-1. **device 用**: `relay.example.com/ws/device` に Service Token を要求するポリシー（`Service Auth`、対象は device ごとの Service Token）。
-2. **MCP 用**: `relay.example.com/mcp` は OAuth（Access のアプリ + 許可ポリシー）。Muse の Custom Connector はここに繋ぐ。
+1. **device 用**: `<relay-host>/ws/device` に Service Token を要求するポリシー（`Service Auth`、対象は device ごとの Service Token）。
+2. **MCP 用**: `<relay-host>/mcp` は OAuth（Access のアプリ + 許可ポリシー）。Muse の Custom Connector はここに繋ぐ。
 3. Access アプリから **AUD タグ**を控え、Worker の secret に入れる:
 ```sh
 npx wrangler secret put ACCESS_AUD        # AUD タグ
@@ -57,22 +57,22 @@ npx wrangler deploy
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
-  --ws-url wss://relay.example.com/ws/device `
+  --ws-url wss://<relay-host>/ws/device `
   --orca-exe C:\path\to\orca.exe
 ```
 - Service Token は環境変数ではなく **OS の資格情報域**（DPAPI / 資格情報マネージャ）に置く実装が未着手。当面は環境変数で動かし、常駐化のときに移す。
 - 常駐化（タスクスケジューラ or サービス）と `--orca-from` の terminal handle の用意は未実装。
 
 ## 6. Muse 側
-1. Muse の Custom Connector に `https://relay.example.com/mcp` を登録し、OAuth で認可する。
+1. Muse の Custom Connector に `https://<relay-host>/mcp` を登録し、OAuth で認可する。
 2. `initialize` → `tools/list` → `list_bots` → `send_message` → `list_messages` の順に試す。
 3. Muse が OAuth 2.1 の動的クライアント登録に対応しているかは**未確認**。Access のアプリ設定（OAuth クライアント種別）は Muse の対応に合わせて決める。
 
 ## 7. 疎通の確認（順に）
 | 段 | コマンド | 期待 |
 |---|---|---|
-| Worker 起動 | `curl -s https://relay.example.com/healthz` | `ok` |
-| Access（MCP） | ブラウザで `https://relay.example.com/mcp` を開く | Access のログインに飛ぶ（= 保護されている） |
+| Worker 起動 | `curl -s https://<relay-host>/healthz` | `ok` |
+| Access（MCP） | ブラウザで `https://<relay-host>/mcp` を開く | Access のログインに飛ぶ（= 保護されている） |
 | device 認証 | `relayd doctor` | `device auth ok` |
 | WS | `relayd run` のログ | 接続と heartbeat |
 | 配送 | MCP から `send_message` | `accepted`、daemon が実 Orca に配送 |
@@ -82,3 +82,19 @@ relayd.exe run `
 - `npx wrangler rollback` で前のバージョンへ。DO のデータは残る（消すなら `wrangler delete` の前にエクスポート）。
 - Access アプリと Service Token を消す → device は繋がらなくなる（その前に daemon を止める）。
 - `workers_dev` は常に `false` のまま（公開経路を作らない）。
+
+## 9. この VM からデプロイする場合（API トークン）
+
+この sandbox の `wrangler` は未ログインなので、次のどちらかが要る。**トークンは chat に貼らない。**
+
+1. **ホストで流す（推奨）**: ホストで `npx wrangler login` してから、この文書の 2 以降を実行する。VPS もブラウザもホスト側で完結する。
+2. **この VM から流す**: Cloudflare の API トークンを作り（スコープは下記）、**0600 のファイル**としてこの VM に置く。置き場所は `/home/agent/.cf-agent-relay.token`。読み込みは
+   ```sh
+   cd server && CLOUDFLARE_API_TOKEN="$(cat /home/agent/.cf-agent-relay.token)" npx wrangler whoami
+   ```
+   使い終わったらトークンを revoke し、ファイルを消す。
+
+必要なスコープ（最小）:
+- Account: **Workers Scripts:Edit**
+- Zone `<zone>`: **Zone:Read**、**DNS:Edit**、**Access: Apps and Policies:Edit**
+（`workers_dev=false` のため、公開経路の作成権限は要らない）
