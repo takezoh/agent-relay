@@ -17,7 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -173,11 +175,17 @@ var (
 )
 
 // Bot is one bot from `orca bot list --json`.
+//
+// Host is the Orca server that owns the bot (`--on <server>`), when the CLI
+// reports it. The real `bot list --json` seen so far carries `clients[]`
+// (computers) but no per-bot server, so Host is usually empty and the server
+// is discovered from the send error instead (see SendDetailed).
 type Bot struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Specialty string `json:"specialty,omitempty"`
 	Paused    bool   `json:"paused,omitempty"`
+	Host      string `json:"-"`
 }
 
 // SendRequest is everything `orca orchestration send` needs.
@@ -225,6 +233,33 @@ type CLI struct {
 	MessageType string
 	// ToolName is the fixed MCP server name for EnsureTool.
 	ToolName string
+	// OrcaOn is the Orca server that owns the target bots (`--on <server>`,
+	// e.g. "orca.sbx"). Empty means "discover": from `bot list --json` when it
+	// says, otherwise from a one-time retry hinted by the send error.
+	OrcaOn string
+	// Log receives one-line notes (e.g. which host was resolved). Nil discards.
+	Log func(format string, args ...any)
+
+	hostMu    sync.Mutex
+	hostCache map[string]string
+}
+
+// orcaHostHint finds `use --on <server>` in a refusal message. Last resort: the
+// bot list is the preferred source, and this is used at most once per send.
+var orcaHostHint = regexp.MustCompile(`--on ([A-Za-z0-9._-]+)`)
+
+func onHintFromError(text string) string {
+	m := orcaHostHint.FindStringSubmatch(text)
+	if len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+func (c *CLI) logf(format string, args ...any) {
+	if c.Log != nil {
+		c.Log(format, args...)
+	}
 }
 
 // New builds a CLI with the real runner.
@@ -289,11 +324,37 @@ func (c *CLI) SendMessage(ctx context.Context, req SendRequest) (string, error) 
 
 // SendDetailed is SendMessage plus the classification of a failure.
 func (c *CLI) SendDetailed(ctx context.Context, req SendRequest) (SendResult, error) {
-	args, err := c.SendArgs(req)
+	// A bot may live on another Orca server (`--on <server>`, e.g. "orca.sbx").
+	// Without it the CLI refuses the send outright, so resolve it first.
+	on := c.resolveHost(ctx, req.BotUUID)
+
+	args, err := c.sendArgs(req, on)
 	if err != nil {
 		return SendResult{}, err
 	}
-	res, runErr := c.run(ctx, c.sendTimeout(), args, []byte(req.Body))
+	result, sendErr := c.classifySend(ctx, args, req.Body)
+	if sendErr == nil || on != "" {
+		return result, sendErr
+	}
+
+	// The refusal may name the server. Retry exactly once with it: a wrong
+	// host would otherwise loop forever, and a second refusal is reported as is.
+	hint := onHintFromError(sendErr.Error())
+	if hint == "" {
+		return result, sendErr
+	}
+	retryArgs, argErr := c.sendArgs(req, hint)
+	if argErr != nil {
+		return result, sendErr
+	}
+	c.logf("orca host: %s (from retry)", hint)
+	c.rememberHost(hostKey(req.BotUUID), hint)
+	return c.classifySend(ctx, retryArgs, req.Body)
+}
+
+// classifySend runs one `orca orchestration send` and classifies the answer.
+func (c *CLI) classifySend(ctx context.Context, args []string, body string) (SendResult, error) {
+	res, runErr := c.run(ctx, c.sendTimeout(), args, []byte(body))
 	if runErr != nil {
 		if errors.Is(runErr, ErrTimeout) {
 			// The CLI was killed mid-call: it may already have delivered.
@@ -348,8 +409,15 @@ func (c *CLI) SendDetailed(ctx context.Context, req SendRequest) (SendResult, er
 	}
 }
 
-// SendArgs builds the argv for `orca orchestration send`.
+// SendArgs builds the argv for `orca orchestration send` with the configured
+// server, if any.
 func (c *CLI) SendArgs(req SendRequest) ([]string, error) {
+	return c.sendArgs(req, strings.TrimSpace(c.OrcaOn))
+}
+
+// sendArgs builds the argv for `orca orchestration send` for one server (empty
+// means "this computer").
+func (c *CLI) sendArgs(req SendRequest, on string) ([]string, error) {
 	botUUID := strings.TrimSpace(req.BotUUID)
 	if !IsUUID(botUUID) {
 		return nil, fmt.Errorf("%w: got %q", ErrUnsafeRecipient, botUUID)
@@ -380,7 +448,60 @@ func (c *CLI) SendArgs(req SendRequest) ([]string, error) {
 	if from := strings.TrimSpace(c.From); from != "" {
 		args = append(args, "--from", from)
 	}
+	if server := strings.TrimSpace(on); server != "" {
+		args = append(args, "--on", server)
+	}
 	return args, nil
+}
+
+// resolveHost decides which Orca server owns the bot: `--orca-on` wins, then
+// `bot list --json` if it names one, otherwise nothing (the send error may hint
+// one). A bot's answer is cached, including "no host", so the extra CLI call
+// happens once per bot and not once per send.
+func (c *CLI) resolveHost(ctx context.Context, botUUID string) string {
+	if on := strings.TrimSpace(c.OrcaOn); on != "" {
+		return on
+	}
+	key := hostKey(botUUID)
+	if host, ok := c.cachedHost(key); ok {
+		return host
+	}
+
+	bots, err := c.BotList(ctx)
+	if err != nil {
+		c.rememberHost(key, "")
+		return ""
+	}
+	host := ""
+	for _, bot := range bots {
+		if strings.EqualFold(bot.ID, botUUID) {
+			host = strings.TrimSpace(bot.Host)
+			break
+		}
+	}
+	c.rememberHost(key, host)
+	if host != "" {
+		c.logf("orca host: %s (from bot list)", host)
+	}
+	return host
+}
+
+func hostKey(botUUID string) string { return strings.ToLower(strings.TrimSpace(botUUID)) }
+
+func (c *CLI) cachedHost(key string) (string, bool) {
+	c.hostMu.Lock()
+	defer c.hostMu.Unlock()
+	host, ok := c.hostCache[key]
+	return host, ok
+}
+
+func (c *CLI) rememberHost(key, host string) {
+	c.hostMu.Lock()
+	defer c.hostMu.Unlock()
+	if c.hostCache == nil {
+		c.hostCache = make(map[string]string)
+	}
+	c.hostCache[key] = host
 }
 
 // EnsureTool registers the Local MCP server with one bot. A `toolNameTaken`
@@ -644,7 +765,7 @@ func ParseBotList(stdout []byte) ([]Bot, error) {
 		if strings.TrimSpace(b.ID) == "" || strings.TrimSpace(b.Name) == "" {
 			continue
 		}
-		bots = append(bots, Bot{ID: b.ID, Name: b.Name, Specialty: b.Specialty, Paused: b.Paused})
+		bots = append(bots, Bot{ID: b.ID, Name: b.Name, Specialty: b.Specialty, Paused: b.Paused, Host: b.host()})
 	}
 	return bots, nil
 }
@@ -654,6 +775,22 @@ type jsonBot struct {
 	Name      string `json:"name"`
 	Specialty string `json:"specialty"`
 	Paused    bool   `json:"paused"`
+	// The CLI has not been seen to publish a per-bot server; accept the
+	// plausible spellings so a future one is used instead of guessed.
+	Server      string `json:"server"`
+	On          string `json:"on"`
+	Host        string `json:"host"`
+	Environment string `json:"environment"`
+}
+
+// host is the Orca server this bot lives on, if the CLI reports one.
+func (b jsonBot) host() string {
+	for _, value := range []string{b.Server, b.On, b.Host, b.Environment} {
+		if s := strings.TrimSpace(value); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // ParseMail parses `orca orchestration check --peek --json` output. The

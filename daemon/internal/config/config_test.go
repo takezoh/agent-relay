@@ -247,3 +247,45 @@ func TestOrcaTimeoutDefaultsAndFlag(t *testing.T) {
 		t.Fatalf("a zero orca timeout must be refused, got %v", err)
 	}
 }
+
+// The target bots may live on another Orca server (`--on orca.sbx`). It is a
+// setting, and the daemon can also discover it; empty means "discover".
+func TestOrcaOnComesFromFlagOrEnvironment(t *testing.T) {
+	base := map[string]string{
+		EnvURL:          "wss://relay.example.com/ws/device",
+		EnvClientID:     "id",
+		EnvClientSecret: "secret",
+	}
+	cfg, err := Load(Flags{}, env(base))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OrcaOn != "" {
+		t.Fatalf("OrcaOn defaults to empty (discover), got %q", cfg.OrcaOn)
+	}
+
+	cfg, err = Load(Flags{}, env(withKV(base, EnvOrcaOn, "orca.sbx")))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OrcaOn != "orca.sbx" {
+		t.Fatalf("OrcaOn = %q", cfg.OrcaOn)
+	}
+
+	cfg, err = Load(Flags{OrcaOn: "orca.other"}, env(withKV(base, EnvOrcaOn, "orca.sbx")))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OrcaOn != "orca.other" {
+		t.Fatalf("the flag must win, got %q", cfg.OrcaOn)
+	}
+}
+
+func withKV(base map[string]string, key, value string) map[string]string {
+	out := make(map[string]string, len(base)+1)
+	for k, v := range base {
+		out[k] = v
+	}
+	out[key] = value
+	return out
+}

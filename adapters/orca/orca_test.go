@@ -3,6 +3,7 @@ package orca
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,6 +114,8 @@ func TestSendArgsRejectsUnsafeRecipientAndEmptyBody(t *testing.T) {
 func TestSendParsesMessageID(t *testing.T) {
 	runner := &fakeRunner{result: jsonResult(`{"ok":true,"result":{"messageId":"msg_0219ae473770","next":"Bot answers"}}`)}
 	cli := newTestCLI(runner)
+	// No discovery call in this test: the send itself is what is being checked.
+	cli.rememberHost(hostKey("c915bfa1-c423-4deb-96f3-3552d45f0222"), "")
 	id, err := cli.Send(context.Background(), "c915bfa1-c423-4deb-96f3-3552d45f0222", "subject", "body")
 	if err != nil {
 		t.Fatalf("Send: %v", err)
@@ -493,5 +496,177 @@ func TestTheProcessIsKilledWhenTheTimeoutFires(t *testing.T) {
 	}
 	if elapsed > 10*time.Second {
 		t.Fatalf("the child was not killed in time: %s", elapsed)
+	}
+}
+
+// --- bot host (`--on <server>`) -------------------------------------------
+//
+// A bot may live on another Orca server (`--on orca.sbx`). Without it the CLI
+// refuses the send: there is no resolution by bot id across servers.
+
+const hostTestBot = "c915bfa1-c423-4deb-96f3-3552d45f0222"
+
+func hostTestCLI(runner Runner, log *[]string) *CLI {
+	cli := newTestCLI(runner)
+	cli.Log = func(format string, args ...any) {
+		if log != nil {
+			*log = append(*log, fmt.Sprintf(format, args...))
+		}
+	}
+	return cli
+}
+
+func argsContain(args []string, want ...string) bool {
+	for i := 0; i+len(want) <= len(args); i++ {
+		match := true
+		for j, w := range want {
+			if args[i+j] != w {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func sendCalls(runner *fakeRunner) []call {
+	var sends []call
+	for _, c := range runner.calls {
+		if len(c.args) > 0 && c.args[0] == "orchestration" {
+			sends = append(sends, c)
+		}
+	}
+	return sends
+}
+
+func refusal(message string) Result {
+	return Result{ExitCode: 1, Stdout: jsonResult(fmt.Sprintf(`{"ok":false,"error":{"code":"runtime_error","message":%q}}`, message)).Stdout}
+}
+
+func TestSendArgsIncludeTheConfiguredServer(t *testing.T) {
+	cli := New("orca")
+	cli.OrcaOn = "orca.sbx"
+	args, err := cli.SendArgs(SendRequest{BotUUID: hostTestBot, Body: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !argsContain(args, "--on", "orca.sbx") {
+		t.Fatalf("argv = %v", args)
+	}
+	// Without --on the argv stays as it was.
+	cli.OrcaOn = ""
+	args, _ = cli.SendArgs(SendRequest{BotUUID: hostTestBot, Body: "b"})
+	if argsContain(args, "--on") {
+		t.Fatalf("argv must not carry --on when none is configured: %v", args)
+	}
+}
+
+func TestHostComesFromBotListWhenItSays(t *testing.T) {
+	runner := &fakeRunner{onRun: func(_ context.Context, c call) (Result, error) {
+		if len(c.args) > 0 && c.args[0] == "bot" {
+			return jsonResult(`{"ok":true,"result":{"bots":[{"id":"c915bfa1-c423-4deb-96f3-3552d45f0222","name":"Developer","server":"orca.sbx"}]}}`), nil
+		}
+		return jsonResult(`{"ok":true,"result":{"messageId":"msg_1"}}`), nil
+	}}
+	var logs []string
+	cli := hostTestCLI(runner, &logs)
+
+	if _, err := cli.Send(context.Background(), hostTestBot, "s", "b"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	sends := sendCalls(runner)
+	if len(sends) != 1 || !argsContain(sends[0].args, "--on", "orca.sbx") {
+		t.Fatalf("sends = %+v", sends)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "orca host: orca.sbx (from bot list)") {
+		t.Fatalf("logs = %v", logs)
+	}
+	// The answer is cached: the second send does not read the bot list again.
+	before := len(runner.calls)
+	if _, err := cli.Send(context.Background(), hostTestBot, "s", "b2"); err != nil {
+		t.Fatalf("second Send: %v", err)
+	}
+	if got := len(runner.calls) - before; got != 1 {
+		t.Fatalf("the host lookup must be cached, %d extra calls", got)
+	}
+}
+
+func TestHostComesFromTheErrorAndRetriesOnce(t *testing.T) {
+	var sends int
+	runner := &fakeRunner{onRun: func(_ context.Context, c call) (Result, error) {
+		if len(c.args) > 0 && c.args[0] == "bot" {
+			// The real bot list carries no per-bot server.
+			return jsonResult(`{"ok":true,"result":{"bots":[{"id":"c915bfa1-c423-4deb-96f3-3552d45f0222","name":"Developer"}],"clients":[{"name":"DESKTOP-PJNFA6R","bots":[]}]}}`), nil
+		}
+		sends++
+		if argsContain(c.args, "--on", "orca.sbx") {
+			return jsonResult(`{"ok":true,"result":{"messageId":"msg_retry"}}`), nil
+		}
+		return refusal("There is no bot named c915bfa1-… on this computer. Developer is on orca.sbx: use --on orca.sbx --to bot:Developer."), nil
+	}}
+	var logs []string
+	cli := hostTestCLI(runner, &logs)
+
+	id, err := cli.Send(context.Background(), hostTestBot, "s", "b")
+	if err != nil {
+		t.Fatalf("Send after the hinted retry: %v", err)
+	}
+	if id != "msg_retry" {
+		t.Fatalf("messageId = %q", id)
+	}
+	if sends != 2 {
+		t.Fatalf("expected the failed send plus one retry, got %d", sends)
+	}
+	sendsList := sendCalls(runner)
+	if !argsContain(sendsList[1].args, "--on", "orca.sbx") {
+		t.Fatalf("the retry must carry --on orca.sbx: %v", sendsList[1].args)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "orca host: orca.sbx (from retry)") {
+		t.Fatalf("logs = %v", logs)
+	}
+}
+
+func TestHostRetryHappensOnlyOnce(t *testing.T) {
+	var sends int
+	runner := &fakeRunner{onRun: func(_ context.Context, c call) (Result, error) {
+		if len(c.args) > 0 && c.args[0] == "bot" {
+			return jsonResult(`{"ok":true,"result":{"bots":[]}}`), nil
+		}
+		sends++
+		return refusal("use --on orca.sbx --to bot:Developer"), nil
+	}}
+	cli := hostTestCLI(runner, nil)
+
+	_, err := cli.Send(context.Background(), hostTestBot, "s", "b")
+	if err == nil {
+		t.Fatal("a second refusal must be reported")
+	}
+	var sendErr *SendError
+	if !errors.As(err, &sendErr) || sendErr.Outcome != OutcomeRefused {
+		t.Fatalf("err = %v", err)
+	}
+	if sends != 2 {
+		t.Fatalf("exactly one retry is allowed, got %d sends", sends)
+	}
+}
+
+func TestNoHostHintMeansNoRetry(t *testing.T) {
+	var sends int
+	runner := &fakeRunner{onRun: func(_ context.Context, c call) (Result, error) {
+		if len(c.args) > 0 && c.args[0] == "bot" {
+			return jsonResult(`{"ok":true,"result":{"bots":[]}}`), nil
+		}
+		sends++
+		return refusal("bot is paused and rejected the message"), nil
+	}}
+	cli := hostTestCLI(runner, nil)
+	if _, err := cli.Send(context.Background(), hostTestBot, "s", "b"); err == nil {
+		t.Fatal("expected the refusal")
+	}
+	if sends != 1 {
+		t.Fatalf("an error without a host hint must not retry, got %d", sends)
 	}
 }

@@ -48,6 +48,7 @@ daemon/
 | なし | `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Service Token を環境変数で渡す | なし |
 | `--state-dir` | `AGENT_RELAY_STATE_DIR` | outbox と loopback トークンの置き場 | `os.UserConfigDir()/agent-relay` |
 | `--orca` | `ORCA_BIN` | Orca CLI の実体 | `orca` |
+| `--orca-on` | `AGENT_RELAY_ORCA_ON` | Bot が居る Orca サーバー（`orca orchestration send --on` に渡す）。空なら自動解決 | なし |
 | `--self-bot-id` | `AGENT_RELAY_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` | なし |
 | `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Daemon が名乗る Orca terminal handle（返信ポーリングを有効にする） | なし |
 | `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（ループバックのみ） | `127.0.0.1:8765` |
@@ -70,6 +71,18 @@ daemon/
 `Orca.exe bot list` が GUI を起動して返らず、daemon と `doctor` が止まる**。CLI の場所が分からない
 ときはシェルで `orca --version` が返る実体を探し、そのパスを渡す（Windows なら `where orca`、
 PowerShell なら `Get-Command orca`）。このリポジトリの開発 VM では `/home/agent/.orca/cli/bin/orca`。
+
+### Bot が別の computer / server に居る場合（`--orca-on`）
+
+Bot は Orca の別サーバー（例: `orca.sbx`）に居ることがあり、その場合は
+`orca orchestration send --to bot:<uuid>` だけでは
+`There is no bot named … on this computer … use --on <server>` と拒否される。
+`--orca-on <server>`（`AGENT_RELAY_ORCA_ON`）を設定すれば `--on <server>` を付けて送る。
+
+未設定のときは 1 段だけ自動解決する: `orca bot list --json` の Bot に `server` / `on` / `host` /
+`environment` があればそれを正とし（実測した JSON にはこの項目が無いので、実際は次の経路になる）、
+送信が `--on <server>` を含むエラーで失敗したときに限り、**その server を使って 1 回だけ再試行**する
+（再試行は 1 回まで。解決した根拠は `orca host: orca.sbx (from bot list|from retry)` として 1 行ログに出る）。
 
 daemon 側の防御として、CLI の起動には必ず上限がある: 送信以外は既定 20 秒（`--orca-timeout`）、
 送信は 120 秒（`--send-timeout`）。`--version` は 3 秒で打ち切り、返らなければ「これは CLI ではない
