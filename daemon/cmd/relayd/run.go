@@ -40,7 +40,8 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
 	fs.DurationVar(&cf.values.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
 	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
-	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI call (default 120s)")
+	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI send (default 120s)")
+	fs.DurationVar(&cf.values.OrcaTimeout, "orca-timeout", 0, "timeout for one orca CLI call that is not a send (default 20s)")
 	fs.DurationVar(&cf.values.ReplyPoll, "reply-poll", 0, "mailbox polling interval (default 20s)")
 	fs.DurationVar(&cf.values.ReconnectBase, "reconnect-base", 0, "first reconnect delay (default 1s)")
 	fs.DurationVar(&cf.values.ReconnectMax, "reconnect-max", 0, "largest reconnect delay (default 60s)")
@@ -81,7 +82,8 @@ func runCommand(args []string) error {
 	}
 
 	cli := orca.New(cfg.OrcaBin)
-	cli.Timeout = cfg.SendTimeout
+	cli.Timeout = cfg.OrcaTimeout
+	cli.SendTimeout = cfg.SendTimeout
 	cli.CheckPeriod = cfg.CheckTimeout
 	cli.From = cfg.OrcaFrom
 	cli.SelfBotID = cfg.SelfBotID

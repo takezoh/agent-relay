@@ -55,12 +55,26 @@ daemon/
 | `--send-type` | `AGENT_RELAY_SEND_TYPE` | `orca orchestration send` の `--type`（値を解釈しない。dry-run にも出す） | `question` |
 | `--heartbeat` | なし | WS ping の間隔 | 30s |
 | `--snapshot-ttl` | なし | Bot 一覧 snapshot の有効期間 | 5m |
-| `--send-timeout` | なし | Orca CLI 1 回の上限 | 120s |
+| `--send-timeout` | なし | `orca orchestration send` 1 回の上限 | 120s |
+| `--orca-timeout` | なし | 送信以外の Orca CLI 1 回の上限（`bot list` / `--version` / `tools add`） | 20s |
 | `--reply-poll` | `AGENT_RELAY_REPLY_POLL_MS` | mailbox のポーリング間隔 | 20s |
 | `--reconnect-base` / `--reconnect-max` | なし | 再接続の指数バックオフ | 1s / 60s |
 | `--dry-run` | なし | CLI を起動せず argv を stderr に出す | off |
 | `--register-tools` | なし | `orca bot tools add` を全 Bot に適用する | **off** |
 | `--outbox-limit` | なし | outbox に残すメッセージ数 | 2000 |
+
+### `ORCA_BIN` は Orca CLI を指す（デスクトップアプリではない）
+
+`ORCA_BIN`（`--orca`）には **Orca の CLI**（`orca` コマンド）の実体を指定する。
+`C:\Users\<user>\AppData\Local\Programs\orca\Orca.exe` のような**デスクトップアプリ本体を指すと、
+`Orca.exe bot list` が GUI を起動して返らず、daemon と `doctor` が止まる**。CLI の場所が分からない
+ときはシェルで `orca --version` が返る実体を探し、そのパスを渡す（Windows なら `where orca`、
+PowerShell なら `Get-Command orca`）。このリポジトリの開発 VM では `/home/agent/.orca/cli/bin/orca`。
+
+daemon 側の防御として、CLI の起動には必ず上限がある: 送信以外は既定 20 秒（`--orca-timeout`）、
+送信は 120 秒（`--send-timeout`）。`--version` は 3 秒で打ち切り、返らなければ「これは CLI ではない
+（デスクトップアプリの可能性）」と `doctor` が明示する。上限を超えたときのエラーは
+`orca CLI did not answer within 20s` のように固定文で、プロセスは `exec.CommandContext` で殺す。
 
 検証は境界で行う。URL の scheme / host、トークンの pair（片方だけなら拒否）、
 `self-bot-id` の UUID 形式、MCP addr のループバック、状態ディレクトリの作成、

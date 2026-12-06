@@ -21,8 +21,22 @@ import (
 	"time"
 )
 
-// DefaultTimeout bounds a single CLI invocation unless the caller sets one.
-const DefaultTimeout = 120 * time.Second
+// Timeouts. Every invocation is bounded: the Orca CLI answers in milliseconds,
+// so a call that does not answer means the binary is not the CLI (the desktop
+// Orca.exe opens a GUI and never returns) or the CLI is wedged. A daemon that
+// waits forever stops serving the device, so the bound is part of the contract.
+const (
+	// DefaultTimeout bounds one CLI invocation unless the caller sets its own.
+	DefaultTimeout = 20 * time.Second
+	// DefaultSendTimeout bounds `orca orchestration send`. It is longer than the
+	// other calls because the CLI hands the message to the running app, but it
+	// is still a bound: nobody waits forever.
+	DefaultSendTimeout = 120 * time.Second
+	// DefaultVersionTimeout bounds the `--version` probe used to tell the CLI
+	// from the desktop app. It is deliberately short: the answer is a local
+	// process start plus one line of text.
+	DefaultVersionTimeout = 3 * time.Second
+)
 
 // DefaultCheckTimeout bounds `orca orchestration check`.
 const DefaultCheckTimeout = 30 * time.Second
@@ -55,8 +69,9 @@ func (ExecRunner) Run(ctx context.Context, bin string, args []string, stdin []by
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	// Give the process a moment to flush after the context is cancelled.
-	cmd.WaitDelay = 5 * time.Second
+	// After the context is cancelled the process is killed; wait only briefly
+	// for inherited pipes to close so a killed child cannot hold the call open.
+	cmd.WaitDelay = 2 * time.Second
 
 	err := cmd.Run()
 	res := Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
@@ -64,6 +79,12 @@ func (ExecRunner) Run(ctx context.Context, bin string, args []string, stdin []by
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			res.ExitCode = exitErr.ExitCode()
+			// A process killed by the context deadline also exits with a
+			// signal: report the deadline, or a hung binary would look like a
+			// CLI that merely exited non-zero.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return res, ctxErr
+			}
 			return res, nil
 		}
 		return res, err
@@ -187,10 +208,14 @@ type Mail struct {
 
 // CLI is the Orca CLI adapter.
 type CLI struct {
-	Bin         string
-	Runner      Runner
-	Timeout     time.Duration
-	CheckPeriod time.Duration
+	Bin     string
+	Runner  Runner
+	Timeout time.Duration
+	// SendTimeout bounds `orca orchestration send` (default DefaultSendTimeout).
+	SendTimeout time.Duration
+	// VersionTimeout bounds the `--version` probe (default DefaultVersionTimeout).
+	VersionTimeout time.Duration
+	CheckPeriod    time.Duration
 	// From is the terminal handle the daemon reports as its sender (F10: a
 	// claim, not an authentication).
 	From string
@@ -207,7 +232,15 @@ func New(bin string) *CLI {
 	if strings.TrimSpace(bin) == "" {
 		bin = "orca"
 	}
-	return &CLI{Bin: bin, Runner: ExecRunner{}, Timeout: DefaultTimeout, MessageType: "question", ToolName: DefaultToolName}
+	return &CLI{
+		Bin:            bin,
+		Runner:         ExecRunner{},
+		Timeout:        DefaultTimeout,
+		SendTimeout:    DefaultSendTimeout,
+		VersionTimeout: DefaultVersionTimeout,
+		MessageType:    "question",
+		ToolName:       DefaultToolName,
+	}
 }
 
 // BotList runs `orca bot list --json` and parses the snapshot.
@@ -222,9 +255,11 @@ func (c *CLI) BotList(ctx context.Context) ([]Bot, error) {
 	return ParseBotList(res.Stdout)
 }
 
-// Version runs `orca --version` for doctor.
+// Version runs `orca --version` for doctor. A short bound matters here: this is
+// also the probe that tells the CLI apart from the desktop app. A
+// *TimeoutError means "this binary does not answer like the CLI does".
 func (c *CLI) Version(ctx context.Context) (string, error) {
-	res, err := c.run(ctx, 10*time.Second, []string{"--version"}, nil)
+	res, err := c.run(ctx, c.versionTimeout(), []string{"--version"}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +293,7 @@ func (c *CLI) SendDetailed(ctx context.Context, req SendRequest) (SendResult, er
 	if err != nil {
 		return SendResult{}, err
 	}
-	res, runErr := c.run(ctx, c.timeout(), args, []byte(req.Body))
+	res, runErr := c.run(ctx, c.sendTimeout(), args, []byte(req.Body))
 	if runErr != nil {
 		if errors.Is(runErr, ErrTimeout) {
 			// The CLI was killed mid-call: it may already have delivered.
@@ -416,6 +451,20 @@ func (c *CLI) timeout() time.Duration {
 	return c.Timeout
 }
 
+func (c *CLI) sendTimeout() time.Duration {
+	if c.SendTimeout <= 0 {
+		return DefaultSendTimeout
+	}
+	return c.SendTimeout
+}
+
+func (c *CLI) versionTimeout() time.Duration {
+	if c.VersionTimeout <= 0 {
+		return DefaultVersionTimeout
+	}
+	return c.VersionTimeout
+}
+
 func (c *CLI) run(ctx context.Context, timeout time.Duration, args []string, stdin []byte) (Result, error) {
 	if c.Runner == nil {
 		c.Runner = ExecRunner{}
@@ -428,12 +477,25 @@ func (c *CLI) run(ctx context.Context, timeout time.Duration, args []string, std
 	res, err := c.Runner.Run(ctx, c.Bin, args, stdin)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return res, fmt.Errorf("%w after %s", ErrTimeout, timeout)
+			return res, &TimeoutError{Timeout: timeout}
 		}
 		return res, err
 	}
 	return res, nil
 }
+
+// TimeoutError is a CLI call that did not finish in time. The message is fixed
+// so a log line always reads the same way; ErrTimeout keeps `errors.Is` useful.
+type TimeoutError struct {
+	Timeout time.Duration
+}
+
+func (e *TimeoutError) Error() string {
+	return fmt.Sprintf("orca CLI did not answer within %s", e.Timeout)
+}
+
+// Unwrap exposes ErrTimeout.
+func (e *TimeoutError) Unwrap() error { return ErrTimeout }
 
 // ErrTimeout marks a CLI invocation that did not finish in time.
 var ErrTimeout = errors.New("orca cli timed out")

@@ -56,6 +56,9 @@ func TestLoadDefaultsAndEnv(t *testing.T) {
 	if cfg.Heartbeat != DefaultHeartbeat || cfg.SendTimeout != DefaultSendTimeout {
 		t.Fatalf("defaults not applied: %+v", cfg)
 	}
+	if cfg.OrcaTimeout != DefaultOrcaTimeout {
+		t.Fatalf("OrcaTimeout = %s, want %s", cfg.OrcaTimeout, DefaultOrcaTimeout)
+	}
 	if cfg.TokenSource != "environment" {
 		t.Fatalf("TokenSource = %q", cfg.TokenSource)
 	}
@@ -210,5 +213,37 @@ func TestSendTypeFollowsFlagThenEnvironment(t *testing.T) {
 	}
 	if fromFlag.SendType != "handoff" {
 		t.Fatalf("SendType = %q, the flag must win", fromFlag.SendType)
+	}
+}
+
+// A CLI call must always be bounded: the desktop app (Orca.exe) pointed at by
+// ORCA_BIN opens a GUI and never returns, so the default is part of the
+// contract and --orca-timeout can make it shorter or longer.
+func TestOrcaTimeoutDefaultsAndFlag(t *testing.T) {
+	base := map[string]string{
+		EnvURL:          "wss://relay.example.com/ws/device",
+		EnvClientID:     "id",
+		EnvClientSecret: "secret",
+	}
+	cfg, err := Load(Flags{}, env(base))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OrcaTimeout != 20*time.Second {
+		t.Fatalf("OrcaTimeout = %s, want 20s", cfg.OrcaTimeout)
+	}
+
+	cfg, err = Load(Flags{OrcaTimeout: 5 * time.Second}, env(base))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OrcaTimeout != 5*time.Second {
+		t.Fatalf("the flag must win: %s", cfg.OrcaTimeout)
+	}
+
+	cfg.OrcaTimeout = 0
+	if err := (Config{WorkerURL: "wss://relay.example.com/ws/device", OrcaTimeout: 0}).Validate(); err == nil ||
+		!strings.Contains(err.Error(), "orca timeout") {
+		t.Fatalf("a zero orca timeout must be refused, got %v", err)
 	}
 }

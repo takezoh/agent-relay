@@ -20,10 +20,14 @@ import (
 
 // Defaults used when neither a flag nor an environment variable says otherwise.
 const (
-	DefaultMCPAddr       = "127.0.0.1:8765"
-	DefaultHeartbeat     = 30 * time.Second
-	DefaultSnapshotTTL   = 5 * time.Minute
-	DefaultSendTimeout   = 120 * time.Second
+	DefaultMCPAddr     = "127.0.0.1:8765"
+	DefaultHeartbeat   = 30 * time.Second
+	DefaultSnapshotTTL = 5 * time.Minute
+	DefaultSendTimeout = 120 * time.Second
+	// DefaultOrcaTimeout bounds every orca CLI call that is not a send. A CLI
+	// answers in milliseconds; the bound exists so the desktop app (Orca.exe)
+	// pointed at by ORCA_BIN cannot hang the daemon.
+	DefaultOrcaTimeout   = 20 * time.Second
 	DefaultReplyPoll     = 20 * time.Second
 	DefaultCheckTimeout  = 30 * time.Second
 	DefaultReconnectBase = 1 * time.Second
@@ -135,6 +139,7 @@ type Config struct {
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
 	SendTimeout   time.Duration
+	OrcaTimeout   time.Duration
 	CheckTimeout  time.Duration
 	ReplyPoll     time.Duration
 	ReconnectBase time.Duration
@@ -157,6 +162,7 @@ type Flags struct {
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
 	SendTimeout   time.Duration
+	OrcaTimeout   time.Duration
 	ReplyPoll     time.Duration
 	ReconnectBase time.Duration
 	ReconnectMax  time.Duration
@@ -187,6 +193,7 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		Heartbeat:     firstDuration(flags.Heartbeat, DefaultHeartbeat),
 		SnapshotTTL:   firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
 		SendTimeout:   firstDuration(flags.SendTimeout, DefaultSendTimeout),
+		OrcaTimeout:   firstDuration(flags.OrcaTimeout, DefaultOrcaTimeout),
 		ReplyPoll:     firstDuration(flags.ReplyPoll, defaultReplyPoll(getenv)),
 		CheckTimeout:  DefaultCheckTimeout,
 		ReconnectBase: firstDuration(flags.ReconnectBase, DefaultReconnectBase),
@@ -368,6 +375,9 @@ func (c Config) Validate() error {
 	}
 	if c.SendTimeout <= 0 {
 		add("send timeout must be positive")
+	}
+	if c.OrcaTimeout <= 0 {
+		add("orca timeout must be positive")
 	}
 	if c.ReconnectBase <= 0 || c.ReconnectMax <= 0 {
 		add("reconnect delays must be positive")

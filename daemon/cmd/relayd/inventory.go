@@ -17,7 +17,7 @@ func inventoryCommand(args []string) error {
 	fs := flag.NewFlagSet("inventory", flag.ContinueOnError)
 	orcaBin := fs.String("orca", "", "Orca CLI executable (env "+"ORCA_BIN"+")")
 	asJSON := fs.Bool("json", false, "print the raw snapshot as JSON")
-	timeout := fs.Duration("timeout", 0, "CLI timeout (default 120s)")
+	timeout := fs.Duration("timeout", 0, "CLI timeout (default "+orca.DefaultTimeout.String()+")")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

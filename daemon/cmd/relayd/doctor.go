@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -10,9 +12,9 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
-	"github.com/takezoh/agent-relay/adapters/orca"
 )
 
 type check struct {
@@ -20,6 +22,10 @@ type check struct {
 	ok     bool
 	detail string
 }
+
+// doctorBudget bounds the CLI checks as a group (three checks, each with its own
+// bound): `doctor` reports a broken CLI instead of waiting for it.
+const doctorBudget = 30 * time.Second
 
 func (c check) String() string {
 	status := "FAIL"
@@ -97,27 +103,51 @@ func doctorCommand(args []string) error {
 	}
 
 	bin := "orca"
-	if cfgErr == nil && cfg.OrcaBin != "" {
-		bin = cfg.OrcaBin
+	orcaTimeout := orca.DefaultTimeout
+	if cfgErr == nil {
+		if cfg.OrcaBin != "" {
+			bin = cfg.OrcaBin
+		}
+		orcaTimeout = cfg.OrcaTimeout
 	}
-	ctx, stop := signalContext()
+
+	// Every CLI check is bounded, and so is the whole group: `doctor` must
+	// always return. A binary that never answers (the Orca desktop app opens a
+	// GUI and does not exit) used to hang this command forever.
+	base, stop := signalContext()
 	defer stop()
+	ctx, cancel := context.WithTimeout(base, doctorBudget)
+	defer cancel()
+
 	if path, err := exec.LookPath(bin); err != nil {
 		record("orca CLI", false, fmt.Sprintf("%q is not executable: %v", bin, err))
 	} else {
 		cli := orca.New(path)
-		cli.Timeout = 10 * time.Second
-		version, err := cli.Version(ctx)
-		if err != nil {
-			record("orca CLI", false, fmt.Sprintf("%s: %v", path, err))
+		cli.Timeout = orcaTimeout
+		// The `--version` probe is also the CLI-vs-GUI test: it uses a short
+		// bound (orca.DefaultVersionTimeout).
+		if version, err := cli.Version(ctx); err != nil {
+			var timeoutErr *orca.TimeoutError
+			if errors.As(err, &timeoutErr) {
+				record("orca CLI", false, fmt.Sprintf(
+					"%s did not answer --version within %s: this is not the Orca CLI. The desktop Orca.exe opens a GUI and never returns; point %s at the `orca` command (the CLI).",
+					path, orca.DefaultVersionTimeout, config.EnvOrcaBin))
+			} else {
+				record("orca CLI", false, fmt.Sprintf("%s: %v", path, err))
+			}
+			record("bot list", false, "skipped: the orca CLI did not answer --version")
 		} else {
 			record("orca CLI", true, fmt.Sprintf("%s (%s)", path, truncate(version, 80)))
-		}
-		cli.Timeout = 30 * time.Second
-		if bots, err := cli.BotList(ctx); err != nil {
-			record("bot list", false, err.Error())
-		} else {
-			record("bot list", true, fmt.Sprintf("%d bots", len(bots)))
+			if bots, err := cli.BotList(ctx); err != nil {
+				var timeoutErr *orca.TimeoutError
+				if errors.As(err, &timeoutErr) {
+					record("bot list", false, fmt.Sprintf("%v; %s is not answering like the CLI (desktop app?) or the CLI is wedged", err, path))
+				} else {
+					record("bot list", false, err.Error())
+				}
+			} else {
+				record("bot list", true, fmt.Sprintf("%d bots", len(bots)))
+			}
 		}
 	}
 

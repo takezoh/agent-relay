@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -167,7 +168,7 @@ func TestSendTimeoutIsUnknown(t *testing.T) {
 		return Result{}, ctx.Err()
 	}}
 	cli := newTestCLI(runner)
-	cli.Timeout = 20 * time.Millisecond
+	cli.SendTimeout = 20 * time.Millisecond
 	_, err := cli.Send(context.Background(), "c915bfa1-c423-4deb-96f3-3552d45f0222", "s", "b")
 	var sendErr *SendError
 	if !errors.As(err, &sendErr) {
@@ -402,4 +403,95 @@ func containsSeq(haystack, needle []string) bool {
 		}
 	}
 	return false
+}
+
+// --- timeouts -------------------------------------------------------------
+//
+// A binary that never answers is the failure this adapter must survive: the
+// Orca desktop app (Orca.exe) opens a GUI and does not exit, so every call has
+// to be bounded and the error has to say what happened.
+
+func TestEveryCallIsBoundedByDefault(t *testing.T) {
+	cli := New("orca")
+	if cli.Timeout != DefaultTimeout {
+		t.Fatalf("Timeout = %s, want %s", cli.Timeout, DefaultTimeout)
+	}
+	if DefaultTimeout != 20*time.Second {
+		t.Fatalf("DefaultTimeout = %s, want 20s", DefaultTimeout)
+	}
+	if cli.SendTimeout != DefaultSendTimeout || cli.VersionTimeout != DefaultVersionTimeout {
+		t.Fatalf("send/version timeouts = %s/%s", cli.SendTimeout, cli.VersionTimeout)
+	}
+	if DefaultVersionTimeout > 5*time.Second {
+		t.Fatalf("the --version probe must be short, got %s", DefaultVersionTimeout)
+	}
+}
+
+func TestSilentCLIFailsWithTheFixedMessage(t *testing.T) {
+	runner := &fakeRunner{onRun: func(ctx context.Context, _ call) (Result, error) {
+		<-ctx.Done() // never answers, like a GUI that stays open
+		return Result{}, ctx.Err()
+	}}
+	cli := newTestCLI(runner)
+	cli.Timeout = 30 * time.Millisecond
+
+	started := time.Now()
+	_, err := cli.BotList(context.Background())
+	elapsed := time.Since(started)
+
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected ErrTimeout in the chain: %v", err)
+	}
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("expected *TimeoutError, got %T", err)
+	}
+	if got := err.Error(); got != "orca CLI did not answer within 30ms" {
+		t.Fatalf("message = %q", got)
+	}
+	if timeoutErr.Timeout != 30*time.Millisecond {
+		t.Fatalf("TimeoutError.Timeout = %s", timeoutErr.Timeout)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("BotList must return when the timeout fires, took %s", elapsed)
+	}
+}
+
+func TestVersionProbeTimeoutIsDetectable(t *testing.T) {
+	runner := &fakeRunner{onRun: func(ctx context.Context, _ call) (Result, error) {
+		<-ctx.Done()
+		return Result{}, ctx.Err()
+	}}
+	cli := newTestCLI(runner)
+	cli.VersionTimeout = 20 * time.Millisecond
+
+	_, err := cli.Version(context.Background())
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("a silent --version must be a TimeoutError, got %v", err)
+	}
+	if timeoutErr.Timeout != 20*time.Millisecond {
+		t.Fatalf("the probe must use VersionTimeout, got %s", timeoutErr.Timeout)
+	}
+}
+
+func TestTheProcessIsKilledWhenTheTimeoutFires(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sleep")
+	}
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep is not available")
+	}
+	cli := New("sleep")
+	started := time.Now()
+	// A real process that ignores everything and sleeps: the context deadline
+	// must kill it, not wait for it.
+	_, err := cli.run(context.Background(), 200*time.Millisecond, []string{"30"}, nil)
+	elapsed := time.Since(started)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected ErrTimeout, got %v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("the child was not killed in time: %s", elapsed)
+	}
 }
