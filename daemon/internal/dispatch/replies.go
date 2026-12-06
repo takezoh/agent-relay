@@ -15,32 +15,63 @@ type MailReader interface {
 	Check(ctx context.Context, terminal string) ([]orca.Mail, error)
 }
 
-// MatchReply finds the mail whose payload.requestId is requestID (design F4/F9).
+// MatchReply finds the first mail whose payload.requestId is requestID
+// (design F4/F9).
 func MatchReply(mail []orca.Mail, requestID string) (orca.Mail, bool) {
-	requestID = strings.TrimSpace(requestID)
-	if requestID == "" {
+	matches := MatchReplies(mail, requestID)
+	if len(matches) == 0 {
 		return orca.Mail{}, false
 	}
-	for _, row := range mail {
-		if row.RequestID != "" && row.RequestID == requestID {
-			return row, true
-		}
-	}
-	return orca.Mail{}, false
+	return matches[0], true
 }
 
-// RecordOrcaReply stores a reply found in the daemon's Orca mailbox.
+// MatchReplies finds every mail that answers requestID. One request may be
+// answered more than once (an answer, then progress, then an error), and each
+// mail is a separate reply message on the router.
+func MatchReplies(mail []orca.Mail, requestID string) []orca.Mail {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return nil
+	}
+	var out []orca.Mail
+	for _, row := range mail {
+		if row.RequestID != "" && row.RequestID == requestID {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// RecordOrcaReply stores one reply found in the daemon's Orca mailbox.
+//
+// A mail is identified by its own Orca message id: seeing the same mail again
+// on the next poll is a duplicate, while a second mail with the same body is a
+// second answer. The record is re-read from the outbox so two mails found in
+// one poll accumulate instead of overwriting each other.
 func (e *Engine) RecordOrcaReply(ctx context.Context, record *Record, mail orca.Mail) (ReplyOutcome, error) {
 	if record == nil {
 		return ReplyOutcome{}, ErrUnknownReplyTo
+	}
+	if e.Store == nil {
+		return ReplyOutcome{}, fmt.Errorf("daemon has no outbox")
 	}
 	body := strings.TrimSpace(mail.Body)
 	if body == "" {
 		return ReplyOutcome{}, ErrEmptyContent
 	}
-	return e.recordReply(ctx, record.MessageID, &Reply{
+	latest, ok := e.Store.Get(record.MessageID)
+	if !ok {
+		return ReplyOutcome{}, fmt.Errorf("%w: %q", ErrUnknownReplyTo, record.MessageID)
+	}
+	if mail.ID != "" {
+		for _, existing := range latest.Replies {
+			if existing.OrcaMessageID == mail.ID {
+				return ReplyOutcome{Record: latest, Duplicate: true}, nil
+			}
+		}
+	}
+	return e.recordReply(latest, &Reply{
 		OrcaMessageID: mail.ID,
-		Body:          body,
 		FromHandle:    mail.FromHandle,
 		Kind:          wire.ReplyKindReply,
 		ReceivedAt:    e.now(),
@@ -83,29 +114,31 @@ func PollReplies(ctx context.Context, reader MailReader, engine *Engine, termina
 func pollOnce(ctx context.Context, reader MailReader, engine *Engine, terminal string,
 	send func(wire.Reply) error, logf func(format string, args ...any)) error {
 
-	pending := engine.PendingReplies()
-	if len(pending) == 0 {
+	pollable := engine.PollableRecords()
+	if len(pollable) == 0 {
 		return nil
 	}
 	mail, err := reader.Check(ctx, terminal)
 	if err != nil {
 		return err
 	}
-	for _, rec := range pending {
-		row, ok := MatchReply(mail, rec.Key())
-		if !ok {
-			continue
-		}
-		out, err := engine.RecordOrcaReply(ctx, rec, row)
-		if err != nil {
-			logf("reply for %s: %v", rec.MessageID, err)
-			continue
-		}
-		if out.Duplicate {
-			continue
-		}
-		if err := send(wire.NewReply(rec.Key(), row.ID, wire.ReplyKindReply, row.Body, row.FromHandle)); err != nil {
-			logf("reply frame for %s: %v", rec.MessageID, err)
+	for _, rec := range pollable {
+		// Every new mail is its own answer. Mail already recorded is skipped by
+		// its Orca message id, so a later poll neither repeats a frame nor
+		// loses a second answer that arrived since.
+		for _, row := range MatchReplies(mail, rec.Key()) {
+			out, err := engine.RecordOrcaReply(ctx, rec, row)
+			if err != nil {
+				logf("reply for %s: %v", rec.MessageID, err)
+				continue
+			}
+			frame, ok := out.Frame()
+			if !ok {
+				continue
+			}
+			if err := send(frame); err != nil {
+				logf("reply frame for %s: %v", rec.MessageID, err)
+			}
 		}
 	}
 	return nil

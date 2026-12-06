@@ -21,8 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
@@ -60,7 +60,6 @@ var (
 	ErrIllegalTransition = errors.New("illegal state transition")
 	ErrUnknownReplyTo    = errors.New("reply_to does not match any dispatched message")
 	ErrEmptyContent      = errors.New("content is empty")
-	ErrReplyConflict     = errors.New("a different reply is already recorded")
 )
 
 // CanTransition reports whether from -> to is allowed.
@@ -86,7 +85,9 @@ func Transition(rec *Record, next State, now time.Time) error {
 	return nil
 }
 
-// Reply is a bot's answer, accepted only for a dispatched message.
+// Reply is a bot's answer, accepted only for a dispatched message. One request
+// gets as many answers as the bot sends (a reply, progress, an error); the
+// router keeps each of them as its own message.
 type Reply struct {
 	OrcaMessageID string    `json:"orca_message_id,omitempty"`
 	Body          string    `json:"body"`
@@ -114,7 +115,7 @@ type Record struct {
 	Attempts       int       `json:"attempts"`
 	OrcaMessageID  string    `json:"orca_message_id,omitempty"`
 	RequestID      string    `json:"request_id,omitempty"`
-	Reply          *Reply    `json:"reply,omitempty"`
+	Replies        []Reply   `json:"replies,omitempty"`
 	LastError      string    `json:"last_error,omitempty"`
 	LastCode       string    `json:"last_code,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -135,9 +136,8 @@ func (r *Record) Clone() *Record {
 		return nil
 	}
 	out := *r
-	if r.Reply != nil {
-		reply := *r.Reply
-		out.Reply = &reply
+	if len(r.Replies) > 0 {
+		out.Replies = append([]Reply(nil), r.Replies...)
 	}
 	return &out
 }
@@ -378,12 +378,36 @@ func (e *Engine) replyHint(rec *Record) string {
 
 // ReplyOutcome is the result of accepting a bot reply.
 type ReplyOutcome struct {
-	Record    *Record
+	Record *Record
+	// Reply is the answer that was just recorded; the zero value when the call
+	// repeated an answer that was already there.
+	Reply Reply
+	// Duplicate reports that this exact answer was already recorded.
 	Duplicate bool
+}
+
+// Frame is the wire form of the newly recorded answer (the router stores it as
+// its own message). ok is false for a duplicate: nothing new to report.
+func (o ReplyOutcome) Frame() (wire.Reply, bool) {
+	if o.Duplicate || o.Record == nil {
+		return wire.Reply{}, false
+	}
+	return wire.NewReply(o.Record.Key(), o.Reply.OrcaMessageID, replyKind(o.Reply.Kind), o.Reply.Body, o.Reply.FromHandle), true
+}
+
+// replyKind keeps the wire enum honest: an unlabelled answer is a `reply`.
+func replyKind(kind string) string {
+	if strings.TrimSpace(kind) == "" {
+		return wire.ReplyKindReply
+	}
+	return kind
 }
 
 // RecordReply accepts `send_message(reply_to=..., content=...)` from a bot.
 // A reply_to that the daemon never dispatched to is refused.
+//
+// The same call may be made again (an MCP retry) and must not create a second
+// answer; a different body is a new answer, not an overwrite.
 func (e *Engine) RecordReply(ctx context.Context, replyTo, content, kind string) (ReplyOutcome, error) {
 	replyTo = strings.TrimSpace(replyTo)
 	if replyTo == "" {
@@ -392,49 +416,55 @@ func (e *Engine) RecordReply(ctx context.Context, replyTo, content, kind string)
 	if e.Store == nil {
 		return ReplyOutcome{}, errors.New("daemon has no outbox")
 	}
-	return e.recordReply(ctx, replyTo, &Reply{Kind: kind, ReceivedAt: e.now()}, content)
-}
-
-// recordReply applies a reply to the record behind lookup (an id or token).
-func (e *Engine) recordReply(_ context.Context, lookup string, reply *Reply, content string) (ReplyOutcome, error) {
-	content = strings.TrimSpace(content)
-	if content == "" {
+	if content = strings.TrimSpace(content); content == "" {
 		return ReplyOutcome{}, ErrEmptyContent
 	}
-	rec, ok := e.Store.FindByReplyTo(strings.TrimSpace(lookup))
+	rec, ok := e.Store.FindByReplyTo(replyTo)
 	if !ok {
-		return ReplyOutcome{}, fmt.Errorf("%w: %q", ErrUnknownReplyTo, lookup)
+		return ReplyOutcome{}, fmt.Errorf("%w: %q", ErrUnknownReplyTo, replyTo)
 	}
-	now := e.now()
-	if rec.State == StateReplyReceived {
-		if rec.Reply != nil && rec.Reply.Body == content {
+	kind = replyKind(kind)
+	for _, existing := range rec.Replies {
+		if replyKind(existing.Kind) == kind && existing.Body == content {
 			return ReplyOutcome{Record: rec, Duplicate: true}, nil
 		}
-		return ReplyOutcome{}, ErrReplyConflict
 	}
-	if err := Transition(rec, StateReplyReceived, now); err != nil {
-		return ReplyOutcome{}, err
-	}
-	reply.Body = content
+	return e.recordReply(rec, &Reply{Kind: kind, ReceivedAt: e.now()}, content)
+}
+
+// recordReply appends one answer to a record and moves the request to
+// reply_received on the first one. Later answers leave the state alone: they
+// are extra messages, not a state change.
+func (e *Engine) recordReply(rec *Record, reply *Reply, content string) (ReplyOutcome, error) {
+	now := e.now()
 	if reply.ReceivedAt.IsZero() {
 		reply.ReceivedAt = now
 	}
-	rec.Reply = reply
+	reply.Body = content
+	reply.Kind = replyKind(reply.Kind)
+	if rec.State != StateReplyReceived {
+		if err := Transition(rec, StateReplyReceived, now); err != nil {
+			return ReplyOutcome{}, err
+		}
+	}
+	rec.Replies = append(rec.Replies, *reply)
 	rec.UpdatedAt = now
 	if err := e.Store.Put(rec); err != nil {
 		return ReplyOutcome{Record: rec}, fmt.Errorf("outbox: %w", err)
 	}
-	return ReplyOutcome{Record: rec}, nil
+	return ReplyOutcome{Record: rec, Reply: *reply}, nil
 }
 
-// PendingReplies lists delivered records that have no reply yet, oldest first.
-func (e *Engine) PendingReplies() []*Record {
+// PollableRecords lists the requests the Orca mailbox may still answer: the
+// delivered ones and the ones already answered (a second answer is a new
+// message, so an answered request is still polled).
+func (e *Engine) PollableRecords() []*Record {
 	if e.Store == nil {
 		return nil
 	}
 	var out []*Record
 	for _, rec := range e.Store.List() {
-		if rec.State == StateDelivered && rec.Reply == nil {
+		if rec.State == StateDelivered || rec.State == StateReplyReceived {
 			out = append(out, rec)
 		}
 	}

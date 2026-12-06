@@ -193,10 +193,16 @@ Device の同一性は WebSocket の tag / attachment（認証済み credential 
 
 ```text
 received ──▶ sending ──▶ delivered ──▶ reply_received
-                  │            │
+                  │            │              │
                   ├──▶ failed ──┘（Worker の再送フレームで sending へ戻れる）
                   └──▶ unknown ──▶ reply_received（返信は届いた証拠）
+                                                 │
+                                   replies[] に N 通（状態は変わらない）
 ```
+
+- 1 依頼に返信は N 通。`replies[]` に追記するだけで、2 通目以降は状態を変えない
+  （`reply_received` は「最初の返信が来た」の意味）。各返信は `kind`（`reply` /
+  `progress` / `error`）と本文を持ち、Router では独立したメッセージになる。
 
 - `delivered` の再配送フレームは**ACK を繰り返すだけ**で、2 回送らない。
   この記録はディスクに残るので、Daemon を再起動しても二重配送にならない。
@@ -214,6 +220,10 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
   `request_id`（Orca の `messageId`）の対応を 1 レコードに保持する。
 - `send_message(reply_to=…)` は `message_id` / `request_id` / `idempotency_key` の
   どれでも照合する。**記録に無い値は拒否する。**
+- 返信の重複判定は経路で違う。Local MCP は「同じ `kind` + 同じ本文」を再送とみなし
+  `duplicate: true` を返す（新しい行もフレームも作らない）。Orca mailbox は
+  メール自身の Orca messageId で判定する（同じ id を 2 回読まない。本文が同じでも
+  別のメールなら別の返信）。
 
 ## Local MCP（Bot からの返信）
 
@@ -235,6 +245,12 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
 
   `kind` は `reply`（既定）/ `progress` / `error`。旧綴りの `answer` は `reply` の別名として
   受理し、それ以外の値は `isError` にする（契約: `protocol/README.md`）。
+
+  `reply_to` は**同じ依頼に何度でも使える**。1 通目（`reply_received` に進む）も
+  2 通目以降（状態はそのまま）も、それぞれ `reply` フレームとして Router に送られ、
+  Router では別々のメッセージ（`direction: "received"`）として残る。同じ呼び出しの
+  再送だけが `duplicate: true` になり、フレームを送らない。フレームを送れなかった
+  場合（ソケット断）はログに残す: 返信は outbox に記録済みなので、Bot に再送させない。
 
   Bot から見える名前は `mcp__agent_relay__send_message`（`-` は `_` に正規化される）。
 - Bot が `reply_to` を知る手段として、Daemon は配送本文の末尾に返信規約を付ける:
@@ -299,7 +315,10 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
 | `unknown` から `reply_received` への遷移を許す | 返信が届いたことは配送された証拠。再送はしないので二重配送の危険は無い |
 | `idempotency_key` はフレームに無ければ `message_id` | Worker の dispatch フレームは key を運ばない。対応関係は outbox に残す |
 | `bot list` の不正行は捨てる（エラーにしない） | Node 版と同じ。1 行の欠損で全配送を止めない |
-| ポーリングの無効時は警告を出す | `send_message` 経路だけでは返信が Worker に届かないため、設定漏れを黙らせない |
+| ポーリングの無効時は警告を出す | `send_message` 経路は返信を 1 通ずつ Router に送るが、Bot が tool を呼ばずに答えた場合（設計 F4/F9 の mailbox）は拾えないため、設定漏れを黙らせない |
+| 1 依頼 : N 返信を `replies[]` で持つ | 返信を独立メッセージにする以上、上書き（`reply` 単数）では 2 通目が消える。状態は「最初の返信」だけを表し、本文は追記のみ（MCP の再送は本文 + kind で重複判定、mailbox は mail id で判定） |
+| `reply_received` から出る遷移を持たない | 返信は状態遷移ではなく追記。`replies[]` が増えても依頼の配送状態は変わらない |
+| outbox の `reply` → `replies` は移行を持たない | 未デプロイで、旧 `outbox.json` を読む相手がいない。旧ファイルの `reply` は無視され、その依頼の返信本文だけが読めなくなる（状態は残る）。必要なら状態ディレクトリを作り直す |
 
 ## 残作業・実機で必要な確認
 

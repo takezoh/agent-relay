@@ -99,23 +99,24 @@ func runCommand(args []string) error {
 		Now:       time.Now,
 	}
 
+	// The socket is created below (it needs the token and the hello hook), but
+	// the local MCP server is already serving by then: a bot answer recorded
+	// through `send_message` must also reach the router as its own message, and
+	// that needs the client. Until it exists, a nil sender means "not connected
+	// yet"; the reply is in the outbox either way and the miss is logged.
+	var sendReply func(wire.Reply) error
+
 	mcpServer, err := localmcp.New(localmcp.Options{
 		Addr:       cfg.MCPAddr,
 		TokenPath:  cfg.MCPTokenPath,
 		ServerName: normalizedToolName(cfg.ToolName),
 		Version:    Version,
-		Accept: func(ctx context.Context, replyTo, content, kind string) (localmcp.Accepted, error) {
-			out, err := engine.RecordReply(ctx, replyTo, content, kind)
-			if err != nil {
-				return localmcp.Accepted{}, err
+		Accept: acceptReply(engine, func(frame wire.Reply) error {
+			if sendReply == nil {
+				return errors.New("the WebSocket is not connected yet")
 			}
-			return localmcp.Accepted{
-				MessageID: out.Record.MessageID,
-				RequestID: out.Record.RequestID,
-				State:     string(out.Record.State),
-				Duplicate: out.Duplicate,
-			}, nil
-		},
+			return sendReply(frame)
+		}, logf),
 		Log: logf,
 	})
 	if err != nil {
@@ -221,6 +222,13 @@ func runCommand(args []string) error {
 		return err
 	}
 
+	sendReply = func(frame wire.Reply) error {
+		if client == nil {
+			return errors.New("the WebSocket is not connected")
+		}
+		return client.Send(frame)
+	}
+
 	// Two-stage ack. The daemon-stage ack is written here, from the read loop,
 	// before the Orca CLI runs; the orca-stage ack is returned by the handler
 	// and written by the same read loop right after. One goroutine, one socket,
@@ -276,6 +284,36 @@ func botsRefreshFrame(ctx context.Context, resolver *device.Resolver, logf func(
 	}
 	logf("bot list refreshed: %d bots", len(snap.Bots))
 	return wire.NewBotsSnapshot(device.Payload(snap.Bots), observedAt(snap.ObservedAt))
+}
+
+// acceptReply turns the Local MCP `send_message` into an outbox record plus one
+// `reply` frame. The frame is what makes the answer its own message on the
+// router; a failure to write it is logged, not returned, because the answer is
+// already recorded and a bot retrying would only hit the duplicate path.
+func acceptReply(engine *dispatch.Engine, send func(wire.Reply) error,
+	logf func(string, ...any)) func(context.Context, string, string, string) (localmcp.Accepted, error) {
+
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return func(ctx context.Context, replyTo, content, kind string) (localmcp.Accepted, error) {
+		out, err := engine.RecordReply(ctx, replyTo, content, kind)
+		if err != nil {
+			return localmcp.Accepted{}, err
+		}
+		accepted := localmcp.Accepted{
+			MessageID: out.Record.MessageID,
+			RequestID: out.Record.RequestID,
+			State:     string(out.Record.State),
+			Duplicate: out.Duplicate,
+		}
+		if frame, ok := out.Frame(); ok && send != nil {
+			if err := send(frame); err != nil {
+				logf("reply frame for %s: %v", out.Record.MessageID, err)
+			}
+		}
+		return accepted, nil
+	}
 }
 
 // replyHint is the reply contract appended to each dispatched body: it is how

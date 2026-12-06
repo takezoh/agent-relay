@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
@@ -391,7 +391,8 @@ func TestRecordReplyByAnyKey(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RecordReply(%q): %v", token, err)
 		}
-		if out.Record.State != StateReplyReceived || out.Record.Reply.Body != "the answer" {
+		if out.Record.State != StateReplyReceived || len(out.Record.Replies) != 1 ||
+			out.Record.Replies[0].Body != "the answer" {
 			t.Fatalf("record = %+v", out.Record)
 		}
 	}
@@ -413,16 +414,67 @@ func TestRecordReplyIsIdempotentButNotOverwritable(t *testing.T) {
 	engine := newEngine(t, sender)
 	engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 
-	first, err := engine.RecordReply(context.Background(), msgID, "same", "answer")
+	first, err := engine.RecordReply(context.Background(), msgID, "same", "reply")
 	if err != nil || first.Duplicate {
 		t.Fatalf("first reply: %+v %v", first, err)
 	}
-	again, err := engine.RecordReply(context.Background(), msgID, "same", "answer")
+	again, err := engine.RecordReply(context.Background(), msgID, "same", "reply")
 	if err != nil || !again.Duplicate {
 		t.Fatalf("identical reply should be a duplicate: %+v %v", again, err)
 	}
-	if _, err := engine.RecordReply(context.Background(), msgID, "different", "answer"); !errors.Is(err, ErrReplyConflict) {
-		t.Fatalf("want ErrReplyConflict, got %v", err)
+	if _, ok := again.Frame(); ok {
+		t.Fatal("a duplicate must not produce a second frame")
+	}
+	rec, _ := engine.Store.Get(msgID)
+	if len(rec.Replies) != 1 {
+		t.Fatalf("a retried call must not add an answer: %+v", rec.Replies)
+	}
+}
+
+// One request : N answers. A different body is a new message, not an overwrite,
+// and each new answer becomes its own wire frame with the same request_id.
+func TestOneRequestTakesSeveralReplies(t *testing.T) {
+	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	engine := newEngine(t, sender)
+	engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
+
+	var frames []wire.Reply
+	for _, step := range []struct {
+		body string
+		kind string
+	}{
+		{"starting", "progress"},
+		{"done", "reply"},
+		{"warning", "error"},
+	} {
+		out, err := engine.RecordReply(context.Background(), msgID, step.body, step.kind)
+		if err != nil {
+			t.Fatalf("RecordReply(%q): %v", step.body, err)
+		}
+		frame, ok := out.Frame()
+		if !ok {
+			t.Fatalf("a new answer must be sent to the router: %+v", out)
+		}
+		if frame.RequestID != orcaID || frame.Body != step.body || frame.Kind != step.kind {
+			t.Fatalf("frame = %+v", frame)
+		}
+		frames = append(frames, frame)
+	}
+	if len(frames) != 3 {
+		t.Fatalf("expected three frames, got %d", len(frames))
+	}
+
+	rec, _ := engine.Store.Get(msgID)
+	if rec.State != StateReplyReceived {
+		t.Fatalf("state = %s, want reply_received", rec.State)
+	}
+	if len(rec.Replies) != 3 {
+		t.Fatalf("the outbox must keep all three answers: %+v", rec.Replies)
+	}
+	for i, want := range []string{"starting", "done", "warning"} {
+		if rec.Replies[i].Body != want {
+			t.Fatalf("reply %d = %q, want %q (answers keep their order)", i, rec.Replies[i].Body, want)
+		}
 	}
 }
 
@@ -544,6 +596,26 @@ func TestPollRepliesRecordsAndReports(t *testing.T) {
 	}
 	if len(sent) != 1 {
 		t.Fatalf("a reply must be reported once, got %d", len(sent))
+	}
+
+	// A second mail for the same request (an answer followed by progress) is a
+	// second message, even when its body is identical: mails are told apart by
+	// their own id, not by the text.
+	mail.rows = append(mail.rows,
+		orca.Mail{ID: "msg_0f1e2d3c4b5a", Body: "the answer", FromHandle: "orca_session_id:abc", RequestID: orcaID},
+	)
+	if err := pollOnce(context.Background(), mail, engine, "term_1", send, t.Logf); err != nil {
+		t.Fatalf("third pollOnce: %v", err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("a second mail must be its own reply, got %d frames", len(sent))
+	}
+	if sent[1].RequestID != sent[0].RequestID {
+		t.Fatalf("both answers belong to the same request: %+v", sent)
+	}
+	rec, _ := engine.Store.Get(msgID)
+	if len(rec.Replies) != 2 {
+		t.Fatalf("the outbox must keep both answers: %+v", rec.Replies)
 	}
 }
 

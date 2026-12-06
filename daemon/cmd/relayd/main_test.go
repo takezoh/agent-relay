@@ -97,3 +97,60 @@ func TestBotsRefreshAnswersWithASnapshotOrAFailure(t *testing.T) {
 		t.Fatalf("an Orca CLI error must be bot_list_failed, got %+v (%v)", failure, ok)
 	}
 }
+
+// The Local MCP `send_message` path is the only one a bot uses when it answers
+// without the Orca mailbox: the recorded answer must also reach the router as
+// its own message, once per distinct answer and not once per MCP retry.
+func TestAcceptedReplyBecomesItsOwnFrame(t *testing.T) {
+	store := dispatch.NewMemoryStore(10)
+	if err := store.Put(&dispatch.Record{
+		MessageID: "msg_0123456789ab",
+		RequestID: "msg_0219ae473770",
+		State:     dispatch.StateDelivered,
+	}); err != nil {
+		t.Fatalf("seed outbox: %v", err)
+	}
+	engine := &dispatch.Engine{Store: store}
+	var sent []wire.Reply
+	accept := acceptReply(engine, func(frame wire.Reply) error {
+		sent = append(sent, frame)
+		return nil
+	}, func(string, ...any) {})
+
+	ctx := context.Background()
+	first, err := accept(ctx, "msg_0123456789ab", "looking now", "progress")
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if first.Duplicate || first.State != string(dispatch.StateReplyReceived) {
+		t.Fatalf("accepted = %+v", first)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("expected one reply frame, got %d", len(sent))
+	}
+	if sent[0].Type != wire.TypeReply || sent[0].Kind != wire.ReplyKindProgress ||
+		sent[0].RequestID != "msg_0219ae473770" || sent[0].Body != "looking now" {
+		t.Fatalf("frame = %+v", sent[0])
+	}
+
+	// The same MCP call repeated is the same answer, not a second message.
+	again, err := accept(ctx, "msg_0123456789ab", "looking now", "progress")
+	if err != nil || !again.Duplicate {
+		t.Fatalf("repeated call = %+v, %v", again, err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("a duplicate must not be sent again, got %d frames", len(sent))
+	}
+
+	// A different answer is its own message with the same request id.
+	third, err := accept(ctx, "msg_0123456789ab", "finished", "reply")
+	if err != nil || third.Duplicate {
+		t.Fatalf("second answer = %+v, %v", third, err)
+	}
+	if len(sent) != 2 || sent[1].Body != "finished" || sent[1].Kind != wire.ReplyKindReply {
+		t.Fatalf("frames = %+v", sent)
+	}
+	if sent[1].RequestID != sent[0].RequestID {
+		t.Fatalf("both answers answer the same request: %+v", sent)
+	}
+}

@@ -172,7 +172,9 @@ func New(opts Options) (*Server, error) {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: DefaultToolName,
 		Description: "Reply to a message that Agent Relay delivered to this bot. " +
-			"Use the exact reply_to token from the message; other values are refused.",
+			"Use the exact reply_to token from the message; other values are refused. " +
+			"Each distinct reply is its own message, so call this again with the same " +
+			"reply_to for progress and for the final answer.",
 	}, s.handleSend)
 	return s, nil
 }
