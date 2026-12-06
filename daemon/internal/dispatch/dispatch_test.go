@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
@@ -44,8 +43,8 @@ func newEngine(t *testing.T, sender *fakeSender) *Engine {
 	t.Helper()
 	fixed := fixtureNow
 	return &Engine{
-		Resolve: func(context.Context, string, string) (orca.Bot, error) {
-			return orca.Bot{ID: botID, Name: "Developer"}, nil
+		Resolve: func(context.Context, string, string) (Target, error) {
+			return Target{ID: botID, Name: "Developer"}, nil
 		},
 		Send:  sender.send,
 		Store: NewMemoryStore(100),
@@ -246,41 +245,53 @@ func TestDuplicatePreventionSurvivesRestart(t *testing.T) {
 }
 
 func TestUnknownOutcomeIsRecordedAndNeverResent(t *testing.T) {
-	sender := &fakeSender{err: &orca.SendError{Outcome: orca.OutcomeUnknown, Code: "cli_timeout", Message: "orca cli timed out"}}
-	engine := newEngine(t, sender)
+	cases := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"classified timeout", &SendFailure{Uncertain: true, Code: "cli_timeout", Cause: errors.New("orca cli timed out")}, "cli_timeout"},
+		{"unclassified failure", errors.New("transport disconnected"), "send_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeSender{err: tc.err}
+			engine := newEngine(t, sender)
 
-	out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
-	if out.Nack == nil || out.Nack.Code != "unknown_outcome" {
-		t.Fatalf("expected an unknown_outcome nack: %+v", out)
-	}
-	rec, _ := engine.Store.Get(msgID)
-	if rec.State != StateUnknown {
-		t.Fatalf("state = %s, want unknown", rec.State)
-	}
-	if rec.LastCode != "cli_timeout" {
-		t.Fatalf("last code = %q", rec.LastCode)
-	}
+			out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
+			if out.Nack == nil || out.Nack.Code != "unknown_outcome" {
+				t.Fatalf("expected an unknown_outcome nack: %+v", out)
+			}
+			rec, _ := engine.Store.Get(msgID)
+			if rec.State != StateUnknown {
+				t.Fatalf("state = %s, want unknown", rec.State)
+			}
+			if rec.LastCode != tc.code {
+				t.Fatalf("last code = %q", rec.LastCode)
+			}
 
-	again := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
-	if again.Nack == nil || again.Nack.Code != "unknown_outcome" {
-		t.Fatalf("a retry of an unknown message must be refused: %+v", again)
-	}
-	if len(sender.calls) != 1 {
-		t.Fatalf("an unknown outcome must never be retried automatically, got %d sends", len(sender.calls))
-	}
+			again := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
+			if again.Nack == nil || again.Nack.Code != "unknown_outcome" {
+				t.Fatalf("a retry of an unknown message must be refused: %+v", again)
+			}
+			if len(sender.calls) != 1 {
+				t.Fatalf("an unknown outcome must never be retried automatically, got %d sends", len(sender.calls))
+			}
 
-	// A reply is evidence that the message did arrive and resolves it.
-	reply, err := engine.RecordReply(context.Background(), msgID, "done", "answer")
-	if err != nil {
-		t.Fatalf("RecordReply: %v", err)
-	}
-	if reply.Record.State != StateReplyReceived {
-		t.Fatalf("state = %s", reply.Record.State)
+			// A reply is evidence that the message did arrive and resolves it.
+			reply, err := engine.RecordReply(context.Background(), msgID, "done", "answer")
+			if err != nil {
+				t.Fatalf("RecordReply: %v", err)
+			}
+			if reply.Record.State != StateReplyReceived {
+				t.Fatalf("state = %s", reply.Record.State)
+			}
+		})
 	}
 }
 
 func TestRefusedSendCanBeRetried(t *testing.T) {
-	sender := &fakeSender{err: &orca.SendError{Outcome: orca.OutcomeRefused, Code: "already_in_chat", Message: "already in that chat", Retryable: true}}
+	sender := &fakeSender{err: &SendFailure{Code: "already_in_chat", Cause: errors.New("already in that chat")}}
 	engine := newEngine(t, sender)
 
 	out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
@@ -306,8 +317,8 @@ func TestRefusedSendCanBeRetried(t *testing.T) {
 func TestResolveFailureNacksWithoutSending(t *testing.T) {
 	sender := &fakeSender{}
 	engine := newEngine(t, sender)
-	engine.Resolve = func(context.Context, string, string) (orca.Bot, error) {
-		return orca.Bot{}, device.ErrBotNotFound
+	engine.Resolve = func(context.Context, string, string) (Target, error) {
+		return Target{}, device.ErrBotNotFound
 	}
 	out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 	if out.Nack == nil || out.Nack.Code != "bot_not_found" {

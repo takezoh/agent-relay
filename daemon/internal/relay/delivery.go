@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 )
 
 // ErrNoDeliveryPort is a loop without a way to send.
@@ -32,7 +33,12 @@ func (d OrcaDelivery) Deliver(ctx context.Context, in Delivery) (Receipt, error)
 		Body:    in.Body,
 	})
 	if err != nil {
-		return Receipt{}, err
+		var sendErr *orca.SendError
+		failure := &dispatch.SendFailure{Uncertain: orca.OutcomeOf(err) == orca.OutcomeUnknown, Cause: err}
+		if errors.As(err, &sendErr) {
+			failure.Code = sendErr.Code
+		}
+		return Receipt{}, failure
 	}
 	return Receipt{Ref: result.MessageID}, nil
 }

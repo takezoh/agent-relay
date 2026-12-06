@@ -21,7 +21,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
@@ -127,6 +126,16 @@ type SendResult struct {
 	Receipt string
 }
 
+// SendFailure reports whether a failed delivery might already have reached the bot.
+type SendFailure struct {
+	Uncertain bool
+	Code      string
+	Cause     error
+}
+
+func (e *SendFailure) Error() string { return e.Cause.Error() }
+func (e *SendFailure) Unwrap() error { return e.Cause }
+
 // Record is one outbound message and everything the daemon knows about it.
 //
 // The three ids are kept together so a replay can be recognised:
@@ -200,11 +209,17 @@ type Outcome struct {
 	Err error
 }
 
+// Target is the recipient identity returned by the discovery port.
+type Target struct {
+	ID   string
+	Name string
+}
+
 // Engine handles dispatch frames and accepted replies.
 type Engine struct {
 	// Resolve re-reads `orca bot list` and pins the target (never a cached
 	// name). Required.
-	Resolve func(ctx context.Context, botID, botName string) (orca.Bot, error)
+	Resolve func(ctx context.Context, botID, botName string) (Target, error)
 	// Send invokes the DeliveryPort (relay.DeliveryPort): the adapter behind it
 	// runs `orca orchestration send` and classifies the outcome.
 	Send func(ctx context.Context, req SendRequest) (SendResult, error)
@@ -259,58 +274,17 @@ func (e *Engine) HandleDispatch(ctx context.Context, frame wire.Inbound) Outcome
 	if expiryErr != nil {
 		return nackOutcome(messageID, expiryErr.Error(), "invalid_frame")
 	}
-	// A frame past its deadline may not start a new attempt. It may still be
-	// acked when the outbox already holds the delivery: the deadline bounds
-	// attempts, and reporting what already happened is not an attempt.
-	expired := !now.Before(deadline)
-
-	if existing, ok := e.Store.Get(messageID); ok {
-		switch existing.State {
-		case StateDelivered, StateReplyReceived:
-			// Already sent: repeat the ack so the Worker can move on. This is
-			// the duplicate-prevention path and it survives a restart.
-			if err := e.received(existing); err != nil {
-				return Outcome{Record: existing, Abort: err}
-			}
-			ack := wire.NewAck(messageID, existing.OrcaMessageID)
-			return Outcome{Frame: ack, Ack: &ack, Record: existing, Duplicate: true}
-		case StateSending:
-			return nackOutcome(messageID, "another attempt for this message is in flight", "in_flight")
-		case StateUnknown:
-			return nackOutcome(messageID, "a previous attempt has an unknown outcome; not resending automatically", "unknown_outcome")
-		case StateFailed, StateReceived:
-			if expired {
-				return expiredOutcome(messageID, now, deadline)
-			}
-			if err := Transition(existing, StateSending, now); err != nil {
-				return nackOutcome(messageID, err.Error(), "illegal_transition")
-			}
-			return e.send(ctx, existing, now)
-		default:
-			return nackOutcome(messageID, "unrecognised record state "+string(existing.State), "unknown_state")
+	existing, _ := e.Store.Get(messageID)
+	out := planDispatch(msg, messageID, now, deadline, existing)
+	if out.Duplicate {
+		if err := e.received(out.Record); err != nil {
+			return Outcome{Record: out.Record, Abort: err}
 		}
 	}
-
-	if expired {
-		return expiredOutcome(messageID, now, deadline)
+	if out.Frame != nil {
+		return out
 	}
-
-	rec := &Record{
-		MessageID:      messageID,
-		IdempotencyKey: firstNonEmpty(msg.IdempotencyKey, messageID),
-		BotID:          strings.TrimSpace(msg.BotID),
-		BotName:        strings.TrimSpace(msg.BotName),
-		Subject:        msg.Subject,
-		Body:           msg.Body,
-		ReplyTo:        msg.ReplyTo,
-		State:          StateReceived,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}
-	if err := Transition(rec, StateSending, now); err != nil {
-		return nackOutcome(messageID, err.Error(), "illegal_transition")
-	}
-	return e.send(ctx, rec, now)
+	return e.send(ctx, out.Record, now)
 }
 
 func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
@@ -353,38 +327,12 @@ func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
 		}
 	}
 
-	rec.Attempts++
 	result, sendErr := e.Send(ctx, req)
-	switch orca.OutcomeOf(sendErr) {
-	case orca.OutcomeDelivered:
-		rec.OrcaMessageID = result.Receipt
-		rec.RequestID = result.Receipt
-		rec.LastCode = ""
-		rec.LastError = ""
-		if err := Transition(rec, StateDelivered, now); err != nil {
-			return nackOutcome(rec.MessageID, err.Error(), "illegal_transition")
-		}
-		ack := wire.NewAck(rec.MessageID, rec.OrcaMessageID)
-		out := Outcome{Frame: ack, Ack: &ack, Record: rec}
-		out.Err = e.persist(rec)
-		return out
-
-	case orca.OutcomeUnknown:
-		// The CLI may or may not have delivered. Record it, refuse automatic
-		// retries, and let later evidence (a reply) resolve it.
-		rec.State = StateUnknown
-		rec.LastCode = codeOf(sendErr)
-		rec.LastError = errText(sendErr)
-		rec.UpdatedAt = now
-		return e.persistNack(rec, errText(sendErr), "unknown_outcome")
-
-	default: // refused: Orca stated that it did not accept the message
-		rec.State = StateFailed
-		rec.LastCode = codeOf(sendErr)
-		rec.LastError = errText(sendErr)
-		rec.UpdatedAt = now
-		return e.persistNack(rec, errText(sendErr), rec.LastCode)
+	out := finishDispatch(rec, now, result, sendErr)
+	if out.Record != nil {
+		out.Err = e.persist(out.Record)
 	}
+	return out
 }
 
 // received sends the daemon-stage ack: the dispatch is in hand and the CLI is
@@ -505,52 +453,14 @@ func (e *Engine) RecordSourceReply(ctx context.Context, in SourceReply) (ReplyOu
 	if !ok {
 		return ReplyOutcome{}, fmt.Errorf("%w: %q", ErrUnknownReplyTo, replyTo)
 	}
-	via := in.Via
-	if via == "" {
-		via = ViaMCPTool
+	out, err := acceptReply(rec, in, body, e.now())
+	if err != nil || out.Duplicate {
+		return out, err
 	}
-	for _, existing := range rec.Replies {
-		if in.Ref != "" && existing.OrcaMessageID == in.Ref {
-			return ReplyOutcome{Record: rec, Duplicate: true}, nil
-		}
-		if existing.Via != via && strings.TrimSpace(existing.Body) == body {
-			// The same answer arrived on the other path: one message, not two.
-			return ReplyOutcome{Record: rec, Duplicate: true}, nil
-		}
-		if in.Ref == "" && existing.Via == via && replyKind(existing.Kind) == replyKind(in.Kind) && existing.Body == body {
-			return ReplyOutcome{Record: rec, Duplicate: true}, nil
-		}
+	if err := e.persist(out.Record); err != nil {
+		return ReplyOutcome{Record: out.Record}, err
 	}
-	return e.recordReply(rec, &Reply{
-		OrcaMessageID: in.Ref,
-		FromHandle:    in.FromHandle,
-		Kind:          replyKind(in.Kind),
-		Via:           via,
-		ReceivedAt:    e.now(),
-	}, body)
-}
-
-// recordReply appends one answer to a record and moves the request to
-// reply_received on the first one. Later answers leave the state alone: they
-// are extra messages, not a state change.
-func (e *Engine) recordReply(rec *Record, reply *Reply, content string) (ReplyOutcome, error) {
-	now := e.now()
-	if reply.ReceivedAt.IsZero() {
-		reply.ReceivedAt = now
-	}
-	reply.Body = content
-	reply.Kind = replyKind(reply.Kind)
-	if rec.State != StateReplyReceived {
-		if err := Transition(rec, StateReplyReceived, now); err != nil {
-			return ReplyOutcome{}, err
-		}
-	}
-	rec.Replies = append(rec.Replies, *reply)
-	rec.UpdatedAt = now
-	if err := e.Store.Put(rec); err != nil {
-		return ReplyOutcome{Record: rec}, fmt.Errorf("outbox: %w", err)
-	}
-	return ReplyOutcome{Record: rec, Reply: *reply}, nil
+	return out, nil
 }
 
 // PollableRecords lists the requests the Orca mailbox may still answer: the
@@ -636,21 +546,6 @@ func resolveCode(err error) string {
 	default:
 		return "bot_list_failed"
 	}
-}
-
-func codeOf(err error) string {
-	var sendErr *orca.SendError
-	if errors.As(err, &sendErr) && sendErr.Code != "" {
-		return sendErr.Code
-	}
-	return "send_failed"
-}
-
-func errText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 func firstNonEmpty(values ...string) string {

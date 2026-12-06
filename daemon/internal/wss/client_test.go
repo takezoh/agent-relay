@@ -15,7 +15,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
@@ -443,8 +442,8 @@ func TestDispatchDedupeOverSocket(t *testing.T) {
 
 	var sends atomic.Int32
 	engine := &dispatch.Engine{
-		Resolve: func(context.Context, string, string) (orca.Bot, error) {
-			return orca.Bot{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
+		Resolve: func(context.Context, string, string) (dispatch.Target, error) {
+			return dispatch.Target{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
 		},
 		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
 			sends.Add(1)
@@ -526,8 +525,8 @@ func TestTwoStageAckOverSocket(t *testing.T) {
 
 	var client *Client
 	engine := &dispatch.Engine{
-		Resolve: func(context.Context, string, string) (orca.Bot, error) {
-			return orca.Bot{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
+		Resolve: func(context.Context, string, string) (dispatch.Target, error) {
+			return dispatch.Target{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
 		},
 		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
 			cliRan.Store(true)
@@ -659,12 +658,12 @@ func TestRetryAfterNackSendsExactlyTwice(t *testing.T) {
 
 	var attempts atomic.Int32
 	engine := &dispatch.Engine{
-		Resolve: func(context.Context, string, string) (orca.Bot, error) {
-			return orca.Bot{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
+		Resolve: func(context.Context, string, string) (dispatch.Target, error) {
+			return dispatch.Target{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
 		},
 		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
 			if attempts.Add(1) == 1 {
-				return dispatch.SendResult{}, &orca.SendError{Outcome: orca.OutcomeRefused, Code: "already_in_chat", Message: "already in that chat", Retryable: true}
+				return dispatch.SendResult{}, &dispatch.SendFailure{Code: "already_in_chat", Cause: errors.New("already in that chat")}
 			}
 			return dispatch.SendResult{Receipt: "msg_orca_retry"}, nil
 		},

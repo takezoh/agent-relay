@@ -51,7 +51,10 @@ func NewEngine(opts EngineOptions) (*dispatch.Engine, *device.Resolver) {
 	resolver := device.New(opts.Orca.BotList, opts.SnapshotTTL)
 	resolver.Now = clock.Now
 	engine := &dispatch.Engine{
-		Resolve: resolver.Resolve,
+		Resolve: func(ctx context.Context, id, name string) (dispatch.Target, error) {
+			bot, err := resolver.Resolve(ctx, id, name)
+			return dispatch.Target{ID: bot.ID, Name: bot.Name}, err
+		},
 		Send: func(ctx context.Context, req dispatch.SendRequest) (dispatch.SendResult, error) {
 			receipt, err := delivery.Deliver(ctx, Delivery{
 				MessageID: req.MessageID,
