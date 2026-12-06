@@ -137,6 +137,15 @@ Version ID `20b230e1-8749-45b8-a54c-90c47b0b30c3`）で **device は見えるよ
 最終状態は `RELAY_MCP_ADMINS = ""`、Version ID `6bee720d-488a-482f-b72c-e1999c4ba5be`、
 テスト用 Service Token は削除済み。
 
+2026-12-06 10:27〜10:33 の再試行（`doctor` 全 ok、orca CLI 1.4.286、bot list 6 の Windows host。
+管理者あり: Version ID `e2ba1cd2-5a4d-4870-9186-6a2e7b92780c`）: `list_devices` を 10 秒間隔で
+約 5 分ポーリングしたが、device `DESKTOP-PJNFA6R` は `connected: false` のままだった
+（`last_seen` 10:26:43、`observed_at` 10:26:22、`stale_reasons: ["offline"]`）。保存済み snapshot には
+6 bots（Developer `c915bfa1-…` を含む）が入っており、`/ws/device` に有効な Service Token で Upgrade
+すると 426 `upgrade_required`（認証は通過）。つまり受け口と snapshot は正常で、`relayd run` の
+WS が維持されていない（送信中または再接続待ち）。最終状態は `RELAY_MCP_ADMINS = ""`、
+Version ID `5d3f2820-6dfa-4cd2-85c1-5f841dca4a7a`、テスト用 Service Token は削除済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
