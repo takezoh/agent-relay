@@ -343,7 +343,8 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
 - tool の登録は daemon の責任（`--register-tools`、既定 on）。起動時と hello /
   `bots_refresh` の snapshot ごとに、まだ登録していない Bot にだけ `orca bot tools add`
   を呼ぶ（`toolNameTaken` は登録済みとして成功扱い）。失敗したら 1 行の警告を出し、
-  次の snapshot で再試行する。
+  次の snapshot で再試行する。登録後は新しい Bot セッションを開始し、そのセッションで
+  tool を使う。既存セッションが tool を持たない場合は、設定済みの mailbox から返信を受け取れる。
 - 不正な入力（`reply_to` 空、`content` 空、64 KiB 超）は tool の `isError` として
   Bot に返す。プロセスは落とさない。
 
@@ -425,7 +426,7 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
 | 判断 | 理由 |
 |---|---|
 | 返信規約を本文末尾に付ける | Bot が `send_message(reply_to=…)` に使う値を知る手段が他に無い。F4/F9 の mailbox 相関は併存させる。本文を変えたくない場合は `Engine.ReplyHint` に nil を渡す（`run` では常に付く） |
-| `--register-tools` は既定 on | 返信の主経路が Local MCP tool なので、登録しないと Bot は答えられない（設計 2.2 で登録は daemon の責任）。冪等（登録済みは `toolNameTaken` を成功扱い、Bot ごとに 1 回だけ）なので、再起動しても二重登録しない。`--register-tools=false` で切れる |
+| `--register-tools` は既定 on | 新規 Bot セッションで使う Local MCP tool を daemon が登録する（設計 2.2）。冪等（登録済みは `toolNameTaken` を成功扱い、Bot ごとに 1 回だけ）なので、再起動しても二重登録しない。`--register-tools=false` で切れる |
 | MCP のトークンを URL パスにも置く | Orca の URL source 登録にヘッダ指定が無い。ループバック限定 + 0600 ファイルという前提は変えない |
 | `unknown` から `reply_received` への遷移を許す | 返信が届いたことは配送された証拠。再送はしないので二重配送の危険は無い |
 | `idempotency_key` はフレームに無ければ `message_id` | Worker の dispatch フレームは key を運ばない。対応関係は outbox に残す |

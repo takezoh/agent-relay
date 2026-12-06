@@ -168,7 +168,7 @@ func runCommand(args []string) error {
 		}
 		ensureTools = registrar.Ensure
 	} else if !*dryRun {
-		logf("warning: tool registration is off, so bots cannot answer through the mcp tool; only the mailbox can (set --orca-mailbox)")
+		logf("warning: automatic tool registration is off; configure the tool for new bot sessions or set --orca-mailbox")
 	}
 
 	// The mailbox is the fallback reply path, and it is opt-in: it is read only

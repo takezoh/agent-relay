@@ -53,7 +53,7 @@ daemon ── send ──▶ Orca CLI（--on の解決・環境のサニタイ�
 - **主**: daemon が起動時と Bot 発見のたびに `orca bot tools add` で Local MCP tool（既定名
   `agent_relay`）を登録し、Bot は受け取ったメッセージの `reply_to` で `send_message` を呼ぶ。
   登録は daemon の責任で冪等（登録済みなら `toolNameTaken` を成功として扱う）。登録に失敗したら
-  1 行の警告を出す。返信経路は `via: mcp_tool` として記録される。
+  1 行の警告を出す。登録後に開始した Bot セッションで tool が使える。返信経路は `via: mcp_tool` として記録される。
 - **従**: `AGENT_RELAY_ORCA_MAILBOX`（`--orca-mailbox`）を明示したときだけ、Orca の mailbox を
   `orca orchestration check --peek` でポーリングする。mailbox は端末に紐づく（terminal-only）ため、
   端末を閉じると返信が失われる。常設の構成では使わない。返信経路は `via: mailbox`。

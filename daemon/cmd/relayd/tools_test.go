@@ -44,7 +44,7 @@ func TestToolRegistrarRegistersEachBotOnce(t *testing.T) {
 		t.Fatal("both bots must be registered")
 	}
 	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "tool agent_relay registered with Developer") {
+	if !strings.Contains(joined, "tool agent_relay configured for Developer (available in new bot sessions)") {
 		t.Fatalf("the registration must be logged: %s", joined)
 	}
 	if strings.Contains(joined, "warning:") {

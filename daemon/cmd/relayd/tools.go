@@ -15,6 +15,7 @@ import (
 //
 // It is idempotent twice over: a bot already handled is skipped in memory, and
 // `toolNameTaken` (the CLI saying the registration exists) counts as registered.
+// This tracks bot configuration. Orca loads the tool when a new bot session starts.
 // The same snapshot may arrive from several places (start-up, hello, a
 // bots_refresh), so that matters.
 type toolRegistrar struct {
@@ -71,10 +72,10 @@ func (r *toolRegistrar) Ensure(ctx context.Context, bots []orca.Bot) {
 			}
 			continue
 		}
-		r.logf("tool %s registered with %s", r.name, bot.Name)
+		r.logf("tool %s configured for %s (available in new bot sessions)", r.name, bot.Name)
 	}
 	if len(failed) > 0 {
-		r.logf("warning: tool registration failed for %d bot(s) (%s): %v; those bots cannot answer through %s until it succeeds",
+		r.logf("warning: tool registration failed for %d bot(s) (%s): %v; new sessions can load %s after registration succeeds",
 			len(failed), strings.Join(failed, ", "), firstErr, r.name)
 	}
 }

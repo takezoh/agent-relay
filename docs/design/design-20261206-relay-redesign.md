@@ -40,7 +40,7 @@ daemon
 
 - 契約: `Deliver(ctx, Delivery) (Receipt, error)`。`Delivery` は relay の message id・宛先（device/bot）・本文だけで、**Orca 固有の値を持たない**。
 - `OrcaCliAdapter` が Orca 固有のすべてを吸収する:
-  - `--from`（terminal handle）と実行環境の**サニタイズ**（`ORCA_AGENT_SESSION_ID` などの継承を落とす）
+  - `--from`（terminal handle）と、`--sanitize-orca-env` 指定時の実行環境のサニタイズ（`ORCA_AGENT_SESSION_ID` などの継承を落とす）
   - `--on <host>` の解決（`bot list` から引く → 無ければ拒否文から 1 回だけ学習）
   - 失敗の分類（`no_active_sender_terminal` / `consumer_fenced` / `--on` 必須 / タイムアウト）
 - **この吸収の中身を fake で固定する**（下記 2.4）。
@@ -50,8 +50,8 @@ daemon
 現行は「mailbox ポーリングが主、MCP tool が従」。**逆にする**。
 
 - **主**: Bot が daemon の Local MCP tool `send_message` で返す（`reply_to`）。→ terminal も mailbox も不要で、常設に耐える。
-  - そのために daemon は対象 Bot に tool を登録する（`bot tools add`、冪等）。登録は daemon の責任で行い、**未登録なら配送時に警告**する。
-- **従**: mailbox ポーリングは「tool を持てない Bot」「tool 登録ができない環境」のフォールバック。使う場合は `--orca-from` を明示したときだけ。
+  - そのために daemon は対象 Bot に tool を登録する（`bot tools add`、冪等）。登録は daemon の責任で行い、失敗時は警告して次の snapshot で再試行する。登録結果は Bot 設定に対するもので、tool は登録後に開始した Bot セッションで有効になる。配送先のセッション選択は既存の配送規則に従う。
+- **従**: mailbox ポーリングは「tool を持てない Bot」「tool 登録ができない環境」のフォールバック。tool がまだ見えない既存セッションの返信にも使える。`--orca-mailbox` を指定したときだけ polling する。
 - どちらで返信を受けたか（`via: mcp_tool | mailbox`）を message に記録する。
 
 ### 2.3 状態と冪等
@@ -69,8 +69,8 @@ daemon
 
 1. `DeliveryPort` / `ReplyPort` を宣言し、`OrcaCliAdapter` に現行の Orca 流儀を全部寄せる（挙動は変えない）。
 2. Orca CLI の失敗モードを fake で再現するテストを追加（`consumer_fenced` のサニタイズ、`--on` 学習、timeout）。
-3. 返信の主従を逆にする（tool 登録を daemon の責任にし、mailbox は `--orca-from` 指定時だけ）。
-4. 不要になった設定・分岐を削除（`--orca-from` は任意、mailbox ポーリングは opt-in）。
+3. 返信の主従を逆にする（tool 登録を daemon の責任にし、mailbox は `--orca-mailbox` 指定時だけ）。
+4. 送信元の `--orca-from` と mailbox の `--orca-mailbox` を独立に設定する。
 5. README を「常設の推奨構成（tool 返信）」に合わせる。
 
 ## 4. 現行から変えないもの
