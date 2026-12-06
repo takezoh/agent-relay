@@ -162,6 +162,19 @@ handle を持たない（`AGENT_RELAY_ORCA_FROM` / `--orca-from` 未設定で、
 最終状態は `RELAY_MCP_ADMINS = ""`、Version ID `da4e2afb-6e42-46f3-9b35-cab75bea9592`、
 テスト用 Service Token は削除済み。
 
+2026-12-06 10:53 の再試行（daemon に `AGENT_RELAY_ORCA_FROM=term_4f0c2c39-…` を設定。管理者あり:
+Version ID `1ffa3d3c-a1c7-490a-bd64-a36e36608cd5`）: `list_devices` は `connected: true` /
+`stale: false`、`list_bots` は 6 bots、`send_message` は `accepted: true`（`msg_01d44e1b9ab6`、
+10:53:21）で daemon 段の ack（`daemon_at` 10:55:32）まで記録されたが、配送は
+`orca send refused: code=runtime_error: There is no bot named c915bfa1-… on this computer. Developer is
+on orca.sbx: use --on orca.sbx --to bot:Developer.` で止まった。3 分超ポーリングしても
+`state: queued` / `attempts: 2` / `has_reply: false`、受信箱は空。
+原因は adapter の `orca orchestration send` が `--to bot:<uuid>` だけを渡し、Bot が別の Orca
+ホスト（`orca.sbx`）に居る場合に必要な `--on <host>` を付けていないこと。`--orca-from` の
+問題（前回の `no_active_sender_terminal`）は解消しており、次の段で止まっている。
+最終状態は `RELAY_MCP_ADMINS = ""`、Version ID `fd252121-441f-4364-9e76-a8d9bb983a2c`、
+テスト用 Service Token は削除済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
