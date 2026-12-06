@@ -1,8 +1,8 @@
 # Cloudflare Worker configuration.
 #
-# Deployed once from this repo on 2026-12-06 (Version ID
-# 2e99a830-78b2-4ef3-ae79-851d4fc67374) with `DEVICE_AUTH = "reject"`, so no
-# device request is served yet; see docs/operations/deploy-cloudflare-muse.md.
+# Deployed from this repo on 2026-12-06; the Access-enabled version runs with
+# `DEVICE_AUTH = "access-jwt"`. See docs/operations/deploy-cloudflare-muse.md
+# for the Access applications and secrets.
 # `wrangler deploy` is deliberately absent from the scripts — read README.md
 # ("Cloudflare へ出す前に") before running it by hand.
 #
@@ -38,7 +38,12 @@ new_sqlite_classes = ["MessageRouter"]
 # Fails closed. Allowed values: "access-jwt" (Cloudflare Access JWT) or "stub"
 # (local tests only). Anything else — including an unset value — refuses every
 # device request with 401.
-DEVICE_AUTH = "reject"
+#
+# Active mode: Cloudflare Access fronts both "/ws/device" (Service Token) and
+# "/mcp" (owner login); the Worker verifies the `Cf-Access-Jwt-Assertion` header
+# against ACCESS_TEAM_DOMAIN / ACCESS_AUD and refuses everything when either
+# secret is missing.
+DEVICE_AUTH = "access-jwt"
 RELAY_TTL_SECONDS = "86400"
 RELAY_MAX_ATTEMPTS = "5"
 # How long a `dispatching` row may go without any ack before the alarm re-queues

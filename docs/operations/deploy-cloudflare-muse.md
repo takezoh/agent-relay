@@ -1,9 +1,15 @@
-# Agent Relay を Cloudflare へ出す手順（2026-12-06 版、2 まで実施済み）
+# Agent Relay を Cloudflare へ出す手順（2026-12-06 版、4 まで実施済み）
 
-**2026-12-06 時点の状態**: 2（デプロイ）と 3（ルート）まで実施済み。Worker `agent-relay` は
-Version ID `2e99a830-78b2-4ef3-ae79-851d4fc67374` で動いており、`https://<relay-host>/healthz` は `ok` を返す。
-**Access アプリと Service Token はまだ無い**ので、`DEVICE_AUTH = "reject"` のままで device 要求はすべて 401。
-`server/wrangler.toml` は `workers_dev = false`、`DEVICE_AUTH = "reject"`（既定で全拒否）なので、何も設定しないままデプロイしても device 要求は通らない。
+**2026-12-06 時点の状態**: 1〜4 まで実施済み。Worker `agent-relay` は Version ID
+`9ad50633-7f6a-49f0-a666-06ca8df48f3f` で動き、`DEVICE_AUTH = "access-jwt"`、`ACCESS_AUD` /
+`ACCESS_TEAM_DOMAIN` は secret として投入済み。`https://<relay-host>/healthz` は 200、
+`/mcp` と `/ws/device` は Access の背後にあり、JWT 無しでは到達できない。
+**Service Token はまだ発行していない**（人が発行する）。
+
+**既知の制約（実装側・未修正）**: Worker は `ACCESS_AUD` 1 つだけを検証し、`/mcp` も `/ws/device` と
+同じ device 認証を通る。Access アプリを 2 つに分けたため AUD も 2 つあり、現状 `ACCESS_AUD` には
+**device 用アプリ**の AUD を入れてあるので、`/mcp` のユーザ JWT（aud = MCP 用アプリ AUD）は
+Worker に届いても `wrong_audience` で 403 になる。解消案は §4.4。
 
 ## 0. 必要なもの（人の判断）
 | 項目 | 例 | 備考 |
@@ -40,19 +46,44 @@ npx wrangler deploy
 routes = [{ pattern = "<relay-host>", custom_domain = true }]
 ```
 
-## 4. Access アプリ（2 つの入口を分ける）
-1. **device 用**: `<relay-host>/ws/device` に Service Token を要求するポリシー（`Service Auth`、対象は device ごとの Service Token）。
-2. **MCP 用**: `<relay-host>/mcp` は OAuth（Access のアプリ + 許可ポリシー）。Muse の Custom Connector はここに繋ぐ。
-3. Access アプリから **AUD タグ**を控え、Worker の secret に入れる:
+## 4. Access アプリ（2 つの入口を分ける）— 作成済み（Service Token は未発行）
+
+2 つの self_hosted アプリを作り、`/ws/device` は Service Token、`/mcp` は本人のログインに分けた。
+AUD タグは秘密ではない（Access のログイン URL に `kid` として現れる）。
+
+| 用途 | アプリ名 | ドメイン | アプリ ID | AUD | ポリシー |
+|---|---|---|---|---|---|
+| device（daemon） | `agent-relay device` | `<relay-host>/ws/device` | `<app-id>` | `<audience>` | `Device service tokens`（`non_identity`、include `any_valid_service_token`） |
+| MCP（Muse など） | `agent-relay mcp` | `<relay-host>/mcp` | `<app-id>` | `<audience>` | `Owner only`（`allow`、include `email: <owner-email>`） |
+
+team domain: `<team>.cloudflareaccess.com`。
+
+## 4.1 secret の投入（実施済み）
+`ACCESS_AUD` と `ACCESS_TEAM_DOMAIN` を `wrangler secret put` で入れた（値は表示していない）。
 ```sh
-npx wrangler secret put ACCESS_AUD        # AUD タグ
-npx wrangler secret put ACCESS_TEAM_DOMAIN # <team>.cloudflareaccess.com
+cd server
+jq -r .aud path/to/app.json | npx wrangler secret put ACCESS_AUD
+printf '%s' '<team>.cloudflareaccess.com' | npx wrangler secret put ACCESS_TEAM_DOMAIN
+npx wrangler secret list   # ACCESS_AUD / ACCESS_TEAM_DOMAIN の 2 つがあればよい
 ```
-4. `wrangler.toml` の `DEVICE_AUTH` を `"access-jwt"` に変えて再デプロイ:
-```sh
-npx wrangler deploy
-```
-`DEVICE_AUTH` が `"reject"` のままだと全 device 要求が 401 で落ちる（fail closed の設計）。
+
+## 4.2 `ACCESS_AUD` にどちらの AUD を入れるか（現時点の判断）
+`server/src/index.ts` は `/healthz` 以外のすべての経路を `authenticateDevice` に通し、
+`server/src/access-jwt.ts` の `validateAccessClaims` は `ACCESS_AUD` を含むかだけを許す（単一 aud）。
+つまり **2 つのアプリを分けたままでは、片方の入口しか Worker を通れない**。
+`DEVICE_AUTH=access-jwt` は daemon（Service Token）のための設定で、identity も service token の
+`common_name` 前提なので、`ACCESS_AUD` には device 用アプリの AUD を入れてある。
+
+## 4.3 `DEVICE_AUTH` の切り替えと再デプロイ（実施済み）
+`server/wrangler.toml` の `DEVICE_AUTH` を `"access-jwt"` に変えて `npx wrangler deploy` した
+（Version ID `9ad50633-7f6a-49f0-a666-06ca8df48f3f`）。
+
+## 4.4 残っている設計判断（未修正。人が選ぶ）
+`/mcp` を現在のコードで通すには、次のどちらかが要る。
+1. **Access アプリを 1 つに統合する**（コード変更なし）: `<relay-host>` 全体を 1 アプリにし、
+   ポリシーを 2 つ（`allow` email と `non_identity` `any_valid_service_token`）持たせる。AUD が 1 つになる。
+2. **AUD を経路ごとに持つ**（実装変更）: `src/access-jwt.ts` の検証に audience の配列を許し、
+   `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` のように secret を 2 つに分けて `index.ts` で経路ごとに選ぶ。
 
 ## 5. daemon 側（Windows）
 ```powershell
@@ -69,11 +100,24 @@ relayd.exe run `
 3. Muse が OAuth 2.1 の動的クライアント登録に対応しているかは**未確認**。Access のアプリ設定（OAuth クライアント種別）は Muse の対応に合わせて決める。
 
 ## 7. 疎通の確認（順に）
+
+2026-12-06 にブラウザ無しで確かめた結果（Access 有効化後、Version ID `9ad50633`）:
+
+| 確認 | コマンド | 実測 |
+|---|---|---|
+| Worker 起動 | `curl -s https://<relay-host>/healthz` | 200 `{"ok":true,...,"deviceAuth":"access-jwt"}` |
+| Access（MCP） | `curl -i -X POST https://<relay-host>/mcp`（JWT 無し） | 302 → `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<relay-host>?...&kid=1eb04c35…`（MCP 用アプリのログイン画面へ） |
+| Access（MCP） | `curl -i https://<relay-host>/mcp` | 同じ 302（ブラウザで開いてもログインに飛ぶ） |
+| device 認証 | `curl -i https://<relay-host>/ws/device`（Service Token 無し。Upgrade 付きも同じ） | 403（Cloudflare Access のエラーペ－ジ。ログイン導線なし） |
+| 偽 JWT（MCP） | `curl -i -X POST …/mcp -H 'Cf-Access-Jwt-Assertion: <偽>'` | 302（Access が再ログインへ） |
+| 偽 JWT（device） | `curl -i …/ws/device -H 'Cf-Access-Jwt-Assertion: <偽>'` | 403 |
+| 偽 Service Token | `curl -i -X POST …/mcp -H 'CF-Access-Client-Id: x' -H 'CF-Access-Client-Secret: y'` | 401 |
+
+以下は人が実機で行う残りの確認:
+
 | 段 | コマンド | 期待 |
 |---|---|---|
-| Worker 起動 | `curl -s https://<relay-host>/healthz` | `ok` |
-| Access（MCP） | ブラウザで `https://<relay-host>/mcp` を開く | Access のログインに飛ぶ（= 保護されている） |
-| device 認証 | `relayd doctor` | `device auth ok` |
+| device 認証 | `relayd doctor` | `device auth ok`（Service Token 発行後） |
 | WS | `relayd run` のログ | 接続と heartbeat |
 | 配送 | MCP から `send_message` | `accepted`、daemon が実 Orca に配送 |
 | 返信 | `list_messages` | `reply_received` / `has_reply: true` |

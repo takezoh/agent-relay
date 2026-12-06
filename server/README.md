@@ -4,9 +4,11 @@
 Remote MCP 側（リレーサーバー）。Muse はそうしたクライアントの 1 つ。設計は `docs/design/design-20261206-muse-bridge.md`、言語の決定は
 `docs/design/design-20261206-tech-selection.md`。
 
-**デプロイ済み（2026-12-06、`DEVICE_AUTH = "reject" のまま）**。Worker `agent-relay` は
-`https://<relay-host>` で動いているが、Access アプリと Service Token は未作成なので device 要求はすべて 401。
-手順と残る作業は `docs/operations/deploy-cloudflare-muse.md`。`wrangler deploy` は scripts に入れていない。
+**デプロイ済み（2026-12-06、`DEVICE_AUTH = "access-jwt"`）**。Worker `agent-relay` は
+`https://<relay-host>` で動いており、`/ws/device` は Service Token（Access `non_identity`）、
+`/mcp` は本人ログイン（Access `allow`）で保護されている。Service Token はまだ発行しておらず、
+`ACCESS_AUD` は device 用アプリの AUD を入れているため、`/mcp` のユーザ JWT は現状 `wrong_audience` で
+拒否される（経緯と解消案は `docs/operations/deploy-cloudflare-muse.md` §4.4）。`wrangler deploy` は scripts に入れていない。
 
 ## 構成
 
