@@ -117,6 +117,14 @@ daemon が接続していないため、`list_bots` で Developer を引く段�
 管理者を外した状態（Version ID `<version-id>`、`RELAY_MCP_ADMINS = ""`）で
 同じ呼び出しが 403 に戻ることは確認済み。
 
+2026-12-06 08:05〜08:10 に、所有者が `relayd run` を起動したとの連絡を受けて再試行した
+（管理者あり: Version ID `ccc63d81-c085-48d2-9efd-259a2b2ed20f`）。結果は同じく `list_devices` が空で、
+この VM には relayd プロセスも外向き 443 の接続も無かった。`/ws/device` に有効な Service Token で
+Upgrade を投げると **426 `upgrade_required`**（= Access と Worker の認証は通り、upgrade ヘッダが
+プロキシで落ちただけ）が返るので、受け口側の設定は生きている。daemon 側の接続（トークンの受け渡し、
+`--url`、ハンドシェイクの失敗）を確認する必要がある。最終状態は `RELAY_MCP_ADMINS = ""`、
+Version ID `7f29ed3b-5e60-4e19-9594-74fcbb435eee`、テスト用 Service Token は削除済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
