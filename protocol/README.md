@@ -360,6 +360,10 @@ daemon が `orca orchestration send` に渡す `--type` は設定値
 | Go | `daemon/internal/dispatch/dispatch_test.go` の `TestExpiredDispatchStartsNoAttempt` ほか | `worker-dispatch.json` をそのまま dispatch フレームとして使い、期限切れの拒否と idempotency を固定する |
 | TypeScript | `server/test/protocol.spec.ts` | `daemon-*.json` が `parseDaemonFrame` を通り `bad_frame` にならない。stage 付き ack が読め、stage 無し ack が `bad_frame` になる |
 | TypeScript | `server/test/protocol.spec.ts` の「router frames from protocol/fixtures」 | `worker-dispatch.json` と `buildDispatchFrame` の出力が一致する（Worker が送る形を 1 箸所で固定） |
+| TypeScript | `server/test/protocol.spec.ts` の「reads a nack and a reply」 | `daemon-reply.json` / `daemon-reply-progress.json` が `kind` 付きで読め、未知の `kind` が `bad_frame` になる |
+| TypeScript | `server/test/inbox.spec.ts` | 返信が独立メッセージになること、1 依頼 N 返信、`cursor` のページング、`unread_only` と `acknowledge` の冪等性・認可 |
+| Go | `daemon/internal/dispatch/dispatch_test.go` の `TestOneRequestTakesSeveralReplies` / `TestPollRepliesRecordsAndReports` | 同じ `reply_to` に 2 通以上を記録し、それぞれが別の `reply` フレームになる（mailbox は mail id で重複を判定） |
+| Go | `daemon/cmd/relayd/main_test.go` の `TestAcceptedReplyBecomesItsOwnFrame` | Local MCP `send_message` の返信が Router に届く形（同一呼び出しの再送はフレームを増やさない） |
 
 ```sh
 go test -count=1 ./...

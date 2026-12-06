@@ -5,6 +5,7 @@
  */
 
 import { isMessageId } from "./core/idempotency.js";
+import { isReplyKind, type ReplyKind } from "./core/messages.js";
 
 export interface DeviceInfo {
   name?: string;
@@ -65,14 +66,6 @@ const MAX_REASON_LENGTH = 500;
 const MAX_CODE_LENGTH = 100;
 const MAX_REPLY_BODY_BYTES = 64 * 1024;
 const MAX_BOTS = 500;
-
-/** Answer labels a reply frame may carry (protocol/schema/reply.json, Local MCP `kind`). */
-export const REPLY_KINDS = ["reply", "progress", "error"] as const;
-export type ReplyKind = (typeof REPLY_KINDS)[number];
-
-export function isReplyKind(value: unknown): value is ReplyKind {
-  return typeof value === "string" && (REPLY_KINDS as readonly string[]).includes(value);
-}
 
 export function parseDaemonFrame(raw: unknown): ParseResult {
   if (typeof raw !== "string") {
