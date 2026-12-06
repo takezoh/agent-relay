@@ -256,6 +256,29 @@ func TestRouterFixturesMatchSchema(t *testing.T) {
 	}
 }
 
+// TestErrorFixtureKeepsItsMessageString pins the error frame's `message`: it is
+// a string (the id the router could not use), not a dispatch payload object.
+// The daemon needs the id to name the delivery it must stop calling delivered.
+func TestErrorFixtureKeepsItsMessageString(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(protocolDir, "fixtures", "worker-error.json"))
+	if err != nil {
+		t.Fatalf("read worker-error.json: %v", err)
+	}
+	var frame Inbound
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		t.Fatalf("decode worker-error.json: %v", err)
+	}
+	if frame.Type != TypeError || frame.Code != "unknown_message" {
+		t.Fatalf("fixture is not an unknown_message error: %+v", frame)
+	}
+	if frame.Message != nil {
+		t.Fatalf("an error message must not decode as a dispatch payload: %+v", frame.Message)
+	}
+	if frame.MessageText != "msg_0123456789ab" {
+		t.Fatalf("error message = %q, want msg_0123456789ab", frame.MessageText)
+	}
+}
+
 // TestDispatchFixtureCarriesVersionAndExpiry pins the two fields C-8 added to
 // the dispatch frame: the revision and the message's deadline, both at frame
 // level next to attempt (protocol/schema/dispatch.json).

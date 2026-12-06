@@ -32,6 +32,9 @@ const (
 	TypeAck      = "ack"
 	TypeNack     = "nack"
 	TypeReply    = "reply"
+	// TypeError is the router's refusal of the last frame (error.json). The
+	// daemon does not ignore it: a rejected delivery is not a success.
+	TypeError = "error"
 
 	// Discovery frames (C-3): the router asks for a fresh bot list, and the
 	// daemon answers with one or with the reason it could not read it.
@@ -153,9 +156,14 @@ type Inbound struct {
 	Protocol  int      `json:"protocol,omitempty"`
 	ExpiresAt string   `json:"expires_at,omitempty"`
 	Message   *Message `json:"message,omitempty"`
-	Attempt   int      `json:"attempt,omitempty"`
-	Code      string   `json:"code,omitempty"`
-	Got       string   `json:"got,omitempty"`
+	// MessageText is the `message` of a router error frame, which is a string
+	// (the id the router could not use, or a human-readable reason), not the
+	// dispatch payload object. The custom unmarshaler fills whichever shape
+	// the frame has; it is not a field of its own on the wire.
+	MessageText string `json:"-"`
+	Attempt     int    `json:"attempt,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Got         string `json:"got,omitempty"`
 }
 
 // UnmarshalJSON reads `message` as a dispatch payload only when it is an
@@ -183,12 +191,24 @@ func (i *Inbound) UnmarshalJSON(raw []byte) error {
 		Code:      shadow.Code,
 		Got:       shadow.Got,
 	}
-	if len(shadow.Message) > 0 && strings.HasPrefix(strings.TrimSpace(string(shadow.Message)), "{") {
-		var msg Message
-		if err := json.Unmarshal(shadow.Message, &msg); err != nil {
-			return err
+	if len(shadow.Message) > 0 {
+		trimmed := strings.TrimSpace(string(shadow.Message))
+		if strings.HasPrefix(trimmed, "{") {
+			var msg Message
+			if err := json.Unmarshal(shadow.Message, &msg); err != nil {
+				return err
+			}
+			i.Message = &msg
+		} else if trimmed != "null" {
+			// The router error frame puts a string in `message`
+			// (protocol/schema/error.json). Keep it: it is the id the
+			// daemon has to resolve, or the reason to log.
+			var text string
+			if err := json.Unmarshal(shadow.Message, &text); err != nil {
+				return err
+			}
+			i.MessageText = text
 		}
-		i.Message = &msg
 	}
 	return nil
 }

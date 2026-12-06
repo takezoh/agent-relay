@@ -49,8 +49,12 @@ var transitions = map[State][]State{
 	StateFailed: {StateSending, StateReplyReceived},
 	// A reply is evidence that the message did arrive, so it may resolve an
 	// unknown outcome. It never causes a resend.
-	StateUnknown:       {StateReplyReceived},
-	StateDelivered:     {StateReplyReceived},
+	StateUnknown: {StateReplyReceived},
+	// Delivered also goes to unknown: the router can report that it has no row
+	// for a message the daemon already delivered (protocol/README, id の解決).
+	// The Bot may still have it, so unknown (not failed) is the honest state,
+	// and a later reply can still resolve it.
+	StateDelivered:     {StateReplyReceived, StateUnknown},
 	StateReplyReceived: {},
 }
 
@@ -388,11 +392,33 @@ type ReplyOutcome struct {
 
 // Frame is the wire form of the newly recorded answer (the router stores it as
 // its own message). ok is false for a duplicate: nothing new to report.
+//
+// request_id is the relay message id (MessageID), never Orca's. The Worker only
+// knows relay ids; the Orca message id is daemon-local correlation data and
+// travels in orca_message_id. Record.Key() must not be used here: it prefers
+// RequestID, which is Orca's id.
 func (o ReplyOutcome) Frame() (wire.Reply, bool) {
-	if o.Duplicate || o.Record == nil {
+	if o.Duplicate || o.Record == nil || strings.TrimSpace(o.Record.MessageID) == "" {
 		return wire.Reply{}, false
 	}
-	return wire.NewReply(o.Record.Key(), o.Reply.OrcaMessageID, replyKind(o.Reply.Kind), o.Reply.Body, o.Reply.FromHandle), true
+	return wire.NewReply(o.Record.MessageID, o.Reply.OrcaMessageID, replyKind(o.Reply.Kind), o.Reply.Body, o.Reply.FromHandle), true
+}
+
+// RelayIDFor resolves an id a bot or Orca mail may carry to the relay message
+// id the Worker knows. Accepted tokens are the relay id itself, Orca's message
+// id (what `orca orchestration send` returned and the mailbox echoes), and the
+// idempotency key. The second result is false when this daemon never dispatched
+// the message: nothing is sent for such a reply, only counted in the log.
+func (e *Engine) RelayIDFor(token string) (string, bool) {
+	token = strings.TrimSpace(token)
+	if token == "" || e.Store == nil {
+		return "", false
+	}
+	rec, ok := e.Store.FindByReplyTo(token)
+	if !ok || strings.TrimSpace(rec.MessageID) == "" {
+		return "", false
+	}
+	return rec.MessageID, true
 }
 
 // replyKind keeps the wire enum honest: an unlabelled answer is a `reply`.
@@ -404,7 +430,10 @@ func replyKind(kind string) string {
 }
 
 // RecordReply accepts `send_message(reply_to=..., content=...)` from a bot.
-// A reply_to that the daemon never dispatched to is refused.
+// reply_to may be the relay id, Orca's message id, or the idempotency key (the
+// outbox resolves it); the frame that goes to the Worker always carries the
+// relay id (ReplyOutcome.Frame). A reply_to that the daemon never dispatched to
+// is refused.
 //
 // The same call may be made again (an MCP retry) and must not create a second
 // answer; a different body is a new answer, not an overwrite.

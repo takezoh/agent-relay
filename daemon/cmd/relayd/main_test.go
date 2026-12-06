@@ -118,7 +118,10 @@ func TestAcceptedReplyBecomesItsOwnFrame(t *testing.T) {
 	}, func(string, ...any) {})
 
 	ctx := context.Background()
-	first, err := accept(ctx, "msg_0123456789ab", "looking now", "progress")
+	// A bot may have learned Orca's messageId (for example from the mailbox)
+	// instead of the relay id. The outbox resolves it; the frame carries the
+	// relay id either way.
+	first, err := accept(ctx, "msg_0219ae473770", "looking now", "progress")
 	if err != nil {
 		t.Fatalf("accept: %v", err)
 	}
@@ -129,11 +132,12 @@ func TestAcceptedReplyBecomesItsOwnFrame(t *testing.T) {
 		t.Fatalf("expected one reply frame, got %d", len(sent))
 	}
 	if sent[0].Type != wire.TypeReply || sent[0].Kind != wire.ReplyKindProgress ||
-		sent[0].RequestID != "msg_0219ae473770" || sent[0].Body != "looking now" {
+		sent[0].RequestID != "msg_0123456789ab" || sent[0].Body != "looking now" {
 		t.Fatalf("frame = %+v", sent[0])
 	}
 
-	// The same MCP call repeated is the same answer, not a second message.
+	// The same MCP call repeated (this time with the relay id) is the same
+	// answer, not a second message.
 	again, err := accept(ctx, "msg_0123456789ab", "looking now", "progress")
 	if err != nil || !again.Duplicate {
 		t.Fatalf("repeated call = %+v, %v", again, err)
@@ -143,7 +147,7 @@ func TestAcceptedReplyBecomesItsOwnFrame(t *testing.T) {
 	}
 
 	// A different answer is its own message with the same request id.
-	third, err := accept(ctx, "msg_0123456789ab", "finished", "reply")
+	third, err := accept(ctx, "msg_0219ae473770", "finished", "reply")
 	if err != nil || third.Duplicate {
 		t.Fatalf("second answer = %+v, %v", third, err)
 	}

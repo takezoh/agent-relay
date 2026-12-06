@@ -315,7 +315,13 @@ secret（`wrangler secret put`、リポジトリに書かない）:
    バイナリは `@cloudflare/workerd-linux-64` で配られるためテストは動く。
 7. **`deactivate()` を忘れた `fetchMock` 相当の差し替えはテストを汚す。** 上の 4 の方法では
    `afterEach` で必ず元の `fetch` に戻す。
-8. **`bots` / `messages` テーブルの形を変えたらローカルの SQL 状態は作り直す。** `seen_at` を
+8. **entry module の named export は handler とみなされる。** `src/index.ts` が `VERSION` /
+   `MAX_MCP_BODY_BYTES` / `ROUTER_NAME` のような値を named export していると、
+   `wrangler dev --local` は `Incorrect type for map entry '…': the provided value is not of type
+   'function or ExportedHandler'` で起動しない（vitest は default handler しか import しないので
+   気付かない）。entry からは handler と Durable Object クラスだけを export し、値はモジュール内の
+   `const` に置く。
+9. **`bots` / `messages` テーブルの形を変えたらローカルの SQL 状態は作り直す。** `seen_at` を
    `devices.bots_observed_at`（snapshot 単位）へ移したときと、`messages` を
    「依頼と返信の 2 方向 + `read`」に作り直したとき（Step 8 batch 2b）が該当する。
    `wrangler dev --local` の既存状態は `CREATE TABLE IF NOT EXISTS` では移行されない

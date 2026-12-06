@@ -16,10 +16,14 @@ import { createAccessJwtVerifier } from "./access-jwt.js";
 import { ROUTER_NAME } from "./durable-object.js";
 
 export { MessageRouter } from "./durable-object.js";
-export { ROUTER_NAME } from "./durable-object.js";
 
-export const VERSION = "0.2.0";
-export const MAX_MCP_BODY_BYTES = 1024 * 1024;
+// Not exported: the Workers runtime treats every named export of the entry
+// module as a handler (`function or ExportedHandler`) and refuses to start when
+// it finds a plain value. `wrangler dev` failed on MAX_MCP_BODY_BYTES until
+// these two became local constants; vitest never noticed because it imports the
+// default handler only.
+const VERSION = "0.2.0";
+const MAX_MCP_BODY_BYTES = 1024 * 1024;
 
 const verifiers = new Map<string, AccessJwtVerifier>();
 

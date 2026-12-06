@@ -455,7 +455,10 @@ func TestOneRequestTakesSeveralReplies(t *testing.T) {
 		if !ok {
 			t.Fatalf("a new answer must be sent to the router: %+v", out)
 		}
-		if frame.RequestID != orcaID || frame.Body != step.body || frame.Kind != step.kind {
+		// The Worker only knows relay ids, never Orca's messageId. This path
+		// (Local MCP) has no Orca id for the reply itself.
+		if frame.RequestID != msgID || frame.OrcaMessageID != "" ||
+			frame.Body != step.body || frame.Kind != step.kind {
 			t.Fatalf("frame = %+v", frame)
 		}
 		frames = append(frames, frame)
@@ -490,6 +493,7 @@ func TestTransitionTable(t *testing.T) {
 		{StateSending, StateFailed, true},
 		{StateFailed, StateSending, true},
 		{StateDelivered, StateReplyReceived, true},
+		{StateDelivered, StateUnknown, true},
 		{StateUnknown, StateReplyReceived, true},
 		{StateFailed, StateReplyReceived, true},
 		{StateDelivered, StateSending, false},
@@ -586,7 +590,10 @@ func TestPollRepliesRecordsAndReports(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("expected one reply frame, got %d", len(sent))
 	}
-	if sent[0].RequestID != orcaID || sent[0].Body != "the answer" || sent[0].FromHandle != "orca_session_id:abc" {
+	// The mail carries Orca's id; the frame must carry the relay id and keep
+	// Orca's id in orca_message_id.
+	if sent[0].RequestID != msgID || sent[0].OrcaMessageID != "msg_5d74b9d681cb" ||
+		sent[0].Body != "the answer" || sent[0].FromHandle != "orca_session_id:abc" {
 		t.Fatalf("reply frame = %+v", sent[0])
 	}
 

@@ -188,6 +188,24 @@ func runCommand(args []string) error {
 			if frame.Type == wire.TypeBotsRefresh {
 				return botsRefreshFrame(ctx, resolver, logf), nil
 			}
+			if frame.Type == wire.TypeError {
+				// A router error must not look like success. HandleRouterError
+				// resolves the named id through the outbox and moves the delivery
+				// to unknown (a rejected reply keeps reply_received).
+				result, err := engine.HandleRouterError(frame)
+				switch {
+				case result.Record == nil:
+					logf("router error %s: %s (no matching relay message)", frame.Code, shortText(frame.MessageText))
+				case result.MarkedUnknown:
+					logf("router error %s for %s: delivery marked unknown", frame.Code, result.Record.MessageID)
+				default:
+					logf("router error %s for %s: %s (state %s kept)", frame.Code, result.Record.MessageID, shortText(frame.MessageText), result.Record.State)
+				}
+				if err != nil {
+					logf("router error %s: %v", frame.Code, err)
+				}
+				return nil, nil
+			}
 			out := engine.HandleDispatch(ctx, frame)
 			if out.Err != nil {
 				logf("outbox write failed: %v", out.Err)
@@ -258,6 +276,16 @@ func runCommand(args []string) error {
 		return nil
 	}
 	return err
+}
+
+// shortText keeps a router-provided message one log line long; it can be a
+// human-readable reason from the Worker, not only a message id.
+func shortText(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 200 {
+		return s[:200] + "…"
+	}
+	return s
 }
 
 // botsRefreshFrame re-reads the inventory for a `bots_refresh` request. A

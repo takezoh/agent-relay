@@ -101,6 +101,17 @@ fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）�
 - 依頼が見えない `request_id` の返信は `unknown_message` で捨てる（行は作らない）。
 - Bot からの自発通知（`reply_to` の無い送信）は**未対応**。返信は常に既存の依頼に紐づく。
 
+### id の解決（Worker が見るのは relay の id だけ）
+
+Worker（router）が見るメッセージ id は **relay の `msg_…`（router が発行）だけ**である。
+`dispatch.message.message_id` / `ack.message_id` / `nack.message_id` / `reply.request_id` は
+すべて relay の id で、Orca の messageId は daemon の中だけで相関に使い、`reply.orca_message_id`
+にだけ載る。daemon は Orca の messageId（mailbox の `payload.requestId` や Bot が `reply_to` に
+渡した値）を自分の outbox で relay の id に解決してから `reply` を送る。解決できない返信は
+送らず、件数だけをログに残す（黙って捨てない）。`error` フレームを受けた daemon は、名前の
+ある delivery を `unknown` に落としてログに残す。ただし拒否された返信で、すでに答えた依頼の
+状態（`reply_received`）は戻さない。
+
 ### `list_messages`（Remote Inbox）
 
 既定は **Remote Inbox（Bot → Remote）**。`direction: "sent"` で従来どおり「この Device が

@@ -118,28 +118,59 @@ func pollOnce(ctx context.Context, reader MailReader, engine *Engine, terminal s
 	if len(pollable) == 0 {
 		return nil
 	}
+	// Only requests the mailbox may still answer. A mail for anything else is
+	// not turned into a reply frame.
+	allowed := make(map[string]struct{}, len(pollable))
+	for _, rec := range pollable {
+		allowed[rec.MessageID] = struct{}{}
+	}
 	mail, err := reader.Check(ctx, terminal)
 	if err != nil {
 		return err
 	}
-	for _, rec := range pollable {
+	unknown := 0
+	for _, row := range mail {
+		requestID := strings.TrimSpace(row.RequestID)
+		if requestID == "" {
+			// Not a reply to a relay request (for example a status mail).
+			continue
+		}
+		// Orca echoes its own message id in payload.requestId. Resolve it to the
+		// relay id through the outbox before anything goes to the Worker: the
+		// Worker only ever sees relay ids (protocol/README, id の解決).
+		relayID, ok := engine.RelayIDFor(requestID)
+		if !ok {
+			unknown++
+			continue
+		}
+		if _, ok := allowed[relayID]; !ok {
+			unknown++
+			continue
+		}
+		rec, ok := engine.Store.Get(relayID)
+		if !ok {
+			unknown++
+			continue
+		}
 		// Every new mail is its own answer. Mail already recorded is skipped by
 		// its Orca message id, so a later poll neither repeats a frame nor
 		// loses a second answer that arrived since.
-		for _, row := range MatchReplies(mail, rec.Key()) {
-			out, err := engine.RecordOrcaReply(ctx, rec, row)
-			if err != nil {
-				logf("reply for %s: %v", rec.MessageID, err)
-				continue
-			}
-			frame, ok := out.Frame()
-			if !ok {
-				continue
-			}
-			if err := send(frame); err != nil {
-				logf("reply frame for %s: %v", rec.MessageID, err)
-			}
+		out, err := engine.RecordOrcaReply(ctx, rec, row)
+		if err != nil {
+			logf("reply for %s: %v", rec.MessageID, err)
+			continue
 		}
+		frame, ok := out.Frame()
+		if !ok {
+			continue
+		}
+		if err := send(frame); err != nil {
+			logf("reply frame for %s: %v", rec.MessageID, err)
+		}
+	}
+	if unknown > 0 {
+		// Non-secret: the count only, never the ids or the bodies.
+		logf("unknown reply id: %d mail(s) did not match a delivered message", unknown)
 	}
 	return nil
 }

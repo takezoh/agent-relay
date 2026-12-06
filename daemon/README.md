@@ -196,9 +196,16 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
                   │            │              │
                   ├──▶ failed ──┘（Worker の再送フレームで sending へ戻れる）
                   └──▶ unknown ──▶ reply_received（返信は届いた証拠）
+                         ▲
+        delivered ───────┘（router が delivery を知らない = error フレーム）
                                                  │
                                    replies[] に N 通（状態は変わらない）
 ```
+
+- Worker から `error` フレーム（`unknown_message` など）を受けたら無視しない。`message` が指す
+  relay の id を outbox で引き、その delivery を `unknown` に落としてログに残す。Bot がまだ
+  メッセージを持っている可能性があるので `failed` とは言わない（再送もしない）。すでに
+  `reply_received` の依頼は戻さない（拒否された返信は delivery の成否ではない）。
 
 - 1 依頼に返信は N 通。`replies[]` に追記するだけで、2 通目以降は状態を変えない
   （`reply_received` は「最初の返信が来た」の意味）。各返信は `kind`（`reply` /
@@ -220,6 +227,9 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
   `request_id`（Orca の `messageId`）の対応を 1 レコードに保持する。
 - `send_message(reply_to=…)` は `message_id` / `request_id` / `idempotency_key` の
   どれでも照合する。**記録に無い値は拒否する。**
+- **Worker へ送る `reply.request_id` は relay の `msg_…` だけ。** Bot や mailbox が Orca の
+  messageId を渡してきても、outbox で relay の id に解決してから送る（対応が無い返信は送らず、
+  `unknown reply id: N` と件数だけログに残す）。Orca の id は `orca_message_id` に載る。
 - 返信の重複判定は経路で違う。Local MCP は「同じ `kind` + 同じ本文」を再送とみなし
   `duplicate: true` を返す（新しい行もフレームも作らない）。Orca mailbox は
   メール自身の Orca messageId で判定する（同じ id を 2 回読まない。本文が同じでも
