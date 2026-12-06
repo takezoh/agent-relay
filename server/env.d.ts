@@ -15,6 +15,12 @@ interface RelayEnv {
   readonly ACCESS_AUD_DEVICE?: string;
   /** AUD of the Access application guarding `/mcp` (owner login). */
   readonly ACCESS_AUD_MCP?: string;
+  /**
+   * Comma-separated MCP principals allowed to address every device:
+   * `access:<service token client id>` or an email. Empty / unset means no
+   * admins (the default). Only `/mcp` consults it; `/ws/device` never does.
+   */
+  readonly RELAY_MCP_ADMINS?: string;
   readonly RELAY_TTL_SECONDS?: string;
   readonly RELAY_MAX_ATTEMPTS?: string;
   readonly RELAY_ACK_TIMEOUT_SECONDS?: string;

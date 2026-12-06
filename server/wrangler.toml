@@ -45,6 +45,11 @@ new_sqlite_classes = ["MessageRouter"]
 # ACCESS_AUD_MCP. If either AUD or ACCESS_TEAM_DOMAIN is missing, the Worker
 # refuses every request rather than serving a half-configured deployment.
 DEVICE_AUTH = "access-jwt"
+
+# Which /mcp principals may address every device (comma separated): an entry is
+# `access:<service token client id>` or an email (Access user JWT). Empty means
+# nobody is an admin — the default denies. `/ws/device` never consults it.
+RELAY_MCP_ADMINS = ""
 RELAY_TTL_SECONDS = "86400"
 RELAY_MAX_ATTEMPTS = "5"
 # How long a `dispatching` row may go without any ack before the alarm re-queues

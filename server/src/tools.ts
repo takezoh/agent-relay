@@ -16,7 +16,11 @@
  */
 
 import type { Principal } from "./core/authorization.js";
-import { resolveBotRecipient, resolveDeviceScope } from "./core/authorization.js";
+import {
+  resolveBotRecipient,
+  resolveDeviceScope,
+  resolveSendTarget,
+} from "./core/authorization.js";
 import {
   snapshotStaleness,
   type RefreshOutcome,
@@ -47,6 +51,12 @@ import type { DeviceRecord, RelayStore } from "./store.js";
 export interface ToolContext {
   store: RelayStore;
   principal: Principal;
+  /**
+   * A `RELAY_MCP_ADMINS` principal: it may address every device over `/mcp`.
+   * The Worker decides this from the verified identity and passes it down; the
+   * `/ws/device` path never sets it.
+   */
+  admin: boolean;
   /** ISO timestamp for this request. */
   now: string;
   ttlSeconds?: number;
@@ -113,6 +123,11 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       type: "object",
       properties: {
         bot_id: { type: "string", description: "Orca bot UUID from list_bots." },
+        device_id: {
+          type: "string",
+          description:
+            "Which device's bot to send to. Defaults to this principal's own device. Only a RELAY_MCP_ADMINS principal may name another device, and it must do so when more than one device is registered (otherwise the call fails with ambiguous_device).",
+        },
         bot_name: { type: "string", description: "Bot name at send time (informational)." },
         subject: { type: "string" },
         body: { type: "string" },
@@ -221,13 +236,24 @@ export async function callTool(
 }
 
 function listDevices(ctx: ToolContext): ToolResult {
-  const device = ctx.store.getDevice(ctx.principal.deviceId);
-  const devices = device ? [deviceView(device, ctx)] : [];
+  const devices = ctx.admin
+    ? ctx.store.listDevices().map((device) => deviceView(device, ctx))
+    : [ctx.store.getDevice(ctx.principal.deviceId)].flatMap((device) =>
+        device ? [deviceView(device, ctx)] : [],
+      );
   return ok({ devices });
 }
 
+/** Every device id the store knows: the reach of an admin principal. */
+function knownDeviceIds(ctx: ToolContext): string[] {
+  return ctx.store.listDevices().map((device) => device.device_id);
+}
+
 async function listBots(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const scope = resolveDeviceScope(ctx.principal, args.device_id);
+  const scope = resolveDeviceScope(ctx.principal, args.device_id, {
+    admin: ctx.admin,
+    allDeviceIds: knownDeviceIds(ctx),
+  });
   if (!scope.ok) return error(scope.code, scope.message, scope.status);
   const requested =
     typeof args.device_id === "string" && args.device_id !== "" ? args.device_id : null;
@@ -324,10 +350,21 @@ function describeRefreshFailure(failure: RefreshOutcome): string | null {
 }
 
 function sendMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
+  if (ctx.admin && args.device_id !== undefined && typeof args.device_id !== "string") {
+    return error("invalid_device_id", "device_id must be a string.", 400);
+  }
   const validation = validateSendMessage(args);
   if (!validation.ok) return error(validation.code, validation.message, validation.status);
   const input = validation.value;
-  const deviceId = ctx.principal.deviceId;
+
+  const target = resolveSendTarget({
+    principal: ctx.principal,
+    admin: ctx.admin,
+    requested: args.device_id,
+    knownDeviceIds: knownDeviceIds(ctx),
+  });
+  if (!target.ok) return error(target.code, target.message, target.status);
+  const deviceId = target.deviceId;
 
   if (input.idempotency_key) {
     const existing = ctx.store.findByIdempotencyKey(deviceId, input.idempotency_key);
@@ -348,6 +385,7 @@ function sendMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResul
     principal: ctx.principal,
     bots: ctx.store.listBots(deviceId),
     botId: input.bot_id,
+    admin: ctx.admin,
   });
   if (!resolved.ok) return error(resolved.code, resolved.message, resolved.status);
 
@@ -446,7 +484,8 @@ function listMessages(args: Record<string, unknown>, ctx: ToolContext): ToolResu
   if (thread && !thread.ok) return thread.result;
 
   const page = ctx.store.listMessages({
-    deviceId: ctx.principal.deviceId,
+    // An admin reads every device's rows; everyone else only its own.
+    ...(ctx.admin ? {} : { deviceId: ctx.principal.deviceId }),
     direction: direction.value,
     ...(unreadOnly ? { unreadOnly: true } : {}),
     ...(thread?.ok ? { conversationRoot: thread.root } : {}),
@@ -462,17 +501,18 @@ function listMessages(args: Record<string, unknown>, ctx: ToolContext): ToolResu
  * Resolve `conversation`: give it any message of a thread and it finds the
  * root request, so a reply id and a request id select the same thread.
  * A message outside this device's rows is refused like an unknown id (the tool
- * must not become an existence oracle).
+ * must not become an existence oracle), unless the caller is an admin.
  */
 function conversationThread(
   ctx: ToolContext,
   messageId: string,
 ): { ok: true; root: string } | { ok: false; result: ToolResult } {
   const record = ctx.store.getMessage(ctx.principal.deviceId, messageId);
-  if (!record) {
+  const anyDevice = record ?? (ctx.admin ? ctx.store.findMessage(messageId) : null);
+  if (!anyDevice) {
     return { ok: false, result: error("message_not_found", "No such message for this device.", 404) };
   }
-  return { ok: true, root: record.direction === "received" ? record.reply_to : record.id };
+  return { ok: true, root: anyDevice.direction === "received" ? anyDevice.reply_to : anyDevice.id };
 }
 
 function parseDirection(
@@ -539,7 +579,7 @@ function acknowledge(args: Record<string, unknown>, ctx: ToolContext): ToolResul
       409,
     );
   }
-  ctx.store.setMessageRead(ctx.principal.deviceId, found.record.id, true, ctx.now);
+  ctx.store.setMessageRead(found.record.device_id, found.record.id, true, ctx.now);
   return ok({ message_id: found.record.id, read: true });
 }
 
@@ -551,7 +591,9 @@ function loadOwnMessage(
   if (!isMessageId(messageId)) {
     return { ok: false, result: error("invalid_message_id", "message_id must look like msg_...", 400) };
   }
-  const record = ctx.store.getMessage(ctx.principal.deviceId, messageId);
+  const record =
+    ctx.store.getMessage(ctx.principal.deviceId, messageId) ??
+    (ctx.admin ? ctx.store.findMessage(messageId) : null);
   // A device sees only its own messages; the id must not be an oracle.
   if (!record) {
     return {

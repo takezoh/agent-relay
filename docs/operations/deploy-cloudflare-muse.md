@@ -9,6 +9,9 @@ JWT 無しでは到達できない。**Service Token はまだ発行していな
 **AUD は経路ごとに検証する**: `/ws/device` は device 用アプリの AUD、`/mcp` は MCP 用アプリの AUD。
 片方の AUD で両方を通すと、service token 保持者が `/mcp` に入れる（またはその逆）ので境界が崩れる。
 
+**MCP 管理者（`RELAY_MCP_ADMINS`）**: 遠隔 MCP クライアントは daemon とは別 device になるため、
+そこから daemon の Bot に届けるには管理者指定が要る。詳細は §4.5。
+
 ## 0. 必要なもの（人の判断）
 | 項目 | 例 | 備考 |
 |---|---|---|
@@ -17,6 +20,7 @@ JWT 無しでは到達できない。**Service Token はまだ発行していな
 | Access のセルフホストアプリ | `<relay-host>` | device（daemon）は **Service Token**、Muse などの MCP クライアントは **OAuth** |
 | Service Token | device ごとに 1 つ | `CF-Access-Client-Id` / `CF-Access-Client-Secret`。OS の資格情報域に置く |
 | `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` | 各 Access アプリの AUD タグ | Worker が経路ごとに JWT の aud を検証する（両方必須） |
+| `RELAY_MCP_ADMINS` | MCP クライアントの principal | `/mcp` で全 device を扱える相手。空なら管理者なし |
 
 ## 1. 認証（デプロイする端末で 1 回）
 ```sh
@@ -81,6 +85,24 @@ npx wrangler secret list   # 上の 3 つがあればよい（ACCESS_AUD は残�
 ## 4.3 `DEVICE_AUTH` の切り替えと再デプロイ（実施済み）
 `server/wrangler.toml` の `DEVICE_AUTH` を `"access-jwt"` にした上で `npx wrangler deploy`。
 最新は Version ID `<version-id>`（AUD 分割版）。
+
+## 4.4 MCP 管理者（`RELAY_MCP_ADMINS`）
+
+遠隔 MCP クライアント（Muse など）は daemon とは別の Service Token = 別 device になる。Phase 1 の
+可視範囲は自分の device だけなので、そのままでは daemon の Bot に届かない。管理者に指定した
+principal だけ `/mcp` で全 device を扱える。
+
+- 値: カンマ区切り。`access:<Service Token の client id>` か、Access ユーザ JWT のメール（小文字化）。
+  空・未設定・読めない形式（裸の client id、内部に空白、裸の `access:`）は無視され、**空なら管理者なし**。
+- 管理者の `/mcp`: `list_devices` は全 device、`list_bots` は全 device の Bot（`device_id` で絞れる）、
+  `send_message` は `device_id` で任意の device へ（未指定は登録 1 台のときだけ。複数なら 400
+  `ambiguous_device`、0 台なら 400 `no_device`）。`list_messages` / `get_message` /
+  `get_message_status` / `acknowledge` も全 device のメッセージを見る（返信を読むために必要）。
+- 管理者でない principal は今まで通り自分の device だけ。`send_message` の `device_id` は無視される。
+- `/ws/device` は `RELAY_MCP_ADMINS` を見ない（daemon が自分の権限を広げる経路を作らない）。
+
+Muse の client id が決まったら、`server/wrangler.toml` の `RELAY_MCP_ADMINS` に
+`access:<client id>` を入れて再デプロイする（値は秘密ではない）。
 
 ## 5. daemon 側（Windows）
 ```powershell

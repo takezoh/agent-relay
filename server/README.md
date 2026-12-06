@@ -231,6 +231,7 @@ npm run dev           # = wrangler dev --local（ローカルのみ。デプロ�
 | (d) Hibernation 越しの再接続と state 保持 | `test/hibernation.spec.ts`（`evictDurableObject` + 同じ socket で再開） |
 | (e) 認証の拒否と許可 | `test/core-auth.spec.ts`、`test/auth-jwt.spec.ts`（JWKS を騙して RS256 署名を実検証、iss/aud/exp/改竄） |
 | (f) device ごとの可視範囲 | `test/visibility.spec.ts`（2 device で list_bots / list_messages / get_message / send_message） |
+| MCP 管理者の可視範囲（全 device・send の宛先解決・他 device の返信） | `test/admin.spec.ts`、`test/core-authorization.spec.ts` |
 | (g) 7 Tool の戻り値の形 | `test/lifecycle.spec.ts`、`test/mcp.spec.ts` |
 | Remote Inbox（返信の独立メッセージ化・1 依頼 N 返信・cursor・未読・acknowledge） | `test/inbox.spec.ts` |
 | (h) bot snapshot の観測時刻・`stale`・再取得 | `test/discovery.spec.ts`、`test/core-discovery.spec.ts` |
@@ -258,6 +259,27 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
 - 認証済みの principal は **自分の device だけ**を見る。`device_id` を本文で自己申告しても
   権限にはならず、引数の `device_id` が自分の device でなければ 403 `device_not_visible`。
   他 device の Bot を `bot_id` に指定しても 404 `unknown_bot`（存在を漏らさない）。
+- 例外は **MCP 管理者**（`RELAY_MCP_ADMINS`）。`/mcp` でだけ効き、`/ws/device` には一切影響しない。
+
+### MCP 管理者（`RELAY_MCP_ADMINS`）
+
+Muse のような遠隔 MCP クライアントは daemon とは別の Service Token（= 別 device）になるため、
+自分の device しか見えないと daemon の Bot に届かない。管理者に指定した principal だけ、`/mcp` で
+全 device を扱える。
+
+- 値: カンマ区切りの principal。`access:<Service Token の client id>` か、Access ユーザ JWT のメール
+  （小文字化して比較）。空・未設定・読めない形式（裸の client id、内部に空白、裸の `access:`）は無視し、
+  **空なら誰も管理者でない**（fail closed）。
+- 管理者の `/mcp`:
+  - `list_devices`: 全 device（`connected` / `last_seen` 付き）
+  - `list_bots`: 全 device の Bot（`device_id` で絞れる）
+  - `send_message`: `device_id` で任意の device へ。未指定は登録が 1 台のときだけ解決し、
+    複数なら 400 `ambiguous_device`、0 台なら 400 `no_device`
+  - `list_messages` / `get_message` / `get_message_status` / `acknowledge`: 全 device のメッセージ
+    （送った依頼の返信を読むために必要。管理者が付けた制約）
+- 管理者でない principal の挙動は変えない。`send_message` の `device_id` は今まで通り無視され、
+  常に自分の device へ送る（design F10。引数で credential の device は変わらない）。
+- `/ws/device` は `RELAY_MCP_ADMINS` を一切見ない（daemon が自分の権限を広げる経路を作らない）。
 
 ## 環境変数・secret
 
@@ -272,6 +294,7 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
 | `RELAY_DISPATCH_BATCH` | `20` | 1 回の配送で送る件数 |
 | `RELAY_BOTS_STALE_SECONDS` | `900` | bot snapshot を `stale` と呼ぶまでの経過時間（`observed_at` からの秒） |
 | `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` | `5` | `list_bots(refresh: true)` が再取得の答えを待つ上限（秒）。遅れて届いた答えも保存する |
+| `RELAY_MCP_ADMINS` | `""` | `/mcp` で全 device を扱える principal（カンマ区切り。`access:<Service Token の client id>` かメール）。空は管理者なし |
 
 secret（`wrangler secret put`、リポジトリに書かない）:
 `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`。`stub` を使うときだけ

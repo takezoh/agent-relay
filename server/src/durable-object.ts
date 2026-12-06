@@ -101,7 +101,10 @@ export class MessageRouter extends DurableObject<Env> {
     const now = new Date().toISOString();
     this.store.touchDevice(principal.deviceId, now);
 
-    const ctx = this.toolContext(principal, now);
+    // The Worker sets this only from RELAY_MCP_ADMINS and only on /mcp, so a
+    // daemon's `/ws/device` request can never widen its own reach.
+    const admin = request.headers.get("x-relay-admin") === "1";
+    const ctx = this.toolContext(principal, now, admin);
     const parsed = parseJsonRpcBody(body);
     if (!parsed.ok) return json(parsed.response, 200);
 
@@ -112,10 +115,11 @@ export class MessageRouter extends DurableObject<Env> {
     return json(response, 200, { "mcp-protocol-version": "2025-06-18" });
   }
 
-  private toolContext(principal: Principal, now: string): ToolContext {
+  private toolContext(principal: Principal, now: string, admin = false): ToolContext {
     return {
       store: this.store,
       principal,
+      admin,
       now,
       ttlSeconds: this.ttlSeconds(),
       botsStaleSeconds: this.botsStaleSeconds(),

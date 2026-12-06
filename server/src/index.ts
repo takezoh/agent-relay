@@ -16,6 +16,7 @@ import {
   authInputFromEnv,
   normaliseMode,
 } from "./core/auth.js";
+import { isMcpAdmin, parseMcpAdmins } from "./core/authorization.js";
 import { healthBody, matchRoute } from "./core/routing.js";
 import { createAccessJwtVerifier } from "./access-jwt.js";
 import { ROUTER_NAME } from "./durable-object.js";
@@ -108,6 +109,15 @@ export default {
     headers.set("x-relay-device", decision.identity.deviceId);
     headers.set("x-relay-client", decision.identity.clientId);
     headers.set("x-relay-via", decision.identity.via);
+
+    // RELAY_MCP_ADMINS is an /mcp-only policy: it never applies to a daemon's
+    // `/ws/device` connection, so a device cannot widen its own reach.
+    if (
+      route.kind === "mcp" &&
+      isMcpAdmin(decision.identity, parseMcpAdmins(env.RELAY_MCP_ADMINS))
+    ) {
+      headers.set("x-relay-admin", "1");
+    }
 
     if (route.kind === "device-ws") {
       if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {

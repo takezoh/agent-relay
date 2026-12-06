@@ -38,7 +38,8 @@ export interface DeviceRecord {
 export type SqlRow = Record<string, string | number | ArrayBuffer | null>;
 
 export interface MessageListQuery {
-  deviceId: string;
+  /** Omit for every device (a `RELAY_MCP_ADMINS` principal only). */
+  deviceId?: string;
   direction: MessageDirection;
   /** Received messages only: skip the ones already acknowledged. */
   unreadOnly?: boolean;
@@ -60,6 +61,8 @@ export interface MessagePage {
 export interface RelayStore {
   insertMessage(record: MessageRecord): "inserted" | "duplicate";
   getMessage(deviceId: string, messageId: string): MessageRecord | null;
+  /** One message by id, whichever device owns it (a `RELAY_MCP_ADMINS` read). */
+  findMessage(messageId: string): MessageRecord | null;
   findByIdempotencyKey(deviceId: string, key: string): RequestMessage | null;
   updateMessage(record: RequestMessage): void;
   /**
@@ -200,6 +203,13 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
       return row ? rowToRecord(row) : null;
     },
 
+    findMessage(messageId) {
+      const row = sql
+        .exec<SqlRow>(`SELECT * FROM messages WHERE id = ?`, messageId)
+        .toArray()[0];
+      return row ? rowToRecord(row) : null;
+    },
+
     findByIdempotencyKey(deviceId, key) {
       const row = sql
         .exec<SqlRow>(
@@ -259,8 +269,12 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
     },
 
     listMessages(query) {
-      const clauses = ["device_id = ?", "direction = ?"];
-      const bindings: (string | number)[] = [query.deviceId, query.direction];
+      const clauses = ["direction = ?"];
+      const bindings: (string | number)[] = [query.direction];
+      if (query.deviceId !== undefined) {
+        clauses.push("device_id = ?");
+        bindings.push(query.deviceId);
+      }
       if (query.unreadOnly) {
         clauses.push("read = 0");
       }
