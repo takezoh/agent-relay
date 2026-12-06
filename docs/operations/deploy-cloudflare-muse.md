@@ -1,7 +1,7 @@
 # Agent Relay を Cloudflare へ出す手順（2026-12-06 版、4 まで実施済み）
 
 **2026-12-06 時点の状態**: 1〜4 まで実施済み。Worker `agent-relay` は Version ID
-`113e2989-a4b7-4d49-bbbd-dfdb3ce0326f` で動き、`DEVICE_AUTH = "access-jwt"`、
+`<version-id>` で動き、`DEVICE_AUTH = "access-jwt"`、
 `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` / `ACCESS_TEAM_DOMAIN` は secret として投入済み。
 `https://<relay-host>/healthz` は 200、`/mcp` と `/ws/device` は Access の背後にあり、
 JWT 無しでは到達できない。**Service Token はまだ発行していない**（人が発行する）。
@@ -80,7 +80,7 @@ npx wrangler secret list   # 上の 3 つがあればよい（ACCESS_AUD は残�
 
 ## 4.3 `DEVICE_AUTH` の切り替えと再デプロイ（実施済み）
 `server/wrangler.toml` の `DEVICE_AUTH` を `"access-jwt"` にした上で `npx wrangler deploy`。
-最新は Version ID `113e2989-a4b7-4d49-bbbd-dfdb3ce0326f`（AUD 分割版）。
+最新は Version ID `<version-id>`（AUD 分割版）。
 
 ## 5. daemon 側（Windows）
 ```powershell
@@ -109,6 +109,9 @@ relayd.exe run `
 | 偽 JWT（MCP） | `curl -i -X POST …/mcp -H 'Cf-Access-Jwt-Assertion: <偽>'` | 302（Access が再ログインへ） |
 | 偽 JWT（device） | `curl -i …/ws/device -H 'Cf-Access-Jwt-Assertion: <偽>'` | 403 |
 | 偽 Service Token | `curl -i -X POST …/mcp -H 'CF-Access-Client-Id: x' -H 'CF-Access-Client-Secret: y'` | 401 |
+
+他方のアプリの AUD を持つ JWT が 403 になることは、デプロイ済み環境では見えない（Access が先に
+弾くので Worker まで届かない）。この段は workerd のテストで確かめている（§4.2）。
 
 以下は人が実機で行う残りの確認:
 
