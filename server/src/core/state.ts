@@ -40,6 +40,11 @@ export const STATES = {
   EXPIRED: "expired",
 } as const satisfies Record<string, MessageState>;
 
+/**
+ * States with no further attempt: nothing is dispatched from them. `failed` and
+ * `expired` may still be resolved by a reply (evidence that the message
+ * arrived), which is not an attempt — see TRANSITIONS and protocol/README.
+ */
 export const TERMINAL_STATES: readonly MessageState[] = [
   "reply_received",
   "unknown",
