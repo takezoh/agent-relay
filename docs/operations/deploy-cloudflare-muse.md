@@ -175,6 +175,14 @@ on orca.sbx: use --on orca.sbx --to bot:Developer.` で止まった。3 分超�
 最終状態は `RELAY_MCP_ADMINS = ""`、Version ID `fd252121-441f-4364-9e76-a8d9bb983a2c`、
 テスト用 Service Token は削除済み。
 
+2026-12-06 11:00 の再試行（`--on` 対応を実装後。管理者あり: Version ID
+`d73d3fab-ac90-4bfd-b87f-919de931a00f`）: relay → daemon は通る（`msg_326a38a4a30d` accepted、
+`daemon_at` 11:00:31）が、**動いている daemon は `--on` 対応前のバイナリ**なので同じ
+`There is no bot named … on this computer … use --on orca.sbx` で止まった。実装（`--orca-on` と、
+エラー文から 1 回だけ学ぶ自動解決）は `9280515` で入っており、Windows 側で `relayd.exe` を
+ビルドし直して再起動すれば次は `--on orca.sbx` が付く。最終状態は `RELAY_MCP_ADMINS = ""`、
+Version ID `fbe15571-944c-49e0-8ad9-c4c2669d1df9`、テスト用 Service Token は削除済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
