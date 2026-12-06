@@ -4,9 +4,11 @@
 Remote MCP 側（リレーサーバー）。Muse はそうしたクライアントの 1 つ。設計は `docs/design/design-20261206-muse-bridge.md`、言語の決定は
 `docs/design/design-20261206-tech-selection.md`。
 
-**デプロイ済み（2026-12-06、`DEVICE_AUTH = "access-jwt"`）**。Worker `agent-relay` は
-`https://<relay-host>` で動いており、`/ws/device` は Service Token（Access `non_identity`）、
-`/mcp` は本人ログイン（Access `allow`）で保護されている。AUD は経路ごとに検証する
+**デプロイ済み（2026-12-06、`DEVICE_AUTH = "access-jwt"`）**。Worker `agent-relay` の
+新規接続先は `https://<relay-host>`。旧 `<relay-host>` は既存クライアントの移行確認まで維持する。
+旧ホストでは `/ws/device` を Service Token（Access `non_identity`）、
+`/mcp` を本人ログイン（Access `allow`）で保護している。新ホストでの接続前に、手順書の §7 で
+Access の動作を確認する。Worker は AUD を経路ごとに検証する
 （`ACCESS_AUD_DEVICE` = `/ws/device`、`ACCESS_AUD_MCP` = `/mcp`。両方必須で、欠けたら全拒否）。
 Service Token はまだ発行しておらず、正しい JWT での疎通は人が実機で確かめる。
 手順は `docs/operations/deploy-cloudflare-muse.md`。`wrangler deploy` は scripts に入れていない。

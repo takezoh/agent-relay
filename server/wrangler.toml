@@ -19,10 +19,11 @@ compatibility_date = "2026-08-22"
 # around Access, so the deploy must not create it (handoff §9 / C-10).
 workers_dev = false
 
-# Custom domain route. `custom_domain = true` makes Cloudflare create the DNS
-# record and certificate for the host, so no separate `wrangler routes` step is
-# needed. Chosen 2026-12-06: <relay-host> (zone <zone>).
-routes = [{ pattern = "<relay-host>", custom_domain = true }]
+# Keep the legacy hostname until existing clients have migrated.
+routes = [
+  { pattern = "<relay-host>", custom_domain = true },
+  { pattern = "<relay-host>", custom_domain = true },
+]
 
 # One MessageRouter instance (DO name "router") owns every device, message and
 # bot snapshot. It is SQLite-backed so state survives eviction and restarts.

@@ -16,8 +16,8 @@ JWT 無しでは到達できない。**Service Token はまだ発行していな
 | 項目 | 例 | 備考 |
 |---|---|---|
 | Cloudflare アカウント | **デフォルトアカウント**（2026-12-06 決定） | Workers 有料/無料は DO の SQLite と Hibernation が使える範囲で選ぶ |
-| ホスト名 | **`<relay-host>`**（2026-12-06 決定。`<zone>` のサブドメイン） | `workers.dev` は**使わない**（Access を迂回できるため `workers_dev = false`） |
-| Access のセルフホストアプリ | `<relay-host>` | device（daemon）は **Service Token**、Muse などの MCP クライアントは **OAuth** |
+| ホスト名 | 新規接続は **`<relay-host>`** | `workers.dev` は**使わない**（Access を迂回できるため `workers_dev = false`） |
+| Access のセルフホストアプリ | device 用と MCP 用に分ける（§4） | device（daemon）は **Service Token**、Muse などの MCP クライアントは **OAuth** |
 | Service Token | device ごとに 1 つ | `CF-Access-Client-Id` / `CF-Access-Client-Secret`。OS の資格情報域に置く |
 | `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` | 各 Access アプリの AUD タグ | Worker が経路ごとに JWT の aud を検証する（両方必須） |
 | `RELAY_MCP_ADMINS` | MCP クライアントの principal | `/mcp` で全 device を扱える相手。空なら管理者なし |
@@ -40,18 +40,21 @@ npx wrangler deploy
 - `workers_dev = false` なので公開 URL はできない（`routes` で custom domain を付ける）。
 
 ## 3. ルートと DNS — 設定済み
-`server/wrangler.toml` に次を入れてあるので、デプロイだけで custom domain と DNS レコードが作られる
-（2026-12-06 のデプロイで `<relay-host> (custom domain)` が付いた）。ダッシュボード操作も
-`npx wrangler routes list` も不要。
+既存 Worker の custom domain に `<relay-host>` を追加した。新規接続にはこのホスト名を使う。
+`<relay-host>` は既存クライアントの移行確認まで維持する。
 
 ```toml
-routes = [{ pattern = "<relay-host>", custom_domain = true }]
+routes = [
+  { pattern = "<relay-host>", custom_domain = true },
+  { pattern = "<relay-host>", custom_domain = true },
+]
 ```
 
 ## 4. Access アプリ（2 つの入口を分ける）— 作成済み（Service Token は未発行）
 
 2 つの self_hosted アプリを作り、`/ws/device` は Service Token、`/mcp` は本人のログインに分けた。
 AUD タグは秘密ではない（Access のログイン URL に `kid` として現れる）。
+以下は旧ホストで作成したときの記録。新ホストで接続を始める前に §7 の確認を行う。
 
 | 用途 | アプリ名 | ドメイン | アプリ ID | AUD | ポリシー |
 |---|---|---|---|---|---|
@@ -200,13 +203,19 @@ Version ID `835969d9-a0a2-4bad-8682-9ee1963e2ef3`、Service Token（device 用 /
 daemon は停止済み。
 
 ## 5. daemon 側（Windows）
+
+PowerShell で `relayd.exe run` を起動する。
+
 ```powershell
 relayd.exe run `
-  --ws-url wss://<relay-host>/ws/device `
-  --orca-exe C:\path\to\orca.exe
+  --url wss://<relay-host>/ws/device `
+  --orca "C:\path\to\orca.exe" `
+  --token-file "$env:APPDATA\agent-relay\token.json"
 ```
-- Service Token は環境変数ではなく **OS の資格情報域**（DPAPI / 資格情報マネージャ）に置く実装が未着手。当面は環境変数で動かし、常駐化のときに移す。
-- 常駐化（タスクスケジューラ or サービス）と `--orca-from` の terminal handle の用意は未実装。
+
+`--orca` には Orca CLI の実体を指定する。トークンファイルには `client_id` と `client_secret` を
+保存し、ユーザー専用 ACL を設定する。ログオン時に起動するタスクの例は
+[Daemon の README](../../daemon/README.md#windowsタスクスケジューラ)を参照。
 
 ## 6. Muse 側
 1. Muse の Custom Connector に `https://<relay-host>/mcp` を登録し、OAuth で認可する。
@@ -215,7 +224,10 @@ relayd.exe run `
 
 ## 7. 疎通の確認（順に）
 
-2026-12-06 にブラウザ無しで確かめた結果（Access 有効化後。AUD 分割版の再デプロイ後も同じ）:
+新規接続を設定する前に、`<relay-host>` の `/healthz` が 200 を返し、
+認証なしの `/mcp` と `/ws/device` が Cloudflare Access によって保護されていることを確認する。
+
+以下は 2026-12-06 に旧ホストで確かめた結果（Access 有効化後。AUD 分割版の再デプロイ後も同じ）。
 
 | 確認 | コマンド | 実測 |
 |---|---|---|
