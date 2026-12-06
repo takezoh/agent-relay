@@ -1,0 +1,84 @@
+# Agent Relay を Cloudflare へ出す手順（2026-12-06 版、未実施）
+
+この文書は**まだ誰も実行していない**。Cloudflare のアカウント・ドメイン・Access アプリ・Service Token は存在しない。
+`server/wrangler.toml` は `workers_dev = false`、`DEVICE_AUTH = "reject"`（既定で全拒否）なので、何も設定しないままデプロイしても device 要求は通らない。
+
+## 0. 必要なもの（人の判断）
+| 項目 | 例 | 備考 |
+|---|---|---|
+| Cloudflare アカウント | 既存のもの | Workers 有料/無料は DO の SQLite と Hibernation が使える範囲で選ぶ |
+| ホスト名 | `relay.example.com` | 自分のドメインのサブドメイン。`workers.dev` は**使わない**（Access を迂回できるため `workers_dev = false`） |
+| Access のセルフホストアプリ | `relay.example.com` | device（daemon）は **Service Token**、Muse などの MCP クライアントは **OAuth** |
+| Service Token | device ごとに 1 つ | `CF-Access-Client-Id` / `CF-Access-Client-Secret`。OS の資格情報域に置く |
+| `ACCESS_AUD` | Access アプリの AUD タグ | Worker が JWT の aud を検証する |
+
+## 1. 認証（デプロイする端末で 1 回）
+```sh
+cd server
+npx wrangler login          # ブラウザで Cloudflare にサインイン
+npx wrangler whoami         # アカウント ID を控える
+```
+CI などブラウザが使えない場合のみ `CLOUDFLARE_API_TOKEN`（Workers Scripts:Edit、Zone:Read、Access:Edit 相当）を使う。トークンは chat やファイルに残さない。
+
+## 2. デプロイ（DO の migration つき）
+```sh
+cd server
+npx wrangler deploy
+```
+- `[[migrations]] tag = "v1" / new_sqlite_classes = ["MessageRouter"]` が適用される。
+- `workers_dev = false` なので公開 URL はできない。ルートは次の手順で付ける。
+
+## 3. ルートと DNS
+```sh
+npx wrangler routes list      # 現状の確認
+# ダッシュボード: Workers → agent-relay → Settings → Domains & Routes → Add custom domain
+#   例: relay.example.com（DNS レコードは Cloudflare が作る）
+```
+`wrangler.toml` に `routes` を書く場合はデプロイ前に足す:
+
+```toml
+routes = [{ pattern = "relay.example.com", custom_domain = true }]
+```
+
+## 4. Access アプリ（2 つの入口を分ける）
+1. **device 用**: `relay.example.com/ws/device` に Service Token を要求するポリシー（`Service Auth`、対象は device ごとの Service Token）。
+2. **MCP 用**: `relay.example.com/mcp` は OAuth（Access のアプリ + 許可ポリシー）。Muse の Custom Connector はここに繋ぐ。
+3. Access アプリから **AUD タグ**を控え、Worker の secret に入れる:
+```sh
+npx wrangler secret put ACCESS_AUD        # AUD タグ
+npx wrangler secret put ACCESS_TEAM_DOMAIN # <team>.cloudflareaccess.com
+```
+4. `wrangler.toml` の `DEVICE_AUTH` を `"access-jwt"` に変えて再デプロイ:
+```sh
+npx wrangler deploy
+```
+`DEVICE_AUTH` が `"reject"` のままだと全 device 要求が 401 で落ちる（fail closed の設計）。
+
+## 5. daemon 側（Windows）
+```powershell
+relayd.exe run `
+  --ws-url wss://relay.example.com/ws/device `
+  --orca-exe C:\path\to\orca.exe
+```
+- Service Token は環境変数ではなく **OS の資格情報域**（DPAPI / 資格情報マネージャ）に置く実装が未着手。当面は環境変数で動かし、常駐化のときに移す。
+- 常駐化（タスクスケジューラ or サービス）と `--orca-from` の terminal handle の用意は未実装。
+
+## 6. Muse 側
+1. Muse の Custom Connector に `https://relay.example.com/mcp` を登録し、OAuth で認可する。
+2. `initialize` → `tools/list` → `list_bots` → `send_message` → `list_messages` の順に試す。
+3. Muse が OAuth 2.1 の動的クライアント登録に対応しているかは**未確認**。Access のアプリ設定（OAuth クライアント種別）は Muse の対応に合わせて決める。
+
+## 7. 疎通の確認（順に）
+| 段 | コマンド | 期待 |
+|---|---|---|
+| Worker 起動 | `curl -s https://relay.example.com/healthz` | `ok` |
+| Access（MCP） | ブラウザで `https://relay.example.com/mcp` を開く | Access のログインに飛ぶ（= 保護されている） |
+| device 認証 | `relayd doctor` | `device auth ok` |
+| WS | `relayd run` のログ | 接続と heartbeat |
+| 配送 | MCP から `send_message` | `accepted`、daemon が実 Orca に配送 |
+| 返信 | `list_messages` | `reply_received` / `has_reply: true` |
+
+## 8. 戻し方
+- `npx wrangler rollback` で前のバージョンへ。DO のデータは残る（消すなら `wrangler delete` の前にエクスポート）。
+- Access アプリと Service Token を消す → device は繋がらなくなる（その前に daemon を止める）。
+- `workers_dev` は常に `false` のまま（公開経路を作らない）。
