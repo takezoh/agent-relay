@@ -322,10 +322,15 @@ type SendAttempt struct {
 	Body    string
 	On      string
 	To      string
+	From    string
+	// Env is the child environment the adapter handed the fake. It is how the
+	// tests check that the daemon's own agent-session variables were dropped.
+	Env []string
 }
 
-// Orca is a scripted Orca CLI. It is a Runner, so the real adapter (including
-// the `--on` resolution and the one-time retry) is what runs in the tests.
+// Orca is a scripted Orca CLI. It is a Runner (and an orca.EnvRunner), so the
+// real adapter (including the environment sanitising, the `--on` resolution and
+// the one-time retries) is what runs in the tests.
 type Orca struct {
 	mu sync.Mutex
 	// Bots is `bot list --json`. When empty, a single Developer bot is used.
@@ -342,11 +347,37 @@ type Orca struct {
 	RefuseAll bool
 	// ReplyBody is what the bot answers with (queued after a successful send).
 	ReplyBody string
+	// NoReply keeps the fake from queueing that answer: the bot then answers
+	// only through the Local MCP tool (or not at all).
+	NoReply bool
+
+	// Failure modes measured on the real CLI (design 2.4). Each one is a way the
+	// adapter has to recover without an infinite retry.
+	//
+	// FenceOnOrcaEnv refuses with consumer_fenced while any ORCA_* variable is
+	// in the child environment: the adapter's second attempt (every ORCA_*
+	// removed) is the one that gets through.
+	FenceOnOrcaEnv bool
+	// FenceAlways refuses every send with consumer_fenced, even after the
+	// environment was cleared: the adapter must report it, not loop.
+	FenceAlways bool
+	// RequireFrom refuses without `--from` (no_active_sender_terminal).
+	RequireFrom bool
+	// BlockSend waits for the CLI deadline instead of answering: the adapter
+	// must give up (the outcome is unknown, it is not retried).
+	BlockSend bool
+	// TerminalOnlyMailbox makes `orchestration check` print the terminal-only
+	// warning before its JSON.
+	TerminalOnlyMailbox bool
+	// RefuseTools makes `bot tools add` fail.
+	RefuseTools bool
 
 	attempts []SendAttempt
 	sent     []SendAttempt
 	mail     []orca.Mail
 	nextID   int
+	tools    map[string]int
+	toolAdds int
 }
 
 // NewOrca builds an Orca whose only bot lives on server ("" = local).
@@ -354,11 +385,13 @@ func NewOrca(server string) *Orca {
 	return &Orca{
 		Server:    server,
 		ReplyBody: "done: reply from the fake bot",
+		tools:     map[string]int{},
 	}
 }
 
-// CLI is the real adapter wired to this fake process spawn.
-func (o *Orca) CLI() *orca.CLI {
+// OrcaCliAdapter is the real adapter (OrcaCliAdapter) wired to this fake
+// process spawn.
+func (o *Orca) CLI() *orca.OrcaCliAdapter {
 	cli := orca.New("orca-fake")
 	cli.Runner = o
 	cli.Timeout = 5 * time.Second
@@ -390,17 +423,31 @@ func (o *Orca) QueueReply(requestID, body string) {
 	o.mail = append(o.mail, mailFor(requestID, body, len(o.mail)+1))
 }
 
-// Run implements orca.Runner.
-func (o *Orca) Run(_ context.Context, _ string, args []string, stdin []byte) (orca.Result, error) {
+// Run implements orca.Runner. It has no environment to show, so it runs as if
+// the adapter passed none.
+func (o *Orca) Run(ctx context.Context, _ string, args []string, stdin []byte) (orca.Result, error) {
+	return o.handle(ctx, args, stdin, nil)
+}
+
+// RunEnv implements orca.EnvRunner: the fake sees the environment the adapter
+// gives the child, which is what lets it reproduce `consumer_fenced` and check
+// that the retry really dropped the variables.
+func (o *Orca) RunEnv(ctx context.Context, _ string, args []string, stdin []byte, env []string) (orca.Result, error) {
+	return o.handle(ctx, args, stdin, env)
+}
+
+func (o *Orca) handle(ctx context.Context, args []string, stdin []byte, env []string) (orca.Result, error) {
 	switch {
 	case len(args) == 1 && args[0] == "--version":
 		return okJSON(map[string]any{"version": "orca fake"}), nil
 	case len(args) >= 2 && args[0] == "bot" && args[1] == "list":
 		return okJSON(map[string]any{"bots": o.botList(), "clients": []any{}, "unreachable": []any{}}), nil
+	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "add":
+		return o.toolsAdd(args), nil
 	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "check":
-		return okJSON(map[string]any{"messages": o.takeMail()}), nil
+		return o.check(), nil
 	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "send":
-		return o.send(args, string(stdin)), nil
+		return o.send(ctx, args, string(stdin), env)
 	}
 	return orca.Result{ExitCode: 2, Stderr: []byte("unexpected command: " + strings.Join(args, " "))}, nil
 }
@@ -423,8 +470,8 @@ func (o *Orca) botList() []map[string]any {
 	return out
 }
 
-func (o *Orca) send(args []string, stdin string) orca.Result {
-	attempt := SendAttempt{Body: stdin}
+func (o *Orca) send(ctx context.Context, args []string, stdin string, env []string) (orca.Result, error) {
+	attempt := SendAttempt{Body: stdin, Env: append([]string(nil), env...)}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--to":
@@ -434,6 +481,10 @@ func (o *Orca) send(args []string, stdin string) orca.Result {
 		case "--on":
 			if i+1 < len(args) {
 				attempt.On = args[i+1]
+			}
+		case "--from":
+			if i+1 < len(args) {
+				attempt.From = args[i+1]
 			}
 		case "--subject":
 			if i+1 < len(args) {
@@ -445,10 +496,28 @@ func (o *Orca) send(args []string, stdin string) orca.Result {
 	o.attempts = append(o.attempts, attempt)
 	server := o.Server
 	refuse := o.RefuseAll
+	fenceOnEnv := o.FenceOnOrcaEnv
+	fenceAlways := o.FenceAlways
+	requireFrom := o.RequireFrom
+	block := o.BlockSend
 	o.mu.Unlock()
 
+	if block {
+		// A CLI that never answers: the adapter's own deadline must end it.
+		<-ctx.Done()
+		return orca.Result{}, ctx.Err()
+	}
+	if fenceAlways {
+		return orca.Result{ExitCode: 1, Stdout: errorJSON("consumer_fenced", "consumer fenced: --from belongs to another agent session")}, nil
+	}
+	if fenceOnEnv && hasOrcaEnv(env) {
+		return orca.Result{ExitCode: 1, Stdout: errorJSON("consumer_fenced", "consumer fenced: --from belongs to another agent session")}, nil
+	}
+	if requireFrom && attempt.From == "" {
+		return orca.Result{ExitCode: 1, Stdout: errorJSON("no_active_sender_terminal", "no active sender terminal: pass --from <handle>")}, nil
+	}
 	if refuse {
-		return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", "there is no bot with that id on this computer")}
+		return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", "there is no bot with that id on this computer")}, nil
 	}
 
 	// The CLI cannot route a bot id to another server: it refuses and names the
@@ -456,16 +525,108 @@ func (o *Orca) send(args []string, stdin string) orca.Result {
 	if server != "" && attempt.On != server {
 		return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", fmt.Sprintf(
 			"There is no bot named %s on this computer. Developer is on %s: use --on %s --to bot:Developer.",
-			strings.TrimPrefix(attempt.To, "bot:"), server, server))}
+			strings.TrimPrefix(attempt.To, "bot:"), server, server))}, nil
 	}
 
 	o.mu.Lock()
 	o.sent = append(o.sent, attempt)
 	o.nextID++
 	messageID := fmt.Sprintf("orca_msg_%04d", o.nextID)
-	o.mail = append(o.mail, mailFor(messageID, o.ReplyBody, o.nextID))
+	if !o.NoReply {
+		o.mail = append(o.mail, mailFor(messageID, o.ReplyBody, o.nextID))
+	}
 	o.mu.Unlock()
-	return okJSON(map[string]any{"messageId": messageID})
+	return okJSON(map[string]any{"messageId": messageID}), nil
+}
+
+// hasOrcaEnv reports whether any ORCA_* variable reached the child.
+func hasOrcaEnv(env []string) bool {
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(name), "ORCA_") {
+			return true
+		}
+	}
+	return false
+}
+
+// check answers `orchestration check --peek --json`, with the terminal-only
+// warning in front of the JSON when that mode is on.
+func (o *Orca) check() orca.Result {
+	res := okJSON(map[string]any{"messages": o.takeMail()})
+	o.mu.Lock()
+	terminalOnly := o.TerminalOnlyMailbox
+	o.mu.Unlock()
+	if terminalOnly {
+		warning := "warning: terminal-only mailbox: a closed terminal loses answers\n"
+		res.Stdout = append([]byte(warning), res.Stdout...)
+	}
+	return res
+}
+
+// toolsAdd answers `bot tools add <url> --name <name> --bot <bot> --json`. A
+// second registration of the same name is `toolNameTaken`, like the real CLI.
+func (o *Orca) toolsAdd(args []string) orca.Result {
+	var url, name, bot string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--name":
+			if i+1 < len(args) {
+				name = args[i+1]
+			}
+		case "--bot":
+			if i+1 < len(args) {
+				bot = args[i+1]
+			}
+		}
+	}
+	if url == "" && len(args) > 3 {
+		url = args[3]
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.RefuseTools {
+		return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", "Can't reach this app.")}
+	}
+	o.toolAdds++
+	key := bot + "/" + name
+	if o.tools[key] > 0 {
+		return orca.Result{ExitCode: 1, Stdout: []byte(`{"ok":false,"error":{"code":"runtime_error","message":"toolNameTaken"},"data":{"botFailure":{"code":"toolNameTaken"}}}`)}
+	}
+	o.tools[key] = 1
+	return okJSON(map[string]any{"tool": map[string]any{"name": name, "url": url, "bot": bot, "remote": true}})
+}
+
+// ToolAdds counts `bot tools add` invocations (refused ones included).
+func (o *Orca) ToolAdds() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.toolAdds
+}
+
+// ToolRegistered reports whether the fake holds a registration for bot/name.
+func (o *Orca) ToolRegistered(bot, name string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.tools[bot+"/"+name] > 0
+}
+
+// PendingMail is how many mails the fake mailbox still holds (a poll consumes
+// them, like `--peek` answers one batch).
+func (o *Orca) PendingMail() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.mail)
+}
+
+// EnvOf returns the environment the last send attempt was given.
+func (o *Orca) EnvOf() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.attempts) == 0 {
+		return nil
+	}
+	return append([]string(nil), o.attempts[len(o.attempts)-1].Env...)
 }
 
 func (o *Orca) takeMail() []map[string]any {

@@ -35,7 +35,7 @@ func (f *fakeRunner) Run(ctx context.Context, bin string, args []string, stdin [
 	return f.result, f.err
 }
 
-func newTestCLI(runner Runner) *CLI {
+func newTestCLI(runner Runner) *OrcaCliAdapter {
 	cli := New("orca")
 	cli.Runner = runner
 	cli.Timeout = time.Second
@@ -344,7 +344,7 @@ printf '{"ok":true,"result":{"messageId":"msg_script"}}\n'
 	}
 	t.Setenv("FAKE_OUT", dir)
 
-	cli := &CLI{Bin: script, Runner: ExecRunner{}, Timeout: 10 * time.Second, MessageType: "question"}
+	cli := &OrcaCliAdapter{Bin: script, Runner: ExecRunner{}, Timeout: 10 * time.Second, MessageType: "question"}
 	body := "danger; $(rm -rf /) `echo pwned` \"quoted\"\nsecond line"
 	subject := "$(whoami) 'single'"
 	id, err := cli.Send(context.Background(), "c915bfa1-c423-4deb-96f3-3552d45f0222", subject, body)
@@ -506,7 +506,7 @@ func TestTheProcessIsKilledWhenTheTimeoutFires(t *testing.T) {
 
 const hostTestBot = "c915bfa1-c423-4deb-96f3-3552d45f0222"
 
-func hostTestCLI(runner Runner, log *[]string) *CLI {
+func hostTestCLI(runner Runner, log *[]string) *OrcaCliAdapter {
 	cli := newTestCLI(runner)
 	cli.Log = func(format string, args ...any) {
 		if log != nil {

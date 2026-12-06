@@ -25,10 +25,11 @@ daemon/   デバイスに 1 つ。LLM を持たない（Go、単一バイナリ�
    ├─ internal/config/     設定と境界の検証（トークンは出力しない）
    ├─ internal/wss/        WSS クライアント（再接続・heartbeat・失効）
    ├─ internal/localmcp/   127.0.0.1 限定の MCP サーバー（send_message）
-   ├─ internal/dispatch/   状態機械・ファイル永続 outbox・返信の requestId 照合
+   ├─ internal/relay/      常駐ループと port（DeliveryPort / ReplyPort / TransportPort / StatePort / Clock）
+   ├─ internal/dispatch/   状態機械・ファイル永続 outbox・返信の記録と重複排除
    ├─ internal/device/     bot:<UUID> の解決（配送時に再解決）
    └─ internal/wire/       Worker と共有するフレームの型（契約は protocol/）
-adapters/orca/   daemon が使う Orca CLI アダプタ。daemon/internal へは依存しない
+adapters/orca/   daemon が使う Orca CLI アダプタ（OrcaCliAdapter）。daemon/internal へは依存しない
 protocol/        Worker ↔ Daemon の契約（JSON Schema / fixtures / version）。言語非依存
         ▼
 Orca Runtime（Bot の一覧・受信・実行の正本）
@@ -39,6 +40,25 @@ Go の module はリポジトリのルート（`github.com/takezoh/agent-relay`�
 Go の `internal` 規則で強制される。
 
 登録単位は Device。Bot は Orca から動的発見し、配送時に UUID で再解決する。Bot 用の独自 Mailbox は作らない。
+
+### 常設の推奨構成（返信は MCP tool、mailbox は opt-in）
+
+```text
+daemon ── send ──▶ Orca CLI（--on の解決・環境のサニタイズは adapter の中）──▶ Bot
+   ▲                                                                          │
+   └──── send_message(reply_to=…) ── Local MCP tool（127.0.0.1、常設に耐える）◀┘
+          （opt-in のフォールバック: orca orchestration check による mailbox ポーリング）
+```
+
+- **主**: daemon が起動時と Bot 発見のたびに `orca bot tools add` で Local MCP tool（既定名
+  `agent_relay`）を登録し、Bot は受け取ったメッセージの `reply_to` で `send_message` を呼ぶ。
+  登録は daemon の責任で冪等（登録済みなら `toolNameTaken` を成功として扱う）。登録に失敗したら
+  1 行の警告を出す。返信経路は `via: mcp_tool` として記録される。
+- **従**: `AGENT_RELAY_ORCA_FROM`（`--orca-from`）を明示したときだけ、Orca の mailbox を
+  `orca orchestration check --peek` でポーリングする。mailbox は端末に紐づく（terminal-only）ため、
+  端末を閉じると返信が失われる。常設の構成では使わない。返信経路は `via: mailbox`。
+- 同じ返答が両方の経路で届いても、1 件の返信として畳まれる（本文が同じで経路が違うものを重複とみなす）。
+- mailbox を無効にしても設定エラーではない（警告も出さない）。tool 登録ができないときだけ警告する。
 
 Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `router`）が全 device・全 message・bot スナップショットを持つ（理由は `server/README.md` の「設計書からの逸脱」）。
 
@@ -142,8 +162,8 @@ Daemon を、サーバ無しで流れだけ確認する:
 | `AGENT_RELAY_TOKEN_FILE` | Service Token を 0600 の JSON ファイルから読む（環境変数とは併用しない） |
 | `AGENT_RELAY_STATE_DIR` | outbox と loopback トークンの置き場 |
 | `AGENT_RELAY_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` を付ける（設計 F3） |
-| `AGENT_RELAY_ORCA_FROM` | Daemon が持つ Orca の terminal handle。返信ポーリングを有効にする |
-| `AGENT_RELAY_REPLY_POLL_MS` | 返信ポーリング間隔（既定 20000） |
+| `AGENT_RELAY_ORCA_FROM` | Daemon が持つ Orca の terminal handle。`--from` に使い、設定したときだけ mailbox ポーリング（opt-in のフォールバック）を有効にする |
+| `AGENT_RELAY_REPLY_POLL_MS` | mailbox ポーリング間隔（既定 20000。mailbox を有効にしたときだけ意味を持つ） |
 | `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（既定 `127.0.0.1:8765`、ループバックのみ） |
 | `ORCA_BIN` | `orca` の実体（既定 `orca`） |
 
@@ -166,7 +186,7 @@ Worker 側の環境変数は `server/wrangler.toml` の `[vars]` と `server/REA
 4. **Secret の投入**: `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD_DEVICE`（`/ws/device` 用）, `ACCESS_AUD_MCP`（`/mcp` 用）, `ACCESS_TEAM_DOMAIN`（`wrangler secret put`）。
 5. **カスタムドメイン / ルート**の決定（`wrangler.toml` の `routes` はコメントアウトしたまま）。
 6. **リモート MCP クライアント側の Custom Connector 設定**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。クライアントが Service Token ヘッダを送れない場合、Access のポリシーをどう通すか（Access for SaaS / 別トークン方式）を先に決める。ここは未確認。
-7. **Daemon の常駐**（systemd / タスクスケジューラ）と、Daemon が名乗る Orca terminal handle の用意。`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できない（agent session に束縛されたプロセスは `consumer_fencing` で拒否される）。
+7. **Daemon の常駐**（systemd / タスクスケジューラ）。返信の主経路は Local MCP tool なので terminal handle は必須ではない。`--orca-from` を設定したときだけ mailbox をポーリングするが、`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できず（agent session に束縛されたプロセスは `consumer_fenced` で拒否される）、端末を閉じると返信が失われる。常設では使わない。
 
 ## この骨格でやっていないこと
 

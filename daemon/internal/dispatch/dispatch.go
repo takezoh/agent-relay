@@ -92,12 +92,39 @@ func Transition(rec *Record, next State, now time.Time) error {
 // Reply is a bot's answer, accepted only for a dispatched message. One request
 // gets as many answers as the bot sends (a reply, progress, an error); the
 // router keeps each of them as its own message.
+//
+// Via records the path the answer came in on (`mcp_tool` or `mailbox`): the
+// same answer seen on both paths is stored once (see RecordSourceReply).
 type Reply struct {
 	OrcaMessageID string    `json:"orca_message_id,omitempty"`
 	Body          string    `json:"body"`
 	FromHandle    string    `json:"from_handle,omitempty"`
 	Kind          string    `json:"kind,omitempty"`
+	Via           string    `json:"via,omitempty"`
 	ReceivedAt    time.Time `json:"received_at"`
+}
+
+// Reply paths, stored in Reply.Via.
+const (
+	ViaMCPTool = "mcp_tool"
+	ViaMailbox = "mailbox"
+)
+
+// SendRequest is one outbound message as the state machine knows it: the relay
+// ids and the text. How it reaches the bot (Orca CLI arguments, sender handle,
+// server host) is the DeliveryPort's business (see internal/relay).
+type SendRequest struct {
+	MessageID string
+	BotID     string
+	BotName   string
+	Subject   string
+	Body      string
+}
+
+// SendResult is the receipt of an accepted send. Receipt is the sending side's
+// own id for the message (Orca's messageId), opaque to the state machine.
+type SendResult struct {
+	Receipt string
 }
 
 // Record is one outbound message and everything the daemon knows about it.
@@ -178,8 +205,9 @@ type Engine struct {
 	// Resolve re-reads `orca bot list` and pins the target (never a cached
 	// name). Required.
 	Resolve func(ctx context.Context, botID, botName string) (orca.Bot, error)
-	// Send invokes `orca orchestration send` and classifies the outcome.
-	Send func(ctx context.Context, req orca.SendRequest) (orca.SendResult, error)
+	// Send invokes the DeliveryPort (relay.DeliveryPort): the adapter behind it
+	// runs `orca orchestration send` and classifies the outcome.
+	Send func(ctx context.Context, req SendRequest) (SendResult, error)
 	// Store is the outbox. Required.
 	Store Store
 	// SelfBotID is this device's own bot UUID.
@@ -314,7 +342,7 @@ func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
 	if hint := e.replyHint(rec); hint != "" && !strings.Contains(body, hint) {
 		body = strings.TrimRight(body, "\n") + "\n\n" + hint
 	}
-	req := orca.SendRequest{BotUUID: bot.ID, Subject: rec.Subject, Body: body}
+	req := SendRequest{MessageID: rec.MessageID, BotID: bot.ID, BotName: bot.Name, Subject: rec.Subject, Body: body}
 	if strings.TrimSpace(req.Subject) == "" {
 		req.Subject = "Agent Relay: " + rec.MessageID
 	}
@@ -329,8 +357,8 @@ func (e *Engine) send(ctx context.Context, rec *Record, now time.Time) Outcome {
 	result, sendErr := e.Send(ctx, req)
 	switch orca.OutcomeOf(sendErr) {
 	case orca.OutcomeDelivered:
-		rec.OrcaMessageID = result.MessageID
-		rec.RequestID = result.MessageID
+		rec.OrcaMessageID = result.Receipt
+		rec.RequestID = result.Receipt
 		rec.LastCode = ""
 		rec.LastError = ""
 		if err := Transition(rec, StateDelivered, now); err != nil {
@@ -438,27 +466,68 @@ func replyKind(kind string) string {
 // The same call may be made again (an MCP retry) and must not create a second
 // answer; a different body is a new answer, not an overwrite.
 func (e *Engine) RecordReply(ctx context.Context, replyTo, content, kind string) (ReplyOutcome, error) {
-	replyTo = strings.TrimSpace(replyTo)
+	return e.RecordSourceReply(ctx, SourceReply{ReplyTo: replyTo, Body: content, Kind: kind, Via: ViaMCPTool})
+}
+
+// SourceReply is one answer as a reply source reported it.
+type SourceReply struct {
+	// ReplyTo is the token the answer carries (relay id, Orca id or
+	// idempotency key); the outbox resolves it.
+	ReplyTo string
+	Body    string
+	Kind    string
+	// Ref is the source's own id for the answer (the mailbox mail id). It tells
+	// a repeat of the same answer apart from a second answer with the same text.
+	// Empty when the source has no id of its own (the Local MCP tool).
+	Ref        string
+	FromHandle string
+	// Via is ViaMCPTool or ViaMailbox; it is recorded on the answer.
+	Via string
+}
+
+// RecordSourceReply accepts one answer from any reply source. An exact repeat on
+// the same source is a duplicate (no second frame); the same answer seen on the
+// other path (the tool and the mailbox) is folded into the answer already
+// stored, so a bot that answers both ways still produces one message.
+func (e *Engine) RecordSourceReply(ctx context.Context, in SourceReply) (ReplyOutcome, error) {
+	replyTo := strings.TrimSpace(in.ReplyTo)
 	if replyTo == "" {
 		return ReplyOutcome{}, ErrUnknownReplyTo
 	}
 	if e.Store == nil {
 		return ReplyOutcome{}, errors.New("daemon has no outbox")
 	}
-	if content = strings.TrimSpace(content); content == "" {
+	body := strings.TrimSpace(in.Body)
+	if body == "" {
 		return ReplyOutcome{}, ErrEmptyContent
 	}
 	rec, ok := e.Store.FindByReplyTo(replyTo)
 	if !ok {
 		return ReplyOutcome{}, fmt.Errorf("%w: %q", ErrUnknownReplyTo, replyTo)
 	}
-	kind = replyKind(kind)
+	via := in.Via
+	if via == "" {
+		via = ViaMCPTool
+	}
 	for _, existing := range rec.Replies {
-		if replyKind(existing.Kind) == kind && existing.Body == content {
+		if in.Ref != "" && existing.OrcaMessageID == in.Ref {
+			return ReplyOutcome{Record: rec, Duplicate: true}, nil
+		}
+		if existing.Via != via && strings.TrimSpace(existing.Body) == body {
+			// The same answer arrived on the other path: one message, not two.
+			return ReplyOutcome{Record: rec, Duplicate: true}, nil
+		}
+		if in.Ref == "" && existing.Via == via && replyKind(existing.Kind) == replyKind(in.Kind) && existing.Body == body {
 			return ReplyOutcome{Record: rec, Duplicate: true}, nil
 		}
 	}
-	return e.recordReply(rec, &Reply{Kind: kind, ReceivedAt: e.now()}, content)
+	return e.recordReply(rec, &Reply{
+		OrcaMessageID: in.Ref,
+		FromHandle:    in.FromHandle,
+		Kind:          replyKind(in.Kind),
+		Via:           via,
+		ReceivedAt:    e.now(),
+	}, body)
 }
 
 // recordReply appends one answer to a record and moves the request to

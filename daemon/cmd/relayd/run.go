@@ -35,7 +35,7 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.OrcaBin, "orca", "", "Orca CLI executable (env "+config.EnvOrcaBin+")")
 	fs.StringVar(&cf.values.OrcaOn, "orca-on", "", "Orca server that owns the target bots, passed as --on (env "+config.EnvOrcaOn+"; empty = discover from bot list or the send error)")
 	fs.StringVar(&cf.values.SelfBotID, "self-bot-id", "", "this device's own bot UUID (env "+config.EnvSelfBotID+")")
-	fs.StringVar(&cf.values.OrcaFrom, "orca-from", "", "Orca terminal handle for reply polling (env "+config.EnvOrcaFrom+")")
+	fs.StringVar(&cf.values.OrcaFrom, "orca-from", "", "opt in to Orca mailbox reply polling: the daemon's own terminal handle (env "+config.EnvOrcaFrom+"; replies come from the Local MCP tool without it)")
 	fs.StringVar(&cf.values.MCPAddr, "mcp-addr", "", "loopback address for the local MCP server (env "+config.EnvMCPAddr+")")
 	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
 	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
@@ -61,7 +61,7 @@ func runCommand(args []string) error {
 	cf := &configFlags{}
 	cf.add(fs)
 	dryRun := fs.Bool("dry-run", false, "plan Orca calls without running them")
-	registerTools := fs.Bool("register-tools", false, "register the local MCP tool with every bot (off by default; it changes bot settings)")
+	registerTools := fs.Bool("register-tools", true, "register the local MCP tool with every bot (default on: it is how bots answer; --register-tools=false disables it)")
 	outboxLimit := fs.Int("outbox-limit", dispatch.DefaultStoreLimit, "how many messages the local outbox keeps")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -79,9 +79,6 @@ func runCommand(args []string) error {
 	}
 	if _, err := cfg.EnsureStateDir(); err != nil {
 		return err
-	}
-	if cfg.OrcaFrom == "" {
-		logf("warning: %s is not set, so bot replies are not read from the Orca mailbox; only send_message can answer", config.EnvOrcaFrom)
 	}
 
 	store, err := dispatch.NewFileStore(filepath.Join(cfg.StateDir, "outbox.json"), *outboxLimit)
@@ -102,9 +99,11 @@ func runCommand(args []string) error {
 
 	// The engine, the resolver and the loop are all driven by the ports in
 	// daemon/internal/relay. Here only the real implementations are bound: the
-	// Orca CLI, the outbox file and the WebSocket transport. The local E2E test
-	// binds fakes to the same constructors (see local_e2e_test.go).
+	// Orca CLI behind DeliveryPort, the outbox file and the WebSocket transport.
+	// The local E2E test binds fakes to the same constructors (see
+	// local_e2e_test.go).
 	engine, resolver := relay.NewEngine(relay.EngineOptions{
+		Delivery:    relay.OrcaDelivery{Orca: cli},
 		Orca:        cli,
 		State:       store,
 		Clock:       wallClock{},
@@ -146,24 +145,38 @@ func runCommand(args []string) error {
 		}
 	}()
 
-	if *registerTools {
-		snap, err := resolver.Snapshot(ctx)
-		if err != nil {
-			logf("skipping tool registration: %v", err)
-		} else {
-			for _, bot := range snap.Bots {
-				if err := cli.EnsureTool(ctx, bot.Name, mcpServer.URL()); err != nil {
-					logf("tool registration for %s failed: %v", bot.Name, err)
-					continue
-				}
-				logf("tool %s registered with %s", cfg.ToolName, bot.Name)
-			}
-		}
-	}
-
 	headers := http.Header{}
 	for name, value := range cfg.Token.Headers() {
 		headers.Set(name, value)
+	}
+
+	// Registration is the daemon's responsibility (design 2.2): the Local MCP
+	// tool is how a bot answers without a mailbox. It runs once now and again
+	// for every bot snapshot the loop obtains (hello, bots_refresh), which is
+	// where a bot added while the daemon runs is picked up. It is idempotent:
+	// `toolNameTaken` counts as registered, and a bot already handled is skipped.
+	var ensureTools func(ctx context.Context, bots []orca.Bot)
+	if *registerTools && !*dryRun {
+		registrar := newToolRegistrar(cli.EnsureTool, mcpServer.URL(), cfg.ToolName, logf)
+		if snap, err := resolver.Snapshot(ctx); err == nil {
+			registrar.Ensure(ctx, snap.Bots)
+		} else {
+			logf("tool registration is waiting for the bot list: %v", err)
+		}
+		ensureTools = registrar.Ensure
+	} else if !*dryRun {
+		logf("warning: tool registration is off, so bots cannot answer through the mcp tool; only the mailbox can (set --orca-from)")
+	}
+
+	// The mailbox is the fallback reply path, and it is opt-in: it is read only
+	// when a terminal handle was given explicitly. Without it the Local MCP tool
+	// is the only source of answers (the durable one).
+	var replyPorts []relay.ReplyPort
+	if strings.TrimSpace(cfg.OrcaFrom) != "" {
+		replyPorts = append(replyPorts, &relay.MailboxReplies{Orca: cli, Terminal: cfg.OrcaFrom, Log: logf})
+		logf("mailbox reply polling is on (%s); the mcp tool remains the primary path", config.EnvOrcaFrom)
+	} else {
+		logf("mailbox reply polling is off (%s not set): replies come from the mcp tool only", config.EnvOrcaFrom)
 	}
 
 	transport := relay.DialTransport{Dial: wss.DefaultDialer}
@@ -173,14 +186,13 @@ func runCommand(args []string) error {
 	return relay.Run(ctx, relay.Options{
 		Engine:        engine,
 		Resolver:      resolver,
-		Orca:          cli,
 		URL:           cfg.WorkerURL,
 		Headers:       headers,
 		ClientID:      cfg.Token.ClientID.Value(),
 		DeviceName:    cfg.DeviceName,
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 		DaemonVersion: Version,
-		Terminal:      cfg.OrcaFrom,
+		Replies:       replyPorts,
 		ReplyPoll:     cfg.ReplyPoll,
 		Heartbeat:     cfg.Heartbeat,
 		BaseDelay:     cfg.ReconnectBase,
@@ -188,6 +200,7 @@ func runCommand(args []string) error {
 		Clock:         wallClock{},
 		Log:           logf,
 		Transport:     transport,
+		EnsureTools:   ensureTools,
 		OnClient: func(send func(any) error) {
 			replies.set(func(frame wire.Reply) error { return send(frame) })
 		},

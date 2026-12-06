@@ -1,6 +1,18 @@
-// Package orca is the adapter for the Orca CLI.
+// Package orca is the adapter for the Orca CLI (OrcaCliAdapter).
 //
-// Rules enforced here, from design F1/F3/F7/F11 and the Node prototype:
+// Everything Orca-specific about delivery lives here, and nowhere else in the
+// daemon (design 2.1):
+//
+//   - the child process environment is sanitised, so the CLI does not see the
+//     daemon's own agent session or terminal (`consumer_fenced`);
+//   - `--from <handle>` is passed only when one is configured;
+//   - `--on <server>` is resolved from `bot list --json`, or learned once from
+//     the refusal that names it, and then cached;
+//   - failures are classified into typed reasons (no_active_sender_terminal,
+//     consumer_fenced, on_required, timeout, not_found, ...) instead of a code
+//     string the caller has to parse.
+//
+// Rules kept from design F1/F3/F7/F11 and the Node prototype:
 //   - the CLI is started as an executable plus an argument array, never
 //     through a shell, so a bot name or a message body can never become code;
 //   - the body goes in on stdin (`--body-file -`), so it is free of argv
@@ -16,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -59,12 +72,74 @@ type Runner interface {
 	Run(ctx context.Context, bin string, args []string, stdin []byte) (Result, error)
 }
 
+// EnvRunner is a Runner that also receives the child process environment. The
+// adapter always sanitises it before calling; a fake implements this interface
+// to reproduce the CLI's refusal to run inside another agent session
+// (`consumer_fenced`) and to check that a retry really dropped the variable.
+type EnvRunner interface {
+	Runner
+	RunEnv(ctx context.Context, bin string, args []string, stdin []byte, env []string) (Result, error)
+}
+
+// SessionEnv lists the Orca variables that bind a process to an agent session
+// or to one terminal. A daemon that inherits them is treated as a different
+// caller by the CLI: `--from` is then refused with `consumer_fenced`
+// (measured, see docs/design/verify-*). They are dropped from every call.
+var SessionEnv = []string{
+	"ORCA_AGENT_SESSION_ID",
+	"ORCA_TERMINAL_HANDLE",
+	"ORCA_CHAT_SCRATCH_DIR",
+}
+
+// SanitizeEnv returns environ without SessionEnv. Names are compared without
+// case because Windows environment names are case-insensitive.
+func SanitizeEnv(environ []string) []string {
+	return filterEnv(environ, func(name string) bool {
+		for _, drop := range SessionEnv {
+			if strings.EqualFold(name, drop) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// SanitizeEnvAll returns environ without any ORCA_* variable. It is the single
+// retry after `consumer_fenced`: if a session-bearing variable the list above
+// does not know about is the cause, removing the whole namespace settles it. A
+// second refusal is reported, never retried again.
+func SanitizeEnvAll(environ []string) []string {
+	return filterEnv(environ, func(name string) bool {
+		return !strings.HasPrefix(strings.ToUpper(name), "ORCA_")
+	})
+}
+
+// filterEnv keeps the entries whose variable name keep() accepts.
+func filterEnv(environ []string, keep func(name string) bool) []string {
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		if keep(name) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
 // ExecRunner runs the real executable. It never uses a shell.
 type ExecRunner struct{}
 
-// Run implements Runner.
-func (ExecRunner) Run(ctx context.Context, bin string, args []string, stdin []byte) (Result, error) {
+// Run implements Runner with a sanitised environment (see SanitizeEnv).
+func (e ExecRunner) Run(ctx context.Context, bin string, args []string, stdin []byte) (Result, error) {
+	return e.RunEnv(ctx, bin, args, stdin, SanitizeEnv(os.Environ()))
+}
+
+// RunEnv implements EnvRunner: env is the child's whole environment.
+func (ExecRunner) RunEnv(ctx context.Context, bin string, args []string, stdin []byte, env []string) (Result, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	if env != nil {
+		cmd.Env = env
+	}
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -123,9 +198,68 @@ func (o Outcome) String() string {
 	}
 }
 
+// Reason is the typed reason a send did not happen. The daemon logs it, uses
+// it as the nack code when Orca only said `runtime_error`, and decides from it
+// whether one bounded retry is worth it. It replaces reading the English text
+// of a refusal.
+type Reason string
+
+// Delivery failure reasons. The first five are the ones measured on the real
+// CLI; the rest keep the pre-existing classifications.
+const (
+	// ReasonNoActiveSenderTerminal: the CLI wants a sender terminal/session and
+	// the daemon has none (`--from` unset). Nothing to retry: set the handle.
+	ReasonNoActiveSenderTerminal Reason = "no_active_sender_terminal"
+	// ReasonConsumerFenced: the CLI saw another caller's session and fenced the
+	// daemon out. One retry with every ORCA_* variable removed is allowed.
+	ReasonConsumerFenced Reason = "consumer_fenced"
+	// ReasonOnRequired: the bot lives on another Orca server, so `--on <server>`
+	// is required. The refusal names it; the adapter retries once with it.
+	ReasonOnRequired Reason = "on_required"
+	// ReasonTimeout: the CLI did not answer in time. It may have delivered, so
+	// the outcome is unknown and nothing is retried.
+	ReasonTimeout Reason = "timeout"
+	// ReasonNotFound: Orca has no such bot (any more).
+	ReasonNotFound Reason = "not_found"
+	// ReasonStartFailed: the executable never ran, so nothing was sent.
+	ReasonStartFailed Reason = "cli_start_failed"
+	// ReasonUnparseable: the CLI answered with something the adapter cannot read.
+	ReasonUnparseable Reason = "unparseable_receipt"
+	// ReasonRefused: Orca stated a refusal that fits none of the reasons above.
+	ReasonRefused Reason = "refused"
+	// ReasonUnknown: the outcome cannot be told.
+	ReasonUnknown Reason = "unknown"
+)
+
+// String renders the reason.
+func (r Reason) String() string { return string(r) }
+
+// ClassifyReason maps Orca's error code and message to a typed reason.
+func ClassifyReason(code, message string) Reason {
+	text := strings.ToLower(code + " " + message)
+	switch {
+	case strings.Contains(text, string(ReasonNoActiveSenderTerminal)):
+		return ReasonNoActiveSenderTerminal
+	case strings.Contains(text, string(ReasonConsumerFenced)) ||
+		(strings.Contains(text, "consumer") && strings.Contains(text, "fenc")):
+		return ReasonConsumerFenced
+	case onHintFromError(code+" "+message) != "":
+		// The refusal names the server: this is the `--on` case, not a plain
+		// "no such bot".
+		return ReasonOnRequired
+	case strings.Contains(text, "no bot") || strings.Contains(text, "not found") ||
+		strings.Contains(text, "unknown bot") || strings.Contains(text, "no such bot"):
+		return ReasonNotFound
+	default:
+		return ReasonRefused
+	}
+}
+
 // SendError carries the outcome and Orca's own error code.
 type SendError struct {
-	Outcome   Outcome
+	Outcome Outcome
+	// Reason is the typed classification (see ClassifyReason).
+	Reason    Reason
 	Code      string
 	Message   string
 	ExitCode  int
@@ -133,6 +267,22 @@ type SendError struct {
 	Raw       string
 	Retryable bool
 	Err       error
+}
+
+// ReasonOf reads the typed reason from an error returned by Send. An error
+// without a SendError is unknown (the daemon must not guess).
+func ReasonOf(err error) Reason {
+	if err == nil {
+		return ""
+	}
+	var sendErr *SendError
+	if errors.As(err, &sendErr) {
+		return sendErr.Reason
+	}
+	if errors.Is(err, ErrTimeout) {
+		return ReasonTimeout
+	}
+	return ReasonUnknown
 }
 
 // OutcomeOf reads the classification from an error returned by Send. A nil
@@ -150,6 +300,9 @@ func OutcomeOf(err error) Outcome {
 
 func (e *SendError) Error() string {
 	parts := []string{"orca send " + e.Outcome.String()}
+	if e.Reason != "" {
+		parts = append(parts, "reason="+string(e.Reason))
+	}
 	if e.Code != "" {
 		parts = append(parts, "code="+e.Code)
 	}
@@ -214,8 +367,9 @@ type Mail struct {
 	RequestID  string
 }
 
-// CLI is the Orca CLI adapter.
-type CLI struct {
+// OrcaCliAdapter is the Orca CLI adapter: the one place that knows how the CLI
+// wants to be invoked and how its refusals are to be read.
+type OrcaCliAdapter struct {
 	Bin     string
 	Runner  Runner
 	Timeout time.Duration
@@ -225,7 +379,7 @@ type CLI struct {
 	VersionTimeout time.Duration
 	CheckPeriod    time.Duration
 	// From is the terminal handle the daemon reports as its sender (F10: a
-	// claim, not an authentication).
+	// claim, not an authentication). Empty means `--from` is omitted.
 	From string
 	// SelfBotID makes Send add `--chat new` for this device's own bot.
 	SelfBotID string
@@ -237,6 +391,9 @@ type CLI struct {
 	// e.g. "orca.sbx"). Empty means "discover": from `bot list --json` when it
 	// says, otherwise from a one-time retry hinted by the send error.
 	OrcaOn string
+	// Environ is where the child environment starts (default os.Environ). Every
+	// call sanitises it (SanitizeEnv); the one fence retry removes all ORCA_*.
+	Environ func() []string
 	// Log receives one-line notes (e.g. which host was resolved). Nil discards.
 	Log func(format string, args ...any)
 
@@ -256,18 +413,18 @@ func onHintFromError(text string) string {
 	return ""
 }
 
-func (c *CLI) logf(format string, args ...any) {
+func (c *OrcaCliAdapter) logf(format string, args ...any) {
 	if c.Log != nil {
 		c.Log(format, args...)
 	}
 }
 
-// New builds a CLI with the real runner.
-func New(bin string) *CLI {
+// New builds an OrcaCliAdapter with the real runner.
+func New(bin string) *OrcaCliAdapter {
 	if strings.TrimSpace(bin) == "" {
 		bin = "orca"
 	}
-	return &CLI{
+	return &OrcaCliAdapter{
 		Bin:            bin,
 		Runner:         ExecRunner{},
 		Timeout:        DefaultTimeout,
@@ -279,7 +436,7 @@ func New(bin string) *CLI {
 }
 
 // BotList runs `orca bot list --json` and parses the snapshot.
-func (c *CLI) BotList(ctx context.Context) ([]Bot, error) {
+func (c *OrcaCliAdapter) BotList(ctx context.Context) ([]Bot, error) {
 	res, err := c.run(ctx, c.timeout(), []string{"bot", "list", "--json"}, nil)
 	if err != nil {
 		return nil, err
@@ -293,7 +450,7 @@ func (c *CLI) BotList(ctx context.Context) ([]Bot, error) {
 // Version runs `orca --version` for doctor. A short bound matters here: this is
 // also the probe that tells the CLI apart from the desktop app. A
 // *TimeoutError means "this binary does not answer like the CLI does".
-func (c *CLI) Version(ctx context.Context) (string, error) {
+func (c *OrcaCliAdapter) Version(ctx context.Context) (string, error) {
 	res, err := c.run(ctx, c.versionTimeout(), []string{"--version"}, nil)
 	if err != nil {
 		return "", err
@@ -309,12 +466,12 @@ func (c *CLI) Version(ctx context.Context) (string, error) {
 }
 
 // Send runs `orca orchestration send` and returns Orca's messageId.
-func (c *CLI) Send(ctx context.Context, botUUID, subject, body string) (string, error) {
+func (c *OrcaCliAdapter) Send(ctx context.Context, botUUID, subject, body string) (string, error) {
 	return c.SendMessage(ctx, SendRequest{BotUUID: botUUID, Subject: subject, Body: body})
 }
 
 // SendMessage is Send with the full request.
-func (c *CLI) SendMessage(ctx context.Context, req SendRequest) (string, error) {
+func (c *OrcaCliAdapter) SendMessage(ctx context.Context, req SendRequest) (string, error) {
 	result, err := c.SendDetailed(ctx, req)
 	if err != nil {
 		return "", err
@@ -323,7 +480,12 @@ func (c *CLI) SendMessage(ctx context.Context, req SendRequest) (string, error) 
 }
 
 // SendDetailed is SendMessage plus the classification of a failure.
-func (c *CLI) SendDetailed(ctx context.Context, req SendRequest) (SendResult, error) {
+//
+// At most two bounded retries happen, each for one measured cause and never in a
+// loop: a `consumer_fenced` refusal is retried once with every ORCA_* variable
+// removed, and an `on_required` refusal is retried once with the server the
+// refusal names. Everything else is reported as is.
+func (c *OrcaCliAdapter) SendDetailed(ctx context.Context, req SendRequest) (SendResult, error) {
 	// A bot may live on another Orca server (`--on <server>`, e.g. "orca.sbx").
 	// Without it the CLI refuses the send outright, so resolve it first.
 	on := c.resolveHost(ctx, req.BotUUID)
@@ -332,36 +494,46 @@ func (c *CLI) SendDetailed(ctx context.Context, req SendRequest) (SendResult, er
 	if err != nil {
 		return SendResult{}, err
 	}
-	result, sendErr := c.classifySend(ctx, args, req.Body)
-	if sendErr == nil || on != "" {
-		return result, sendErr
+	result, sendErr := c.classifySend(ctx, args, req.Body, c.sanitizedEnv())
+	if sendErr == nil {
+		return result, nil
 	}
 
-	// The refusal may name the server. Retry exactly once with it: a wrong
-	// host would otherwise loop forever, and a second refusal is reported as is.
-	hint := onHintFromError(sendErr.Error())
-	if hint == "" {
-		return result, sendErr
+	// consumer_fenced: the CLI saw the daemon as another caller. One retry with
+	// the whole ORCA_* namespace removed decides whether an inherited variable
+	// is the cause; a second fence is reported, never retried again.
+	if ReasonOf(sendErr) == ReasonConsumerFenced {
+		c.logf("orca: consumer_fenced; retrying once with every ORCA_* variable removed")
+		result, sendErr = c.classifySend(ctx, args, req.Body, c.clearedEnv())
+		if sendErr == nil {
+			return result, nil
+		}
 	}
-	retryArgs, argErr := c.sendArgs(req, hint)
-	if argErr != nil {
-		return result, sendErr
+
+	// on_required: the refusal may name the server. Retry exactly once with it.
+	if on == "" && ReasonOf(sendErr) == ReasonOnRequired {
+		if hint := onHintFromError(sendErr.Error()); hint != "" {
+			retryArgs, argErr := c.sendArgs(req, hint)
+			if argErr == nil {
+				c.logf("orca host: %s (from retry)", hint)
+				c.rememberHost(hostKey(req.BotUUID), hint)
+				return c.classifySend(ctx, retryArgs, req.Body, c.sanitizedEnv())
+			}
+		}
 	}
-	c.logf("orca host: %s (from retry)", hint)
-	c.rememberHost(hostKey(req.BotUUID), hint)
-	return c.classifySend(ctx, retryArgs, req.Body)
+	return result, sendErr
 }
 
 // classifySend runs one `orca orchestration send` and classifies the answer.
-func (c *CLI) classifySend(ctx context.Context, args []string, body string) (SendResult, error) {
-	res, runErr := c.run(ctx, c.sendTimeout(), args, []byte(body))
+func (c *OrcaCliAdapter) classifySend(ctx context.Context, args []string, body string, env []string) (SendResult, error) {
+	res, runErr := c.exec(ctx, c.sendTimeout(), args, []byte(body), env)
 	if runErr != nil {
 		if errors.Is(runErr, ErrTimeout) {
 			// The CLI was killed mid-call: it may already have delivered.
-			return SendResult{}, &SendError{Outcome: OutcomeUnknown, Code: "cli_timeout", Message: runErr.Error(), Err: runErr}
+			return SendResult{}, &SendError{Outcome: OutcomeUnknown, Reason: ReasonTimeout, Code: "cli_timeout", Message: runErr.Error(), Err: runErr}
 		}
 		// The process never ran or could not be waited for: nothing was sent.
-		return SendResult{}, &SendError{Outcome: OutcomeRefused, Code: "cli_start_failed", Message: runErr.Error(), Err: runErr, Retryable: true}
+		return SendResult{}, &SendError{Outcome: OutcomeRefused, Reason: ReasonStartFailed, Code: "cli_start_failed", Message: runErr.Error(), Err: runErr, Retryable: true}
 	}
 
 	receipt, parseErr := ParseSendReceipt(res.Stdout, res.Stderr)
@@ -374,6 +546,7 @@ func (c *CLI) classifySend(ctx context.Context, args []string, body string) (Sen
 	if parseErr != nil && receipt.Code == "" && receipt.Message == "" {
 		return SendResult{}, &SendError{
 			Outcome:  OutcomeUnknown,
+			Reason:   ReasonUnparseable,
 			Code:     "unparseable_receipt",
 			Message:  parseErr.Error(),
 			ExitCode: res.ExitCode,
@@ -384,6 +557,7 @@ func (c *CLI) classifySend(ctx context.Context, args []string, body string) (Sen
 	if res.ExitCode != 0 && receipt.Code == "" && receipt.Message == "" {
 		return SendResult{}, &SendError{
 			Outcome:  OutcomeUnknown,
+			Reason:   ReasonUnknown,
 			Code:     "nonzero_exit_without_error",
 			Message:  fmt.Sprintf("orca exited %d without a JSON error", res.ExitCode),
 			ExitCode: res.ExitCode,
@@ -398,8 +572,15 @@ func (c *CLI) classifySend(ctx context.Context, args []string, body string) (Sen
 	if msg == "" {
 		msg = firstLine(res.Stderr)
 	}
+	reason := ClassifyReason(code, msg)
+	// `runtime_error` (and the placeholder above) say nothing an operator can
+	// act on: the typed reason becomes the code the daemon reports.
+	if code == "runtime_error" || code == "send_failed" {
+		code = string(reason)
+	}
 	return SendResult{}, &SendError{
 		Outcome:   OutcomeRefused,
+		Reason:    reason,
 		Code:      code,
 		Message:   msg,
 		ExitCode:  res.ExitCode,
@@ -411,13 +592,13 @@ func (c *CLI) classifySend(ctx context.Context, args []string, body string) (Sen
 
 // SendArgs builds the argv for `orca orchestration send` with the configured
 // server, if any.
-func (c *CLI) SendArgs(req SendRequest) ([]string, error) {
+func (c *OrcaCliAdapter) SendArgs(req SendRequest) ([]string, error) {
 	return c.sendArgs(req, strings.TrimSpace(c.OrcaOn))
 }
 
 // sendArgs builds the argv for `orca orchestration send` for one server (empty
 // means "this computer").
-func (c *CLI) sendArgs(req SendRequest, on string) ([]string, error) {
+func (c *OrcaCliAdapter) sendArgs(req SendRequest, on string) ([]string, error) {
 	botUUID := strings.TrimSpace(req.BotUUID)
 	if !IsUUID(botUUID) {
 		return nil, fmt.Errorf("%w: got %q", ErrUnsafeRecipient, botUUID)
@@ -458,7 +639,7 @@ func (c *CLI) sendArgs(req SendRequest, on string) ([]string, error) {
 // `bot list --json` if it names one, otherwise nothing (the send error may hint
 // one). A bot's answer is cached, including "no host", so the extra CLI call
 // happens once per bot and not once per send.
-func (c *CLI) resolveHost(ctx context.Context, botUUID string) string {
+func (c *OrcaCliAdapter) resolveHost(ctx context.Context, botUUID string) string {
 	if on := strings.TrimSpace(c.OrcaOn); on != "" {
 		return on
 	}
@@ -488,14 +669,14 @@ func (c *CLI) resolveHost(ctx context.Context, botUUID string) string {
 
 func hostKey(botUUID string) string { return strings.ToLower(strings.TrimSpace(botUUID)) }
 
-func (c *CLI) cachedHost(key string) (string, bool) {
+func (c *OrcaCliAdapter) cachedHost(key string) (string, bool) {
 	c.hostMu.Lock()
 	defer c.hostMu.Unlock()
 	host, ok := c.hostCache[key]
 	return host, ok
 }
 
-func (c *CLI) rememberHost(key, host string) {
+func (c *OrcaCliAdapter) rememberHost(key, host string) {
 	c.hostMu.Lock()
 	defer c.hostMu.Unlock()
 	if c.hostCache == nil {
@@ -507,7 +688,7 @@ func (c *CLI) rememberHost(key, host string) {
 // EnsureTool registers the Local MCP server with one bot. A `toolNameTaken`
 // refusal means the registration already exists and is treated as success
 // (design F11).
-func (c *CLI) EnsureTool(ctx context.Context, botName, toolURL string) error {
+func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string) error {
 	botName = strings.TrimSpace(botName)
 	toolURL = strings.TrimSpace(toolURL)
 	if botName == "" {
@@ -545,8 +726,18 @@ func (c *CLI) EnsureTool(ctx context.Context, botName, toolURL string) error {
 	return fmt.Errorf("bot tools add %s: %s (code=%s, exit=%d)", botName, message, code, res.ExitCode)
 }
 
+// ErrTerminalOnlyMailbox is `orca orchestration check` answering with the
+// terminal-only warning: the mailbox belongs to one terminal, so answers are
+// lost when that terminal goes away. It is a warning, not a failure: the mails
+// in the same answer are still returned and usable. It is why the Local MCP
+// tool, not the mailbox, is the durable reply path.
+var ErrTerminalOnlyMailbox = errors.New("orca mailbox is terminal-only")
+
 // Check reads this daemon's Orca mailbox without consuming it.
-func (c *CLI) Check(ctx context.Context, terminal string) ([]Mail, error) {
+//
+// A terminal-only warning is returned as ErrTerminalOnlyMailbox next to the
+// mails it came with.
+func (c *OrcaCliAdapter) Check(ctx context.Context, terminal string) ([]Mail, error) {
 	terminal = strings.TrimSpace(terminal)
 	if terminal == "" {
 		return nil, errors.New("orca terminal handle is empty")
@@ -559,34 +750,75 @@ func (c *CLI) Check(ctx context.Context, terminal string) ([]Mail, error) {
 	if err != nil {
 		return nil, err
 	}
+	mail, parseErr := ParseMail(res.Stdout)
+	if terminalOnly(res.Stdout, res.Stderr) {
+		return mail, ErrTerminalOnlyMailbox
+	}
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("orca orchestration check exited %d: %s", res.ExitCode, firstLine(res.Stderr))
 	}
-	return ParseMail(res.Stdout)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	return mail, nil
 }
 
-func (c *CLI) timeout() time.Duration {
+// terminalOnly reports whether the CLI warned that the mailbox is bound to a
+// terminal. The warning is printed before the JSON document.
+func terminalOnly(stdout, stderr []byte) bool {
+	for _, raw := range [][]byte{stdout, stderr} {
+		text := strings.ToLower(string(raw))
+		if strings.Contains(text, "terminal-only") || strings.Contains(text, "terminal only") {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *OrcaCliAdapter) timeout() time.Duration {
 	if c.Timeout <= 0 {
 		return DefaultTimeout
 	}
 	return c.Timeout
 }
 
-func (c *CLI) sendTimeout() time.Duration {
+func (c *OrcaCliAdapter) sendTimeout() time.Duration {
 	if c.SendTimeout <= 0 {
 		return DefaultSendTimeout
 	}
 	return c.SendTimeout
 }
 
-func (c *CLI) versionTimeout() time.Duration {
+func (c *OrcaCliAdapter) versionTimeout() time.Duration {
 	if c.VersionTimeout <= 0 {
 		return DefaultVersionTimeout
 	}
 	return c.VersionTimeout
 }
 
-func (c *CLI) run(ctx context.Context, timeout time.Duration, args []string, stdin []byte) (Result, error) {
+func (c *OrcaCliAdapter) environ() []string {
+	if c.Environ != nil {
+		return c.Environ()
+	}
+	return os.Environ()
+}
+
+// sanitizedEnv is the environment every call starts from: the daemon's own
+// agent-session variables dropped, the rest inherited.
+func (c *OrcaCliAdapter) sanitizedEnv() []string { return SanitizeEnv(c.environ()) }
+
+// clearedEnv drops the whole ORCA_* namespace; it is the single fence retry.
+func (c *OrcaCliAdapter) clearedEnv() []string { return SanitizeEnvAll(c.environ()) }
+
+// run runs one CLI call with the sanitised environment.
+func (c *OrcaCliAdapter) run(ctx context.Context, timeout time.Duration, args []string, stdin []byte) (Result, error) {
+	return c.exec(ctx, timeout, args, stdin, c.sanitizedEnv())
+}
+
+// exec runs one CLI call with an explicit environment. When the runner knows
+// about environments (EnvRunner) it receives them; otherwise the call falls
+// back to Runner.Run, so an old fake keeps working.
+func (c *OrcaCliAdapter) exec(ctx context.Context, timeout time.Duration, args []string, stdin []byte, env []string) (Result, error) {
 	if c.Runner == nil {
 		c.Runner = ExecRunner{}
 	}
@@ -595,7 +827,15 @@ func (c *CLI) run(ctx context.Context, timeout time.Duration, args []string, std
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	res, err := c.Runner.Run(ctx, c.Bin, args, stdin)
+	var (
+		res Result
+		err error
+	)
+	if envRunner, ok := c.Runner.(EnvRunner); ok {
+		res, err = envRunner.RunEnv(ctx, c.Bin, args, stdin, env)
+	} else {
+		res, err = c.Runner.Run(ctx, c.Bin, args, stdin)
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return res, &TimeoutError{Timeout: timeout}

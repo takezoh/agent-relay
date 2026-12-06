@@ -446,9 +446,9 @@ func TestDispatchDedupeOverSocket(t *testing.T) {
 		Resolve: func(context.Context, string, string) (orca.Bot, error) {
 			return orca.Bot{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
 		},
-		Send: func(context.Context, orca.SendRequest) (orca.SendResult, error) {
+		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
 			sends.Add(1)
-			return orca.SendResult{MessageID: "msg_orca_9"}, nil
+			return dispatch.SendResult{Receipt: "msg_orca_9"}, nil
 		},
 		Store: dispatch.NewMemoryStore(10),
 	}
@@ -529,9 +529,9 @@ func TestTwoStageAckOverSocket(t *testing.T) {
 		Resolve: func(context.Context, string, string) (orca.Bot, error) {
 			return orca.Bot{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
 		},
-		Send: func(context.Context, orca.SendRequest) (orca.SendResult, error) {
+		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
 			cliRan.Store(true)
-			return orca.SendResult{MessageID: "msg_0219ae473770"}, nil
+			return dispatch.SendResult{Receipt: "msg_0219ae473770"}, nil
 		},
 		Store: dispatch.NewMemoryStore(10),
 		OnReceived: func(rec *dispatch.Record) error {
@@ -662,11 +662,11 @@ func TestRetryAfterNackSendsExactlyTwice(t *testing.T) {
 		Resolve: func(context.Context, string, string) (orca.Bot, error) {
 			return orca.Bot{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
 		},
-		Send: func(context.Context, orca.SendRequest) (orca.SendResult, error) {
+		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
 			if attempts.Add(1) == 1 {
-				return orca.SendResult{}, &orca.SendError{Outcome: orca.OutcomeRefused, Code: "already_in_chat", Message: "already in that chat", Retryable: true}
+				return dispatch.SendResult{}, &orca.SendError{Outcome: orca.OutcomeRefused, Code: "already_in_chat", Message: "already in that chat", Retryable: true}
 			}
-			return orca.SendResult{MessageID: "msg_orca_retry"}, nil
+			return dispatch.SendResult{Receipt: "msg_orca_retry"}, nil
 		},
 		Store: dispatch.NewMemoryStore(10),
 	}

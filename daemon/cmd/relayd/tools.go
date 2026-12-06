@@ -1,0 +1,92 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"sync"
+
+	"github.com/takezoh/agent-relay/adapters/orca"
+)
+
+// toolRegistrar registers the daemon's Local MCP tool with every bot it
+// discovers. Registration is the daemon's responsibility (design 2.2): the tool
+// is how a bot answers without a mailbox, so nobody has to run `orca bot tools
+// add` by hand.
+//
+// It is idempotent twice over: a bot already handled is skipped in memory, and
+// `toolNameTaken` (the CLI saying the registration exists) counts as registered.
+// The same snapshot may arrive from several places (start-up, hello, a
+// bots_refresh), so that matters.
+type toolRegistrar struct {
+	// ensure is the CLI call: `orca bot tools add <url> --name <name> --bot <bot>`.
+	ensure func(ctx context.Context, botName, toolURL string) error
+	url    string
+	name   string
+	logf   func(format string, args ...any)
+
+	mu         sync.Mutex
+	registered map[string]bool // by bot id
+}
+
+// newToolRegistrar builds a registrar for one Local MCP endpoint.
+func newToolRegistrar(ensure func(context.Context, string, string) error, toolURL, toolName string,
+	logf func(format string, args ...any)) *toolRegistrar {
+
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	if strings.TrimSpace(toolName) == "" {
+		toolName = orca.DefaultToolName
+	}
+	return &toolRegistrar{
+		ensure:     ensure,
+		url:        toolURL,
+		name:       toolName,
+		logf:       logf,
+		registered: map[string]bool{},
+	}
+}
+
+// Ensure registers the tool with each bot it has not handled yet. A failure is
+// one warning line per batch (the operator can act on it); the next snapshot
+// tries again, because a bot that was unreachable once may come back.
+func (r *toolRegistrar) Ensure(ctx context.Context, bots []orca.Bot) {
+	if r == nil || len(bots) == 0 {
+		return
+	}
+	var failed []string
+	var firstErr error
+	for _, bot := range bots {
+		if strings.TrimSpace(bot.Name) == "" || strings.TrimSpace(bot.ID) == "" {
+			continue
+		}
+		if r.done(bot.ID) {
+			continue
+		}
+		if err := r.ensure(ctx, bot.Name, r.url); err != nil {
+			failed = append(failed, bot.Name)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		r.mark(bot.ID)
+		r.logf("tool %s registered with %s", r.name, bot.Name)
+	}
+	if len(failed) > 0 {
+		r.logf("warning: tool registration failed for %d bot(s) (%s): %v; those bots cannot answer through %s until it succeeds",
+			len(failed), strings.Join(failed, ", "), firstErr, r.name)
+	}
+}
+
+func (r *toolRegistrar) done(botID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.registered[botID]
+}
+
+func (r *toolRegistrar) mark(botID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.registered[botID] = true
+}

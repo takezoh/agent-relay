@@ -26,13 +26,13 @@ const (
 var fixtureNow = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
 type fakeSender struct {
-	calls  []orca.SendRequest
-	result orca.SendResult
+	calls  []SendRequest
+	result SendResult
 	err    error
-	onSend func(req orca.SendRequest) (orca.SendResult, error)
+	onSend func(req SendRequest) (SendResult, error)
 }
 
-func (f *fakeSender) send(_ context.Context, req orca.SendRequest) (orca.SendResult, error) {
+func (f *fakeSender) send(_ context.Context, req SendRequest) (SendResult, error) {
 	f.calls = append(f.calls, req)
 	if f.onSend != nil {
 		return f.onSend(req)
@@ -99,7 +99,7 @@ func fixtureDeadline(t *testing.T) time.Time {
 }
 
 func TestDispatchDeliversAndAcks(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID, RequestID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 
 	out := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
@@ -109,7 +109,7 @@ func TestDispatchDeliversAndAcks(t *testing.T) {
 	if out.Ack.MessageID != msgID || out.Ack.OrcaMessageID != orcaID || out.Ack.RequestID != orcaID {
 		t.Fatalf("ack = %+v", out.Ack)
 	}
-	if len(sender.calls) != 1 || sender.calls[0].BotUUID != botID {
+	if len(sender.calls) != 1 || sender.calls[0].BotID != botID {
 		t.Fatalf("send calls = %+v", sender.calls)
 	}
 	rec, ok := engine.Store.Get(msgID)
@@ -125,7 +125,7 @@ func TestDispatchDeliversAndAcks(t *testing.T) {
 }
 
 func TestDaemonAckGoesOutBeforeTheCli(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	var sent []wire.Ack
 	engine.OnReceived = func(rec *Record) error {
@@ -157,7 +157,7 @@ func TestDaemonAckGoesOutBeforeTheCli(t *testing.T) {
 }
 
 func TestDaemonAckFailureAbortsBeforeTheCli(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	socketDown := errors.New("write frame: not connected to the worker")
 	engine.OnReceived = func(*Record) error { return socketDown }
@@ -187,7 +187,7 @@ func TestDaemonAckFailureAbortsBeforeTheCli(t *testing.T) {
 }
 
 func TestDuplicateDispatchIsAckedWithoutSendingAgain(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	receipts := 0
 	engine.OnReceived = func(*Record) error {
@@ -222,7 +222,7 @@ func TestDuplicatePreventionSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine1 := newEngine(t, sender)
 	engine1.Store = store1
 	if out := engine1.HandleDispatch(context.Background(), dispatchFrame(msgID)); out.Ack == nil {
@@ -293,7 +293,7 @@ func TestRefusedSendCanBeRetried(t *testing.T) {
 	}
 
 	sender.err = nil
-	sender.result = orca.SendResult{MessageID: orcaID}
+	sender.result = SendResult{Receipt: orcaID}
 	retry := engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 	if retry.Ack == nil || retry.Ack.OrcaMessageID != orcaID {
 		t.Fatalf("retry should deliver: %+v", retry)
@@ -344,7 +344,7 @@ func TestEmptyBodyIsRefusedLocally(t *testing.T) {
 }
 
 func TestReplyHintIsAppendedToTheBody(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	engine.ReplyHint = func(rec *Record) string { return "reply_to=" + rec.MessageID }
 	engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
@@ -380,7 +380,7 @@ func TestDryRunDoesNotSendOrPersist(t *testing.T) {
 }
 
 func TestRecordReplyByAnyKey(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	frame := dispatchFrame(msgID)
 	frame.Message.ReplyTo = "parent_msg"
@@ -410,7 +410,7 @@ func TestRecordReplyRejectsUnheardReplyTo(t *testing.T) {
 }
 
 func TestRecordReplyIsIdempotentButNotOverwritable(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 
@@ -434,7 +434,7 @@ func TestRecordReplyIsIdempotentButNotOverwritable(t *testing.T) {
 // One request : N answers. A different body is a new message, not an overwrite,
 // and each new answer becomes its own wire frame with the same request_id.
 func TestOneRequestTakesSeveralReplies(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 
@@ -563,62 +563,50 @@ func TestFileStoreRoundTrip(t *testing.T) {
 	}
 }
 
-type fakeMail struct {
-	rows []orca.Mail
-	err  error
-}
-
-func (f *fakeMail) Check(context.Context, string) ([]orca.Mail, error) { return f.rows, f.err }
-
-func TestPollRepliesRecordsAndReports(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+// The mailbox path records its answers through RecordSourceReply with the mail
+// id as Ref: seeing the same mail again is a duplicate, while a second mail with
+// the same text is a second answer. The polling itself (tokens, unknown ids,
+// frames) lives in internal/relay, where the ReplyPort is drained.
+func TestRecordSourceReplyKeepsMailboxSemantics(t *testing.T) {
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	engine.HandleDispatch(context.Background(), dispatchFrame(msgID))
 
-	mail := &fakeMail{rows: []orca.Mail{
-		{ID: "msg_unrelated", Body: "other", RequestID: "msg_ffff"},
-		{ID: "msg_5d74b9d681cb", Body: "the answer", FromHandle: "orca_session_id:abc", RequestID: orcaID},
-	}}
-	var sent []wire.Reply
-	send := func(reply wire.Reply) error {
-		sent = append(sent, reply)
-		return nil
+	first := SourceReply{
+		ReplyTo: orcaID, Body: "the answer", Kind: "reply",
+		Ref: "msg_5d74b9d681cb", FromHandle: "orca_session_id:abc", Via: ViaMailbox,
 	}
-	if err := pollOnce(context.Background(), mail, engine, "term_1", send, t.Logf); err != nil {
-		t.Fatalf("pollOnce: %v", err)
+	out, err := engine.RecordSourceReply(context.Background(), first)
+	if err != nil {
+		t.Fatalf("RecordSourceReply: %v", err)
 	}
-	if len(sent) != 1 {
-		t.Fatalf("expected one reply frame, got %d", len(sent))
+	if out.Duplicate || out.Record.State != StateReplyReceived {
+		t.Fatalf("first answer = %+v", out)
 	}
-	// The mail carries Orca's id; the frame must carry the relay id and keep
-	// Orca's id in orca_message_id.
-	if sent[0].RequestID != msgID || sent[0].OrcaMessageID != "msg_5d74b9d681cb" ||
-		sent[0].Body != "the answer" || sent[0].FromHandle != "orca_session_id:abc" {
-		t.Fatalf("reply frame = %+v", sent[0])
+	if out.Reply.Via != ViaMailbox || out.Reply.OrcaMessageID != first.Ref {
+		t.Fatalf("the answer must record its path and the mail id: %+v", out.Reply)
+	}
+	frame, ok := out.Frame()
+	if !ok || frame.RequestID != msgID || frame.OrcaMessageID != first.Ref {
+		t.Fatalf("frame = %+v (%v)", frame, ok)
 	}
 
-	// The same mail must not be reported twice.
-	if err := pollOnce(context.Background(), mail, engine, "term_1", send, t.Logf); err != nil {
-		t.Fatalf("second pollOnce: %v", err)
+	// The same mail on the next poll is the same answer.
+	again, err := engine.RecordSourceReply(context.Background(), first)
+	if err != nil || !again.Duplicate {
+		t.Fatalf("the same mail must be a duplicate: %+v %v", again, err)
 	}
-	if len(sent) != 1 {
-		t.Fatalf("a reply must be reported once, got %d", len(sent))
+	if _, ok := again.Frame(); ok {
+		t.Fatal("a duplicate must not produce a second frame")
 	}
 
-	// A second mail for the same request (an answer followed by progress) is a
-	// second message, even when its body is identical: mails are told apart by
-	// their own id, not by the text.
-	mail.rows = append(mail.rows,
-		orca.Mail{ID: "msg_0f1e2d3c4b5a", Body: "the answer", FromHandle: "orca_session_id:abc", RequestID: orcaID},
-	)
-	if err := pollOnce(context.Background(), mail, engine, "term_1", send, t.Logf); err != nil {
-		t.Fatalf("third pollOnce: %v", err)
-	}
-	if len(sent) != 2 {
-		t.Fatalf("a second mail must be its own reply, got %d frames", len(sent))
-	}
-	if sent[1].RequestID != sent[0].RequestID {
-		t.Fatalf("both answers belong to the same request: %+v", sent)
+	// A second mail with the same text is a second answer: mails are told apart
+	// by their id, not by the text.
+	second := first
+	second.Ref = "msg_0f1e2d3c4b5a"
+	next, err := engine.RecordSourceReply(context.Background(), second)
+	if err != nil || next.Duplicate {
+		t.Fatalf("a second mail is its own answer: %+v %v", next, err)
 	}
 	rec, _ := engine.Store.Get(msgID)
 	if len(rec.Replies) != 2 {
@@ -626,21 +614,8 @@ func TestPollRepliesRecordsAndReports(t *testing.T) {
 	}
 }
 
-func TestMatchReplyNeedsAnExactRequestID(t *testing.T) {
-	rows := []orca.Mail{{ID: "m", RequestID: "msg_1"}}
-	if _, ok := MatchReply(rows, "msg_1"); !ok {
-		t.Fatal("exact match not found")
-	}
-	if _, ok := MatchReply(rows, "msg_2"); ok {
-		t.Fatal("unrelated mail must not match")
-	}
-	if _, ok := MatchReply(rows, ""); ok {
-		t.Fatal("an empty request id must not match")
-	}
-}
-
 func TestExpiredDispatchStartsNoAttempt(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	receipts := 0
 	engine.OnReceived = func(*Record) error {
@@ -670,7 +645,7 @@ func TestExpiredDispatchStartsNoAttempt(t *testing.T) {
 }
 
 func TestLateDispatchForADeliveredMessageIsAckedNotResent(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	frame := dispatchFixture(t)
 
@@ -694,7 +669,7 @@ func TestLateDispatchForADeliveredMessageIsAckedNotResent(t *testing.T) {
 }
 
 func TestDispatchWithoutExpiryIsRefused(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	frame := dispatchFixture(t)
 	frame.ExpiresAt = ""
@@ -709,7 +684,7 @@ func TestDispatchWithoutExpiryIsRefused(t *testing.T) {
 }
 
 func TestRedispatchAfterLostAckSendsOnceAndAcksTwice(t *testing.T) {
-	sender := &fakeSender{result: orca.SendResult{MessageID: orcaID}}
+	sender := &fakeSender{result: SendResult{Receipt: orcaID}}
 	engine := newEngine(t, sender)
 	first := dispatchFixture(t)
 

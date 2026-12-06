@@ -153,7 +153,7 @@ func doctorCommand(args []string) error {
 
 	if cfgErr == nil {
 		record("tool registration", true,
-			fmt.Sprintf("run with --register-tools to call: orca bot tools add http://%s/t/<token>/mcp --name %s --bot <name>", cfg.MCPAddr, cfg.ToolName))
+			fmt.Sprintf("run registers it on start-up (--register-tools, on by default): orca bot tools add http://%s/t/<token>/mcp --name %s --bot <name>", cfg.MCPAddr, cfg.ToolName))
 	}
 
 	failed := 0

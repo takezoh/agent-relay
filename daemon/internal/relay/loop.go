@@ -16,10 +16,14 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/wss"
 )
 
-// EngineOptions wires the pure state machine to the Orca and State ports. It is
-// the single place where the delivery logic is bound to side effects, shared by
-// the daemon and the local end-to-end test.
+// EngineOptions wires the pure state machine to the ports. It is the single
+// place where the delivery logic is bound to side effects, shared by the daemon
+// and the local end-to-end test.
 type EngineOptions struct {
+	// Delivery is how a message leaves (design 2.1). When nil, it is built from
+	// Orca (the same adapter, behind the port).
+	Delivery DeliveryPort
+	// Orca supplies the bot snapshot (`bot list`) and, when used, the mailbox.
 	Orca        OrcaPort
 	State       StatePort
 	Clock       Clock
@@ -31,18 +35,36 @@ type EngineOptions struct {
 }
 
 // NewEngine builds the dispatch engine and the bot-snapshot resolver. Both are
-// pure with respect to the outside world: they call the Orca port, and the
-// engine reads and writes the state port.
+// pure with respect to the outside world: they call the ports, and the engine
+// reads and writes the state port. The engine never sees an Orca request type:
+// its Send function is the DeliveryPort, adapted to the request the state
+// machine has.
 func NewEngine(opts EngineOptions) (*dispatch.Engine, *device.Resolver) {
 	clock := opts.Clock
 	if clock == nil {
 		clock = wallClock{}
 	}
+	delivery := opts.Delivery
+	if delivery == nil {
+		delivery = OrcaDelivery{Orca: opts.Orca}
+	}
 	resolver := device.New(opts.Orca.BotList, opts.SnapshotTTL)
 	resolver.Now = clock.Now
 	engine := &dispatch.Engine{
-		Resolve:   resolver.Resolve,
-		Send:      opts.Orca.SendDetailed,
+		Resolve: resolver.Resolve,
+		Send: func(ctx context.Context, req dispatch.SendRequest) (dispatch.SendResult, error) {
+			receipt, err := delivery.Deliver(ctx, Delivery{
+				MessageID: req.MessageID,
+				BotID:     req.BotID,
+				BotName:   req.BotName,
+				Subject:   req.Subject,
+				Body:      req.Body,
+			})
+			if err != nil {
+				return dispatch.SendResult{}, err
+			}
+			return dispatch.SendResult{Receipt: receipt.Ref}, nil
+		},
 		Store:     opts.State,
 		SelfBotID: opts.SelfBotID,
 		SendType:  opts.SendType,
@@ -59,8 +81,6 @@ type Options struct {
 	// Engine and Resolver are required (see NewEngine).
 	Engine   *dispatch.Engine
 	Resolver *device.Resolver
-	// Orca is used for reply polling (`orchestration check`).
-	Orca OrcaPort
 
 	// URL is the Worker's /ws/device endpoint (used for the connection and logs).
 	URL string
@@ -71,15 +91,19 @@ type Options struct {
 	DeviceName    string
 	Platform      string
 	DaemonVersion string
-	// Terminal is the Orca handle the daemon reports as its sender and polls
-	// for replies (`--orca-from`). Empty disables reply polling.
-	Terminal string
+	// Replies are the answer sources the loop drains (the mailbox fallback).
+	// Empty means no polling: the Local MCP tool answers push through OnClient.
+	Replies []ReplyPort
 	// SelfBotID makes send add `--chat new` for this device's own bot.
 	SelfBotID string
 	// SendType is `orca orchestration send --type`.
 	SendType string
-	// ToolName is registered with bots (reply hint); informational here.
+	// ToolName is the Local MCP server name registered with bots.
 	ToolName string
+	// EnsureTools is called with every bot snapshot the loop obtains (hello and
+	// bots_refresh). The daemon registers its Local MCP tool there (design 2.2:
+	// registration is the daemon's responsibility). Nil disables it.
+	EnsureTools func(ctx context.Context, bots []orca.Bot)
 	// DryRun plans the CLI call instead of running it.
 	DryRun bool
 
@@ -160,17 +184,15 @@ func Run(ctx context.Context, opts Options) error {
 		return nil
 	}
 
-	if strings.TrimSpace(opts.Terminal) != "" {
+	if len(opts.Replies) > 0 {
 		go func() {
-			err := dispatch.PollReplies(ctx, opts.Orca, engine, opts.Terminal,
+			err := DrainReplies(ctx, opts.Replies, engine,
 				func(reply wire.Reply) error { return client.Send(reply) },
 				opts.ReplyPoll, logf)
 			if err != nil && ctx.Err() == nil {
 				logf("reply polling stopped: %v", err)
 			}
 		}()
-	} else {
-		logf("reply polling is off (%s is not set)", "AGENT_RELAY_ORCA_FROM")
 	}
 
 	if err := client.Run(ctx); err != nil && ctx.Err() == nil {
@@ -235,6 +257,7 @@ func (l *loop) hello(ctx context.Context) (wire.Hello, error) {
 			snap = device.Snapshot{}
 		}
 	}
+	l.ensureTools(ctx, snap.Bots)
 	return wire.NewHello(wire.Device{
 		ClientID:      l.opts.ClientID,
 		Name:          l.opts.DeviceName,
@@ -276,7 +299,28 @@ func (l *loop) onFrame(ctx context.Context, frame wire.Inbound) (any, error) {
 }
 
 func (l *loop) botsRefresh(ctx context.Context) any {
-	return BotsRefresh(ctx, l.resolver, l.logf)
+	answer := BotsRefresh(ctx, l.resolver, l.logf)
+	// A refresh is where a new bot appears: register the tool there too, so a
+	// bot added while the daemon runs can answer without a restart.
+	if _, ok := answer.(wire.BotsSnapshot); ok {
+		if cached, ok := l.resolver.Cached(); ok {
+			l.ensureTools(ctx, cached.Bots)
+		}
+	}
+	return answer
+}
+
+// ensureTools registers the Local MCP tool with the bots the daemon discovered.
+//
+// It runs inside hello/bots_refresh on purpose: a dispatch can arrive right
+// after hello, and the bot needs the tool to answer it. Every call is bounded
+// by the adapter's CLI timeout and skips bots already registered, so the cost
+// is one `bot tools add` per bot per process.
+func (l *loop) ensureTools(ctx context.Context, bots []orca.Bot) {
+	if l.opts.EnsureTools == nil || len(bots) == 0 {
+		return
+	}
+	l.opts.EnsureTools(ctx, bots)
 }
 
 func (l *loop) routerError(frame wire.Inbound) any {

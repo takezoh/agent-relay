@@ -130,7 +130,9 @@ type Config struct {
 	OrcaOn string
 	// SelfBotID is this device's own bot UUID; only then is --chat new added.
 	SelfBotID string
-	// OrcaFrom is the Orca terminal handle the daemon reports as its sender.
+	// OrcaFrom is the daemon's Orca terminal handle, used as `--from` on sends
+	// and, when set, as the opt-in for mailbox reply polling. Bot answers come
+	// from the Local MCP tool; the mailbox is the fallback.
 	OrcaFrom string
 	// MCPAddr is the loopback address of the Local MCP server.
 	MCPAddr string
