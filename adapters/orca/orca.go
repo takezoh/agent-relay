@@ -329,16 +329,14 @@ var (
 
 // Bot is one bot from `orca bot list --json`.
 //
-// Host is the Orca server that owns the bot (`--on <server>`), when the CLI
-// reports it. The real `bot list --json` seen so far carries `clients[]`
-// (computers) but no per-bot server, so Host is usually empty and the server
-// is discovered from the send error instead (see SendDetailed).
+// Host is the selector to pass as `--on` when Orca reports a paired server.
 type Bot struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Specialty string `json:"specialty,omitempty"`
-	Paused    bool   `json:"paused,omitempty"`
-	Host      string `json:"-"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Specialty     string `json:"specialty,omitempty"`
+	Paused        bool   `json:"paused,omitempty"`
+	Host          string `json:"-"`
+	invalidServer bool
 }
 
 // SendRequest is everything `orca orchestration send` needs.
@@ -489,7 +487,10 @@ func (c *OrcaCliAdapter) SendMessage(ctx context.Context, req SendRequest) (stri
 func (c *OrcaCliAdapter) SendDetailed(ctx context.Context, req SendRequest) (SendResult, error) {
 	// A bot may live on another Orca server (`--on <server>`, e.g. "orca.sbx").
 	// Without it the CLI refuses the send outright, so resolve it first.
-	on := c.resolveHost(ctx, req.BotUUID)
+	on, err := c.resolveHost(ctx, req.BotUUID)
+	if err != nil {
+		return SendResult{}, &SendError{Outcome: OutcomeRefused, Reason: ReasonRefused, Code: "invalid_bot_server", Message: err.Error()}
+	}
 
 	args, err := c.sendArgs(req, on)
 	if err != nil {
@@ -642,32 +643,36 @@ func (c *OrcaCliAdapter) sendArgs(req SendRequest, on string) ([]string, error) 
 // `bot list --json` if it names one, otherwise nothing (the send error may hint
 // one). A bot's answer is cached, including "no host", so the extra CLI call
 // happens once per bot and not once per send.
-func (c *OrcaCliAdapter) resolveHost(ctx context.Context, botUUID string) string {
+func (c *OrcaCliAdapter) resolveHost(ctx context.Context, botUUID string) (string, error) {
 	if on := strings.TrimSpace(c.OrcaOn); on != "" {
-		return on
+		return on, nil
 	}
 	key := hostKey(botUUID)
 	if host, ok := c.cachedHost(key); ok {
-		return host
+		return host, nil
 	}
 
 	bots, err := c.BotList(ctx)
 	if err != nil {
 		c.rememberHost(key, "")
-		return ""
+		return "", nil
 	}
 	host := ""
+	found := false
 	for _, bot := range bots {
-		if strings.EqualFold(bot.ID, botUUID) {
-			host = strings.TrimSpace(bot.Host)
-			break
+		if !strings.EqualFold(bot.ID, botUUID) {
+			continue
 		}
+		if bot.invalidServer || (found && bot.Host != host) {
+			return "", fmt.Errorf("orca bot list did not identify a unique server selector for bot %s", botUUID)
+		}
+		host, found = bot.Host, true
 	}
 	c.rememberHost(key, host)
 	if host != "" {
 		c.logf("orca host: %s (from bot list)", host)
 	}
-	return host
+	return host, nil
 }
 
 func hostKey(botUUID string) string { return strings.ToLower(strings.TrimSpace(botUUID)) }
@@ -1005,32 +1010,58 @@ func ParseBotList(stdout []byte) ([]Bot, error) {
 		if strings.TrimSpace(b.ID) == "" || strings.TrimSpace(b.Name) == "" {
 			continue
 		}
-		bots = append(bots, Bot{ID: b.ID, Name: b.Name, Specialty: b.Specialty, Paused: b.Paused, Host: b.host()})
+		host, valid := b.host()
+		bots = append(bots, Bot{
+			ID: b.ID, Name: b.Name, Specialty: b.Specialty, Paused: b.Paused,
+			Host: host, invalidServer: !valid,
+		})
 	}
 	return bots, nil
 }
 
 type jsonBot struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Specialty string `json:"specialty"`
-	Paused    bool   `json:"paused"`
-	// The CLI has not been seen to publish a per-bot server; accept the
-	// plausible spellings so a future one is used instead of guessed.
-	Server      string `json:"server"`
-	On          string `json:"on"`
-	Host        string `json:"host"`
-	Environment string `json:"environment"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Specialty   string          `json:"specialty"`
+	Paused      bool            `json:"paused"`
+	Server      json.RawMessage `json:"server"`
+	On          string          `json:"on"`
+	Host        string          `json:"host"`
+	Environment string          `json:"environment"`
 }
 
-// host is the Orca server this bot lives on, if the CLI reports one.
-func (b jsonBot) host() string {
-	for _, value := range []string{b.Server, b.On, b.Host, b.Environment} {
-		if s := strings.TrimSpace(value); s != "" {
-			return s
+func (b jsonBot) host() (string, bool) {
+	raw := bytes.TrimSpace(b.Server)
+	if len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		switch raw[0] {
+		case '"':
+			var selector string
+			if err := json.Unmarshal(raw, &selector); err != nil {
+				return "", false
+			}
+			if strings.TrimSpace(selector) != "" {
+				return strings.TrimSpace(selector), true
+			}
+		case '{':
+			// Orca emits { name, on }. It uses the environment ID as on
+			// when the display name would be ambiguous.
+			var server struct {
+				On string `json:"on"`
+			}
+			if err := json.Unmarshal(raw, &server); err != nil || strings.TrimSpace(server.On) == "" {
+				return "", false
+			}
+			return server.On, true
+		default:
+			return "", false
 		}
 	}
-	return ""
+	for _, value := range []string{b.On, b.Host, b.Environment} {
+		if selector := strings.TrimSpace(value); selector != "" {
+			return selector, true
+		}
+	}
+	return "", true
 }
 
 // ParseMail parses `orca orchestration check --peek --json` output. The

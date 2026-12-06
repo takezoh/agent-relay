@@ -565,32 +565,73 @@ func TestSendArgsIncludeTheConfiguredServer(t *testing.T) {
 }
 
 func TestHostComesFromBotListWhenItSays(t *testing.T) {
-	runner := &fakeRunner{onRun: func(_ context.Context, c call) (Result, error) {
-		if len(c.args) > 0 && c.args[0] == "bot" {
-			return jsonResult(`{"ok":true,"result":{"bots":[{"id":"c915bfa1-c423-4deb-96f3-3552d45f0222","name":"Developer","server":"orca.sbx"}]}}`), nil
-		}
-		return jsonResult(`{"ok":true,"result":{"messageId":"msg_1"}}`), nil
-	}}
-	var logs []string
-	cli := hostTestCLI(runner, &logs)
+	cases := []struct {
+		name     string
+		server   string
+		selector string
+	}{
+		{"legacy string", `"orca.sbx"`, "orca.sbx"},
+		{"official object", `{"name":"orca.sbx","on":"environment-123"}`, "environment-123"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeRunner{onRun: func(_ context.Context, c call) (Result, error) {
+				if len(c.args) > 0 && c.args[0] == "bot" {
+					return jsonResult(`{"ok":true,"result":{"bots":[{"id":"c915bfa1-c423-4deb-96f3-3552d45f0222","name":"Developer","server":` + tc.server + `}]}}`), nil
+				}
+				return jsonResult(`{"ok":true,"result":{"messageId":"msg_1"}}`), nil
+			}}
+			var logs []string
+			cli := hostTestCLI(runner, &logs)
 
-	if _, err := cli.Send(context.Background(), hostTestBot, "s", "b"); err != nil {
-		t.Fatalf("Send: %v", err)
+			if _, err := cli.Send(context.Background(), hostTestBot, "s", "b"); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			sends := sendCalls(runner)
+			if len(sends) != 1 || !argsContain(sends[0].args, "--on", tc.selector) {
+				t.Fatalf("sends = %+v", sends)
+			}
+			if !strings.Contains(strings.Join(logs, "\n"), "orca host: "+tc.selector+" (from bot list)") {
+				t.Fatalf("logs = %v", logs)
+			}
+			// The answer is cached: the second send does not read the bot list again.
+			before := len(runner.calls)
+			if _, err := cli.Send(context.Background(), hostTestBot, "s", "b2"); err != nil {
+				t.Fatalf("second Send: %v", err)
+			}
+			if got := len(runner.calls) - before; got != 1 {
+				t.Fatalf("the host lookup must be cached, %d extra calls", got)
+			}
+		})
 	}
-	sends := sendCalls(runner)
-	if len(sends) != 1 || !argsContain(sends[0].args, "--on", "orca.sbx") {
-		t.Fatalf("sends = %+v", sends)
+}
+
+func TestSendRefusesBotWithoutUniqueServerSelector(t *testing.T) {
+	cases := map[string]string{
+		"object with display name only":   `{"id":"` + hostTestBot + `","name":"Developer","server":{"name":"shared"},"host":"fallback"}`,
+		"object with non-string selector": `{"id":"` + hostTestBot + `","name":"Developer","server":{"name":"shared","on":123}}`,
+		"same UUID across servers": `{"id":"` + hostTestBot + `","name":"Developer","server":"first"},
+			{"id":"` + hostTestBot + `","name":"Developer","server":{"name":"second","on":"second-id"}}`,
 	}
-	if !strings.Contains(strings.Join(logs, "\n"), "orca host: orca.sbx (from bot list)") {
-		t.Fatalf("logs = %v", logs)
-	}
-	// The answer is cached: the second send does not read the bot list again.
-	before := len(runner.calls)
-	if _, err := cli.Send(context.Background(), hostTestBot, "s", "b2"); err != nil {
-		t.Fatalf("second Send: %v", err)
-	}
-	if got := len(runner.calls) - before; got != 1 {
-		t.Fatalf("the host lookup must be cached, %d extra calls", got)
+	for name, rows := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner := &fakeRunner{onRun: func(_ context.Context, _ call) (Result, error) {
+				return jsonResult(`{"ok":true,"result":{"bots":[` + rows + `]}}`), nil
+			}}
+			cli := hostTestCLI(runner, nil)
+			bots, err := cli.BotList(context.Background())
+			if err != nil || len(bots) == 0 {
+				t.Fatalf("BotList: %v, %v", bots, err)
+			}
+			_, err = cli.Send(context.Background(), hostTestBot, "s", "b")
+			var failure *SendError
+			if !errors.As(err, &failure) || failure.Outcome != OutcomeRefused || failure.Code != "invalid_bot_server" {
+				t.Fatalf("expected invalid_bot_server refusal, got %v", err)
+			}
+			if sends := sendCalls(runner); len(sends) != 0 {
+				t.Fatalf("ambiguous route invoked send: %+v", sends)
+			}
+		})
 	}
 }
 
