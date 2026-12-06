@@ -183,6 +183,22 @@ on orca.sbx: use --on orca.sbx --to bot:Developer.` で止まった。3 分超�
 ビルドし直して再起動すれば次は `--on orca.sbx` が付く。最終状態は `RELAY_MCP_ADMINS = ""`、
 Version ID `fbe15571-944c-49e0-8ad9-c4c2669d1df9`、テスト用 Service Token は削除済み。
 
+2026-12-06 11:15〜11:20、**オーナーの実機を使わずに 1 周を通した**（この VM で daemon を起動。管理者あり:
+Version ID `2674ee73-40bf-49d9-a0a6-dee9a92b5303`）: `/mcp` の `list_devices` でこの VM の device
+（`orca` / linux/amd64）が `connected: true`、`send_message`（Developer）は `msg_64c430b98d10` で受理 →
+daemon が `orca msg_a01f3e682b05` として配送 → 11:19:58 に `reply_received`、inbox に
+`msg_ffa85b9d3a31`（`reply_to: msg_64c430b98d10`、本文「relay-self-20261206-1: Developer 受信・
+1 行返信 OK…」）。**実 Cloudflare → 実 Orca → 返信まで通った。**
+
+途中で環境側の罠が 1 つ: この VM のシェルから `relayd run` を起こすと Orca のエージェントセッション
+環境（`ORCA_AGENT_SESSION_ID` / `ORCA_TERMINAL_HANDLE` など）を継承するため、`--orca-from term_…` が
+別 caller として扱われ `consumer_fenced`（`--from` を外せ）で拒否される。daemon を起こすときはその
+環境変数を外す（`env -u ORCA_AGENT_SESSION_ID -u ORCA_TERMINAL_HANDLE …`）か、`--from` を付けずに
+自分のセッションとして動かす。Orca 側の同一性ルールで、daemon のコードの問題ではない
+（ローカルの `go test` では再現しない）。最終状態は `RELAY_MCP_ADMINS = ""`、
+Version ID `835969d9-a0a2-4bad-8682-9ee1963e2ef3`、Service Token（device 用 / MCP 用）は削除済み、
+daemon は停止済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
