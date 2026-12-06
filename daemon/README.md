@@ -327,7 +327,7 @@ go test -race ./...
 GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 ```
 
-94 ケース（サブテスト含む、skip なし）。fake で確かめていること:
+140 ケース（サブテスト含む、skip なし）。fake で確かめていること:
 
 | 対象 | 内容 |
 |---|---|
@@ -336,7 +336,36 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 | `internal/localmcp` | `send_message` の一覧と schema、既知 `reply_to` の受理、未知 `reply_to` の `isError`、必須入力の検証、トークン無し/誤りは 401、パス形式のトークン、非ループバックの RemoteAddr は 403、`0.0.0.0` の待受を拒否、トークンファイル 0600 |
 | `internal/dispatch` | 遷移表の全辺と不正遷移、重複配送の抑止（再起動を跨ぐものを含む）、`unknown` の記録と自動再送拒否、`failed` からの明示再試行、宛先解決失敗、空本文、返信の 3 キー照合、同一返信の冪等と上書き拒否、`requestId` 照合とポーリング |
 | `internal/device` | TTL キャッシュ、接続時と要求時の読み直し（`Refresh`）とその観測時刻、配送時の毎回再読み、同名の曖昧、不在、UUID 以外 |
-| `internal/config` | Secret が fmt/JSON に出ない、フラグ > 環境 > 既定、URL/トークン/UUID/loopback の検証、トークンファイルの権限 |
+| `internal/config` | Secret が fmt/JSON に出ない、フラグ > 環境 > 既定、URL/トークン/UUID/loopback の検証、トークンファイルの権限、`--orca-on` の解決 |
+| `internal/relay` | port の宣言（`OrcaPort` / `TransportPort` / `StatePort` / `Clock`）、`bots_refresh` の応答（snapshot / `cli_timeout` / `bot_list_failed`）、返信ヒント・観測時刻の純関数 |
+| `cmd/relayd`（ローカル E2E） | fakeTransport の dispatch → daemon ack → fakeOrca への送信（`--on orca.sbx` を 1 回だけ学習）→ orca ack（delivered）→ 返信ポーリング → reply フレーム（reply_received）、および送信を拒否させると nack になり返信が載らないこと |
+
+### ローカルで検証できること / 実機でしか検証できないこと
+
+境界は `daemon/internal/relay/ports.go` に 1 か所で宣言してある。副作用はすべて port
+（`OrcaPort` = CLI 起動、`TransportPort` = Worker の socket、`StatePort` = outbox、`Clock`）で、
+状態機械（`internal/dispatch`）・bot snapshot（`internal/device`）・`--on` の host 解決
+（`adapters/orca`）は引数で受ける純粋な部分として分けてある。そのため **配送から返信までを
+ネットワーク・実 Orca・Cloudflare なしの `go test` で通せる**（`daemon/internal/relay/fake` と
+`cmd/relayd/local_e2e_test.go`）。
+
+ローカルのテストで確かめられること:
+
+- フレームの往復と 2 段 ACK（daemon ack → orca ack）、`queued → dispatching → delivered → reply_received`
+- `--on` の解決（未設定 → 拒否文から 1 回だけ学習して再送。bot list が server を出す場合はそちらが優先）
+- 返信の取り込み（mailbox の `requestId` 照合 → `reply` フレーム）
+- 失敗の現れ方（送信拒否 → nack、返信なし）、再送・冪等・宛先解決などの状態機械の全辺
+- 設定の検証、secret が出力に載らないこと
+
+実機でしか確かめられないこと（日常の検証には含めない）:
+
+- Cloudflare Access の実 JWT（Service Token の受理、`ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` の経路別検証）
+  と、Access 越しの WSS/TLS 接続
+- 実 Orca CLI の実挙動（`orca bot list --json` の形、`--on` に渡す値、実 Bot の返信が mailbox に載るか）
+- Muse などの MCP クライアントの接続（OAuth / Service Token ヘッダ、Connector 設定）
+
+実機 1 周の手順は `docs/operations/deploy-cloudflare-muse.md` に残してあるが、**日常の確認は
+ローカルテストで完結**させる（オーナーの実機を毎回使わない）。
 
 ## Go へ移植して保持した挙動（Node 版から）
 

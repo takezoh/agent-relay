@@ -15,9 +15,9 @@ import (
 
 	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
-	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
+	"github.com/takezoh/agent-relay/daemon/internal/relay"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 	"github.com/takezoh/agent-relay/daemon/internal/wss"
 )
@@ -100,17 +100,20 @@ func runCommand(args []string) error {
 	cli.ToolName = cfg.ToolName
 	cli.MessageType = cfg.SendType
 
-	resolver := device.New(cli.BotList, cfg.SnapshotTTL)
-	engine := &dispatch.Engine{
-		Resolve:   resolver.Resolve,
-		Send:      cli.SendDetailed,
-		Store:     store,
-		SelfBotID: cfg.SelfBotID,
-		SendType:  cfg.SendType,
-		DryRun:    *dryRun,
-		ReplyHint: replyHint(cfg.ToolName),
-		Now:       time.Now,
-	}
+	// The engine, the resolver and the loop are all driven by the ports in
+	// daemon/internal/relay. Here only the real implementations are bound: the
+	// Orca CLI, the outbox file and the WebSocket transport. The local E2E test
+	// binds fakes to the same constructors (see local_e2e_test.go).
+	engine, resolver := relay.NewEngine(relay.EngineOptions{
+		Orca:        cli,
+		State:       store,
+		Clock:       wallClock{},
+		SnapshotTTL: cfg.SnapshotTTL,
+		SelfBotID:   cfg.SelfBotID,
+		SendType:    cfg.SendType,
+		ToolName:    cfg.ToolName,
+		DryRun:      *dryRun,
+	})
 
 	// The socket is created below (it needs the token and the hello hook), but
 	// the local MCP server is already serving by then: a bot answer recorded
@@ -163,159 +166,47 @@ func runCommand(args []string) error {
 		headers.Set(name, value)
 	}
 
-	client, err := wss.New(wss.Options{
-		URL:       cfg.WorkerURL,
-		Headers:   headers,
-		Heartbeat: cfg.Heartbeat,
-		BaseDelay: cfg.ReconnectBase,
-		MaxDelay:  cfg.ReconnectMax,
-		Log:       logf,
-		Hello: func(ctx context.Context) (wire.Hello, error) {
-			// Connect and reconnect both count as an observation trigger
-			// (protocol/README: hello / bots_refresh are the only ones), so the
-			// list is re-read here instead of served from the TTL cache. A
-			// failed read must not keep the socket down: the daemon then sends
-			// the last snapshot it saw, with that snapshot's real observed_at.
-			snap, err := resolver.Refresh(ctx)
-			if err != nil {
-				logf("bot list failed during hello: %v", err)
-				if cached, ok := resolver.Cached(); ok {
-					snap = cached
-				} else {
-					snap = device.Snapshot{}
-				}
-			}
-			return wire.NewHello(wire.Device{
-				ClientID:      cfg.Token.ClientID.Value(),
-				Name:          cfg.DeviceName,
-				Platform:      runtime.GOOS + "/" + runtime.GOARCH,
-				DaemonVersion: Version,
-			}, device.Payload(snap.Bots), observedAt(snap.ObservedAt)), nil
-		},
-		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
-			// The router asks for a fresh inventory when a remote caller wants
-			// the current bot list (list_bots with refresh). One request is one
-			// `orca bot list --json`; the answer is either the snapshot or the
-			// reason it could not be read.
-			if frame.Type == wire.TypeBotsRefresh {
-				return botsRefreshFrame(ctx, resolver, logf), nil
-			}
-			if frame.Type == wire.TypeError {
-				// A router error must not look like success. HandleRouterError
-				// resolves the named id through the outbox and moves the delivery
-				// to unknown (a rejected reply keeps reply_received).
-				result, err := engine.HandleRouterError(frame)
-				switch {
-				case result.Record == nil:
-					logf("router error %s: %s (no matching relay message)", frame.Code, shortText(frame.MessageText))
-				case result.MarkedUnknown:
-					logf("router error %s for %s: delivery marked unknown", frame.Code, result.Record.MessageID)
-				default:
-					logf("router error %s for %s: %s (state %s kept)", frame.Code, result.Record.MessageID, shortText(frame.MessageText), result.Record.State)
-				}
-				if err != nil {
-					logf("router error %s: %v", frame.Code, err)
-				}
-				return nil, nil
-			}
-			out := engine.HandleDispatch(ctx, frame)
-			if out.Err != nil {
-				logf("outbox write failed: %v", out.Err)
-			}
-			if out.Abort != nil {
-				// The daemon-stage ack did not go out; nothing else may be
-				// sent for this dispatch (no CLI run, no nack).
-				return nil, out.Abort
-			}
-			if out.DryRunArgs != nil {
-				logf("[dry-run] %s: %s", frame.Message.MessageID, strings.Join(out.DryRunArgs, " "))
-				return nil, nil
-			}
-			switch {
-			case out.Ack != nil:
-				if out.Duplicate {
-					logf("duplicate dispatch %s: re-acked (orca %s)", out.Ack.MessageID, out.Ack.OrcaMessageID)
-				} else {
-					logf("delivered %s -> orca %s", out.Ack.MessageID, out.Ack.OrcaMessageID)
-				}
-			case out.Nack != nil:
-				logf("nack %s: %s (%s)", out.Nack.MessageID, out.Nack.Reason, out.Nack.Code)
-			}
-			return out.Frame, nil
+	transport := relay.DialTransport{Dial: wss.DefaultDialer}
+	// client.Run (inside relay.Run) is the resident loop: it reconnects on a
+	// refused dial, a dropped socket, a rejected credential or a failing
+	// heartbeat, and only returns when the context is cancelled.
+	return relay.Run(ctx, relay.Options{
+		Engine:        engine,
+		Resolver:      resolver,
+		Orca:          cli,
+		URL:           cfg.WorkerURL,
+		Headers:       headers,
+		ClientID:      cfg.Token.ClientID.Value(),
+		DeviceName:    cfg.DeviceName,
+		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
+		DaemonVersion: Version,
+		Terminal:      cfg.OrcaFrom,
+		ReplyPoll:     cfg.ReplyPoll,
+		Heartbeat:     cfg.Heartbeat,
+		BaseDelay:     cfg.ReconnectBase,
+		MaxDelay:      cfg.ReconnectMax,
+		Clock:         wallClock{},
+		Log:           logf,
+		Transport:     transport,
+		OnClient: func(send func(any) error) {
+			replies.set(func(frame wire.Reply) error { return send(frame) })
 		},
 	})
-	if err != nil {
-		return err
-	}
-
-	replies.set(func(frame wire.Reply) error { return client.Send(frame) })
-
-	// Two-stage ack. The daemon-stage ack is written here, from the read loop,
-	// before the Orca CLI runs; the orca-stage ack is returned by the handler
-	// and written by the same read loop right after. One goroutine, one socket,
-	// so the Worker sees daemon -> orca in that order. If the receipt write
-	// fails, the attempt is aborted (Outcome.Abort) instead of sending a message
-	// whose result could not be reported.
-	engine.OnReceived = func(rec *dispatch.Record) error {
-		if err := client.Send(wire.NewDaemonAck(rec.MessageID)); err != nil {
-			logf("daemon ack for %s failed (%v); not running the CLI for this attempt", rec.MessageID, err)
-			return err
-		}
-		logf("received %s (daemon ack)", rec.MessageID)
-		return nil
-	}
-
-	if cfg.OrcaFrom != "" {
-		go func() {
-			err := dispatch.PollReplies(ctx, cli, engine, cfg.OrcaFrom,
-				func(reply wire.Reply) error { return client.Send(reply) },
-				cfg.ReplyPoll, logf)
-			if err != nil && ctx.Err() == nil {
-				logf("reply polling stopped: %v", err)
-			}
-		}()
-	}
-
-	logf("device %q via %s (token: %s), state %s", cfg.DeviceName, redactURL(cfg.WorkerURL), cfg.TokenSource, cfg.StateDir)
-	logf("local MCP endpoint: http://%s/t/<token>/mcp (token in %s)", cfg.MCPAddr, cfg.MCPTokenPath)
-
-	// client.Run is the resident loop: it reconnects (exponential backoff) on a
-	// refused dial, a dropped socket, a rejected credential or a failing
-	// heartbeat, and only returns when the context is cancelled — Ctrl-C or the
-	// service manager. Nothing here may turn a connection failure into an exit.
-	if err := client.Run(ctx); err != nil && ctx.Err() == nil {
-		return err
-	}
-	logf("shutting down")
-	return nil
 }
 
-// shortText keeps a router-provided message one log line long; it can be a
-// human-readable reason from the Worker, not only a message id.
-func shortText(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 200 {
-		return s[:200] + "…"
+// normalizedToolName is the MCP namespace a bot sees (Orca turns '-' into '_').
+func normalizedToolName(name string) string {
+	if strings.TrimSpace(name) == "" {
+		name = localmcp.DefaultServerName
 	}
-	return s
+	return strings.ReplaceAll(name, "-", "_")
 }
 
-// botsRefreshFrame re-reads the inventory for a `bots_refresh` request. A
-// failure is answered with a frame, not silence: the router must be able to
-// mark the stored snapshot stale instead of serving it as current.
-func botsRefreshFrame(ctx context.Context, resolver *device.Resolver, logf func(string, ...any)) any {
-	snap, err := resolver.Refresh(ctx)
-	if err != nil {
-		code := "bot_list_failed"
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, orca.ErrTimeout) {
-			code = "cli_timeout"
-		}
-		logf("bot list refresh failed: %v", err)
-		return wire.NewBotsRefreshFailed(code, err.Error())
-	}
-	logf("bot list refreshed: %d bots", len(snap.Bots))
-	return wire.NewBotsSnapshot(device.Payload(snap.Bots), observedAt(snap.ObservedAt))
-}
+// wallClock is the production Clock for the relay loop.
+type wallClock struct{}
+
+// Now implements relay.Clock.
+func (wallClock) Now() time.Time { return time.Now() }
 
 // replySink is the one piece of state the local MCP server and the WebSocket
 // share. The MCP server starts serving before the socket exists, so the send
@@ -370,32 +261,6 @@ func acceptReply(engine *dispatch.Engine, send func(wire.Reply) error,
 		}
 		return accepted, nil
 	}
-}
-
-// replyHint is the reply contract appended to each dispatched body: it is how
-// a bot learns the reply_to value the local MCP tool accepts.
-func replyHint(toolName string) func(*dispatch.Record) string {
-	tool := "mcp__" + normalizedToolName(toolName) + "__" + localmcp.DefaultToolName
-	return func(rec *dispatch.Record) string {
-		return fmt.Sprintf("---\n[agent-relay] To reply, call %s with reply_to=%q and your answer in content.", tool, rec.MessageID)
-	}
-}
-
-func normalizedToolName(name string) string {
-	if strings.TrimSpace(name) == "" {
-		name = localmcp.DefaultServerName
-	}
-	return strings.ReplaceAll(name, "-", "_")
-}
-
-// observedAt formats an observation time for the wire (RFC 3339, the daemon's
-// clock). A zero time means "never observed" and is sent as an absent field, so
-// the router keeps the snapshot it already has instead of an empty one.
-func observedAt(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
 }
 
 // redactURL keeps the scheme and host (useful) and drops path/query (may carry
