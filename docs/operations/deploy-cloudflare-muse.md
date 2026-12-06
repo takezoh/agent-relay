@@ -104,6 +104,19 @@ principal だけ `/mcp` で全 device を扱える。
 Muse の client id が決まったら、`server/wrangler.toml` の `RELAY_MCP_ADMINS` に
 `access:<client id>` を入れて再デプロイする（値は秘密ではない）。
 
+2026-12-06 の実環境確認（管理者あり: Version ID `0ca688f4-9bc9-4050-82e5-326959848c7f`）:
+
+| 確認 | 結果 |
+|---|---|
+| `initialize` / `tools/list`（テスト用 Service Token で `/mcp`） | 200（`protocolVersion 2025-06-18`、7 Tool） |
+| `list_bots` に他 device の `device_id` | 200・空（管理者でないと同じ呼び出しは 403 `device_not_visible`） |
+| `send_message` を `device_id` 無しで | 400 `no_device`（登録 device が 0 台のため） |
+| `list_devices` | 空。daemon の device 行が無い = `hello` 未完了（`relayd run` が未接続） |
+
+daemon が接続していないため、`list_bots` で Developer を引く段から先（送信・返信）は未実施。
+管理者を外した状態（Version ID `<version-id>`、`RELAY_MCP_ADMINS = ""`）で
+同じ呼び出しが 403 に戻ることは確認済み。
+
 ## 5. daemon 側（Windows）
 ```powershell
 relayd.exe run `
