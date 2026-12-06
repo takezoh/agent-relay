@@ -44,23 +44,25 @@ Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `
 
 ## Tool の契約
 
-`tools/list` が返す 6 つ。引数はすべて `additionalProperties: false`。
+`tools/list` が返す 7 つ。引数はすべて `additionalProperties: false`。
 
 | Tool | 引数 | 返すもの | 備考 |
 |---|---|---|---|
 | `list_devices` | なし | `devices[]`（`device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`, `stale`, `stale_reasons`, `last_refresh_error`） | 呼び出し元 Device のスコープのみ |
 | `list_bots` | `device_id`(任意), `refresh`(任意) | `bots[]`（`device_id`, `bot_id`=Orca の UUID, `name`, `specialty`, `observed_at`, `stale`）, `devices[]` | Daemon の `orca bot list --json` スナップショットと観測時刻。`refresh` で再取得を要求（待ち上限 5 秒） |
 | `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`（下記）, `accepted: true`, `idempotent_replay` | **永続化してから返す**。202 相当。配送は非同期 |
-| `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） | 自分の Device の分だけ |
+| `list_messages` | `direction`(任意), `unread_only`(任意), `conversation`(任意), `cursor`(任意), `bot_id`(任意), `limit`(任意) | `messages[]`（挿入順）と `next_cursor` | 既定は Remote Inbox（Bot → Remote）。`direction: "sent"` で自分の依頼。未読の正は `read` |
 | `get_message` | `message_id` | `message` | 他人の Device の id は 404（存在を漏らさない） |
-| `get_message_status` | `message_id` | `message_id`, `state`, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `expires_at` | 本文は返さない |
+| `get_message_status` | `message_id` | `message_id`, `state`, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `expires_at` | 依頼のみ。受信メッセージは 409 |
+| `acknowledge` | `message_id` | `message_id`, `read: true` | 受信メッセージを処理済みにする。冪等 |
 
-`message` の形:
+`message` は依頼（`direction: "sent"`）と返信（`direction: "received"`）の 2 種類:
 
 ```json
 {
   "message_id": "msg_0123456789ab",
   "device_id": "stub:client-id",
+  "direction": "sent",
   "bot_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
   "bot_name": "Developer",
   "subject": "CI is red",
@@ -68,15 +70,28 @@ Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `
   "reply_to": null,
   "state": "queued",
   "attempts": 0,
-  "orca_message_id": "msg_0219ae473770",
-  "reply": { "orca_message_id": "msg_5d74b9d681cb", "body": "…", "from_handle": "orca_session_id:…", "received_at": "…" },
+  "orca_message_id": null,
   "last_error": null,
   "created_at": "2026-12-06T00:00:00.000Z",
   "updated_at": "2026-12-06T00:00:00.000Z"
 }
 ```
 
-`reply_to` は「このメッセージはこのメッセージへの返信」を表す `msg_...`。`idempotency_key` は (Device, key) で一意で、同じ key の再送は**同じ message_id を返す**（`idempotent_replay: true`）。同じ key で内容が違えば 409 `idempotency_conflict`。黙って上書きしない。
+```json
+{
+  "message_id": "msg_7f3a91c4d2e8",
+  "device_id": "stub:client-id",
+  "direction": "received",
+  "reply_to": "msg_0123456789ab",
+  "kind": "reply",
+  "body": "LGTM",
+  "read": false,
+  "created_at": "2026-12-06T00:04:00.000Z"
+}
+```
+
+**返信は依頼の `reply` フィールドではない。** 独立した `message_id` を持つメッセージで、1 依頼に
+何通でも入る（回答・進捗・エラー）。`reply_to` は「どの依頼への返信か」を表す `msg_...`。`idempotency_key` は (Device, key) で一意で、同じ key の再送は**同じ message_id を返す**（`idempotent_replay: true`）。同じ key で内容が違えば 409 `idempotency_conflict`。黙って上書きしない。
 
 ## 状態遷移
 
@@ -91,8 +106,8 @@ accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ re
 - `queued`: 配送対象。Daemon が繋がっていなければ待つ
 - `dispatching`: `dispatch` フレームを送った（`attempts += 1`）
 - `delivered`: Daemon が `orca orchestration send` の receipt（Orca の messageId）を ACK した＝**Bot が持った**（設計 F6。Bot の処理完了ではない）
-- `reply_received`: `requestId` = 送った messageId の返信が届いた（設計 F4 / F9）
-- `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）
+- `reply_received`: `requestId` = 送った messageId の**最初の**返信が届いた（設計 F4 / F9）。2 通目以降は状態を変えず、別メッセージとして Inbox に入る
+- `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）。返信だけは受ける
 
 許可されない遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まる。終端状態からは出られない。定義は `server/src/core/state.ts` の `TRANSITIONS` が唯一の正。
 

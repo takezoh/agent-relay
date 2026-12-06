@@ -61,9 +61,13 @@ describe("message state machine", () => {
   });
 
   it("rejects leaving a terminal state", () => {
+    // A reply is not an attempt: it may resolve failed / expired (evidence that
+    // the message arrived after all), but it is the only way out.
+    expect(TRANSITIONS.failed).toEqual(["reply_received"]);
+    expect(TRANSITIONS.expired).toEqual(["reply_received"]);
+    expect(TRANSITIONS.reply_received).toHaveLength(0);
     for (const terminal of ["reply_received", "failed", "expired"] as const) {
       expect(isTerminal(terminal)).toBe(true);
-      expect(TRANSITIONS[terminal]).toHaveLength(0);
     }
     expect(() => transition({ ...record, state: "failed" }, "queued", { now: record.updated_at })).toThrow(
       MessageTransitionError,

@@ -2,7 +2,12 @@
  * Remote MCP tool contract.
  *
  * Tools: list_devices, list_bots, send_message, list_messages, get_message,
- * get_message_status. The shapes are documented in README.md.
+ * get_message_status, acknowledge. The shapes are documented in README.md.
+ *
+ * `list_messages` is the Remote Inbox by default (bot -> Remote): the answers
+ * are messages of their own, not a field on the request. `direction: "sent"`
+ * still lists the requests this device made, so changing the default does not
+ * hide what used to be the only view.
  *
  * `send_message` persists the row BEFORE it answers. The row is written once,
  * already in `queued` (the `accepted` state is the meaning of the answer, not a
@@ -24,10 +29,15 @@ import {
 } from "./core/idempotency.js";
 import {
   createMessageRecord,
+  decodeCursor,
   enqueue,
   expiresAt,
+  listMessage,
+  newMessageId,
   publicMessage,
   DEFAULT_TTL_SECONDS,
+  type MessageCursor,
+  type MessageDirection,
   type MessageRecord,
 } from "./core/messages.js";
 import { isTerminal } from "./core/state.js";
@@ -115,14 +125,31 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: "list_messages",
-    title: "List messages",
+    title: "List the Remote Inbox",
     description:
-      "Messages this device sent, oldest first, optionally narrowed by bot or by the message they answer.",
+      "The inbox: answers a bot sent to this device, oldest first. Each answer is its own message with reply_to (the request it answers), kind (reply / progress / error) and read (already acknowledged). direction: \"sent\" lists the requests this device made instead, with every reply of one request kept as a separate message, so several answers to one request are all returned. Acknowledge what you have processed; unread_only then shows what is left. next_cursor pages: pass it as cursor to continue, and null means the end. A cursor is opaque: do not parse or build one.",
     inputSchema: {
       type: "object",
       properties: {
-        bot_id: { type: "string" },
-        reply_to: { type: "string" },
+        direction: {
+          type: "string",
+          enum: ["received", "sent"],
+          description: "received (default) is the inbox; sent is the requests this device made.",
+        },
+        unread_only: {
+          type: "boolean",
+          description: "Only messages not acknowledged yet (received only).",
+        },
+        conversation: {
+          type: "string",
+          description:
+            "A message id: the thread it belongs to (the request and every answer to it).",
+        },
+        cursor: { type: "string", description: "next_cursor from the previous page." },
+        bot_id: {
+          type: "string",
+          description: "With direction: sent, only requests to this bot.",
+        },
         limit: { type: "number" },
       },
       additionalProperties: false,
@@ -131,7 +158,8 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "get_message",
     title: "Get one message",
-    description: "One message with its state, attempts, Orca message id and reply, if any.",
+    description:
+      "One message: a request with its state, attempts and acknowledgements, or an inbox answer with reply_to, kind and read.",
     inputSchema: {
       type: "object",
       properties: { message_id: { type: "string" } },
@@ -143,7 +171,19 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "get_message_status",
     title: "Get message status",
     description:
-      "Just the lifecycle of one message: accepted -> queued -> dispatching -> delivered -> reply_received, or failed / expired, plus which acknowledgement stage it reached.",
+      "The delivery lifecycle of one request: accepted -> queued -> dispatching -> delivered -> reply_received, or unknown / failed / expired, plus which acknowledgement stage it reached and whether any answer arrived. Requests only: an inbox message has no delivery state.",
+    inputSchema: {
+      type: "object",
+      properties: { message_id: { type: "string" } },
+      required: ["message_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "acknowledge",
+    title: "Acknowledge a message",
+    description:
+      "Mark one inbox message as processed, so unread_only stops returning it. Idempotent: acknowledging the same message twice succeeds and changes nothing the second time. Only received messages can be acknowledged; an unknown or out-of-scope message id is reported as not found.",
     inputSchema: {
       type: "object",
       properties: { message_id: { type: "string" } },
@@ -173,6 +213,8 @@ export async function callTool(
       return getMessage(args, ctx);
     case "get_message_status":
       return getMessageStatus(args, ctx);
+    case "acknowledge":
+      return acknowledge(args, ctx);
     default:
       return error("unknown_tool", `No tool named ${name}.`);
   }
@@ -362,13 +404,88 @@ function sendMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResul
 }
 
 function listMessages(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
-  const rows = ctx.store.listMessages({
+  const direction = parseDirection(args.direction);
+  if (!direction.ok) return direction.result;
+
+  const unreadOnly = args.unread_only === true;
+  if (unreadOnly && direction.value === "sent") {
+    return error(
+      "invalid_unread_only",
+      "unread_only applies to received messages; a request is never unread.",
+      400,
+    );
+  }
+
+  let conversation: string | undefined;
+  if (args.conversation !== undefined) {
+    if (typeof args.conversation !== "string" || !isMessageId(args.conversation)) {
+      return error("invalid_message_id", "conversation must be a message id (msg_...).", 400);
+    }
+    conversation = args.conversation;
+  }
+
+  let botId: string | undefined;
+  if (args.bot_id !== undefined) {
+    if (direction.value !== "sent") {
+      return error("invalid_bot_id", "bot_id narrows requests; pass direction: \"sent\".", 400);
+    }
+    if (typeof args.bot_id !== "string" || args.bot_id === "") {
+      return error("invalid_bot_id", "bot_id must be a bot UUID.", 400);
+    }
+    botId = args.bot_id;
+  }
+
+  let cursor: MessageCursor | undefined;
+  if (args.cursor !== undefined) {
+    const decoded = decodeCursor(args.cursor);
+    if (!decoded.ok) return error(decoded.code, decoded.message, 400);
+    cursor = decoded.cursor;
+  }
+
+  const thread = conversation ? conversationThread(ctx, conversation) : undefined;
+  if (thread && !thread.ok) return thread.result;
+
+  const page = ctx.store.listMessages({
     deviceId: ctx.principal.deviceId,
-    ...(typeof args.bot_id === "string" ? { botId: args.bot_id } : {}),
-    ...(typeof args.reply_to === "string" ? { replyTo: args.reply_to } : {}),
+    direction: direction.value,
+    ...(unreadOnly ? { unreadOnly: true } : {}),
+    ...(thread?.ok ? { conversationRoot: thread.root } : {}),
+    ...(botId ? { botId } : {}),
+    ...(cursor ? { cursor } : {}),
     limit: clampLimit(typeof args.limit === "number" ? args.limit : undefined),
   });
-  return ok({ messages: rows.map(publicMessage) });
+  const messages = page.records.map(listMessage);
+  return ok({ messages, next_cursor: page.nextCursor });
+}
+
+/**
+ * Resolve `conversation`: give it any message of a thread and it finds the
+ * root request, so a reply id and a request id select the same thread.
+ * A message outside this device's rows is refused like an unknown id (the tool
+ * must not become an existence oracle).
+ */
+function conversationThread(
+  ctx: ToolContext,
+  messageId: string,
+): { ok: true; root: string } | { ok: false; result: ToolResult } {
+  const record = ctx.store.getMessage(ctx.principal.deviceId, messageId);
+  if (!record) {
+    return { ok: false, result: error("message_not_found", "No such message for this device.", 404) };
+  }
+  return { ok: true, root: record.direction === "received" ? record.reply_to : record.id };
+}
+
+function parseDirection(
+  raw: unknown,
+): { ok: true; value: MessageDirection } | { ok: false; result: ToolResult } {
+  if (raw === undefined || raw === null) return { ok: true, value: "received" };
+  if (raw !== "received" && raw !== "sent") {
+    return {
+      ok: false,
+      result: error("invalid_direction", "direction must be \"received\" or \"sent\".", 400),
+    };
+  }
+  return { ok: true, value: raw };
 }
 
 function getMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
@@ -380,6 +497,14 @@ function getMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResult
 function getMessageStatus(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
   const found = loadOwnMessage(args, ctx);
   if (!found.ok) return found.result;
+  if (found.record.direction !== "sent") {
+    // A received message has no delivery state: its request owns that.
+    return error(
+      "message_not_a_request",
+      "get_message_status describes requests (direction: sent); use get_message or acknowledge for an inbox message.",
+      409,
+    );
+  }
   const record = found.record;
   return ok({
     message_id: record.id,
@@ -387,7 +512,7 @@ function getMessageStatus(args: Record<string, unknown>, ctx: ToolContext): Tool
     terminal: isTerminal(record.state),
     attempts: record.attempts,
     orca_message_id: record.orca_message_id ?? null,
-    has_reply: Boolean(record.reply),
+    has_reply: ctx.store.countReplies(record.device_id, record.id) > 0,
     last_error: record.last_error ?? null,
     acks: {
       router_at: record.acks.router_at,
@@ -397,6 +522,25 @@ function getMessageStatus(args: Record<string, unknown>, ctx: ToolContext): Tool
     updated_at: record.updated_at,
     expires_at: expiresAt(record, ctx.ttlSeconds ?? DEFAULT_TTL_SECONDS),
   });
+}
+
+/**
+ * `acknowledge`: the Remote side's record that it processed an inbox message.
+ * Writing `read: true` twice is the same state, so repeating the call is
+ * success — a retried MCP call must not fail.
+ */
+function acknowledge(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
+  const found = loadOwnMessage(args, ctx);
+  if (!found.ok) return found.result;
+  if (found.record.direction !== "received") {
+    return error(
+      "message_not_acknowledgeable",
+      "Only a received message can be acknowledged; a request has no unread state.",
+      409,
+    );
+  }
+  ctx.store.setMessageRead(ctx.principal.deviceId, found.record.id, true, ctx.now);
+  return ok({ message_id: found.record.id, read: true });
 }
 
 function loadOwnMessage(
@@ -431,10 +575,3 @@ function error(code: string, message: string, status = 400): ToolResult {
   return { isError: true, structured, text: JSON.stringify(structured) };
 }
 
-/** `msg_` + 12 hex chars, the same shape Orca prints for its own messages. */
-export function newMessageId(): string {
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `msg_${hex}`;
-}

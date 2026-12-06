@@ -71,7 +71,9 @@ describe("WebSocket hibernation", () => {
       expect((await callTool("get_message_status", { message_id: secondId })).orca_message_id).toBe(
         "msg_after_eviction",
       );
-      expect((await callTool("list_messages")).messages as unknown[]).toHaveLength(2);
+      expect(
+        (await callTool("list_messages", { direction: "sent" })).messages as unknown[],
+      ).toHaveLength(2);
     } finally {
       device.close();
       await device.closed;
@@ -99,7 +101,9 @@ describe("WebSocket hibernation", () => {
       });
       expect(replay.idempotent_replay).toBe(true);
       expect((replay.message as Record<string, unknown>).message_id).toBe(firstId);
-      expect((await callTool("list_messages")).messages as unknown[]).toHaveLength(1);
+      expect(
+        (await callTool("list_messages", { direction: "sent" })).messages as unknown[],
+      ).toHaveLength(1);
 
       const conflict = await callTool("send_message", {
         bot_id: BOT_DEVELOPER,

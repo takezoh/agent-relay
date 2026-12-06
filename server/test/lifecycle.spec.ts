@@ -117,7 +117,7 @@ describe("send_message: idempotency", () => {
       expect(secondMessage.message_id).toBe(firstMessage.message_id);
       expect(await messageRows()).toHaveLength(1);
 
-      const list = await callTool("list_messages");
+      const list = await callTool("list_messages", { direction: "sent" });
       expect(list.messages as unknown[]).toHaveLength(1);
     });
   });
@@ -202,6 +202,7 @@ describe("message lifecycle through the daemon", () => {
         type: "reply",
         request_id: messageId,
         orca_message_id: "msg_5d74b9d681cb",
+        kind: "reply",
         body: "LGTM",
         from_handle: "orca_session_id:aaa",
       });
@@ -209,19 +210,23 @@ describe("message lifecycle through the daemon", () => {
         (frame) => frame.type === "ack_recorded" && frame.state === "reply_received",
       );
       const final = await callTool("get_message", { message_id: messageId });
-      expect(final.message).toMatchObject({
-        state: "reply_received",
-        reply: {
-          orca_message_id: "msg_5d74b9d681cb",
-          body: "LGTM",
-          from_handle: "orca_session_id:aaa",
-        },
+      expect(final.message).toMatchObject({ state: "reply_received", direction: "sent" });
+      // The answer is its own message: the inbox holds it, the request does not.
+      expect(final.message).not.toHaveProperty("reply");
+      const inbox = (await callTool("list_messages")).messages as Record<string, unknown>[];
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]).toMatchObject({
+        direction: "received",
+        reply_to: messageId,
+        kind: "reply",
+        body: "LGTM",
+        read: false,
       });
       expect((await callTool("get_message_status", { message_id: messageId })).terminal).toBe(true);
     });
   });
 
-  it("refuses an out-of-order ACK and an early reply", async () => {
+  it("refuses an out-of-order ACK and a reply for a message it does not have", async () => {
     await withDevice(async (device) => {
       const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "hello" });
       const messageId = (sent.message as Record<string, unknown>).message_id as string;
@@ -238,13 +243,34 @@ describe("message lifecycle through the daemon", () => {
         "delivered",
       );
 
-      // A reply needs a delivered message on a *different* one; this one is
-      // already delivered, so use a second message still dispatching.
+      // A reply is only an answer to a request this device was given.
+      device.send({
+        type: "reply",
+        request_id: "msg_ffffffffffff",
+        orca_message_id: "msg_x",
+        body: "to nobody",
+      });
+      const unknown = await device.nextNewFrame((frame) => frame.type === "error");
+      expect(unknown.code).toBe("unknown_message");
+      expect((await callTool("list_messages")).messages as unknown[]).toHaveLength(0);
+
+      // A reply that beats its Orca ack is not an illegal transition: the ACK
+      // loss path leaves the request in dispatching, and the answer is still
+      // evidence that the message arrived (protocol/README, reply_received).
       const second = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "second" });
       const secondId = (second.message as Record<string, unknown>).message_id as string;
-      device.send({ type: "reply", request_id: secondId, orca_message_id: "msg_x", body: "early" });
-      const early = await device.nextNewFrame((frame) => frame.type === "error");
-      expect(early.code).toBe("illegal_transition");
+      device.send({
+        type: "reply",
+        request_id: secondId,
+        orca_message_id: "msg_x",
+        body: "answer before the ack",
+      });
+      await device.nextNewFrame(
+        (frame) => frame.type === "ack_recorded" && frame.state === "reply_received",
+      );
+      expect((await callTool("get_message_status", { message_id: secondId })).state).toBe(
+        "reply_received",
+      );
     });
   });
 
@@ -287,7 +313,7 @@ describe("message lifecycle through the daemon", () => {
 });
 
 describe("tool return shapes", () => {
-  it("returns the documented fields for all six tools", async () => {
+  it("returns the documented fields for all seven tools", async () => {
     await withDevice(async (device) => {
       const devices = await callTool("list_devices");
       expect(devices.status).toBe(200);
@@ -342,10 +368,10 @@ describe("tool return shapes", () => {
         "bot_name",
         "created_at",
         "device_id",
+        "direction",
         "last_error",
         "message_id",
         "orca_message_id",
-        "reply",
         "reply_to",
         "state",
         "subject",
@@ -353,9 +379,69 @@ describe("tool return shapes", () => {
       ]);
       await device.nextFrame((frame) => frame.type === "dispatch");
 
-      const list = await callTool("list_messages", { bot_id: BOT_DEVELOPER, limit: 5 });
-      expect(list.status).toBe(200);
-      expect(list.messages as unknown[]).toHaveLength(1);
+      // The inbox is empty until the bot answers; the request is still listable.
+      const empty = await callTool("list_messages");
+      expect(empty.status).toBe(200);
+      expect(empty.messages as unknown[]).toHaveLength(0);
+      expect(empty.next_cursor).toBeNull();
+      const sentList = await callTool("list_messages", {
+        direction: "sent",
+        bot_id: BOT_DEVELOPER,
+        limit: 5,
+      });
+      expect(sentList.status).toBe(200);
+      expect(sentList.messages as unknown[]).toHaveLength(1);
+      expect(Object.keys((sentList.messages as Record<string, unknown>[])[0]!).sort()).toEqual([
+        "body",
+        "created_at",
+        "direction",
+        "kind",
+        "message_id",
+        "read",
+        "reply_to",
+      ]);
+
+      device.send({
+        type: "reply",
+        request_id: message.message_id,
+        orca_message_id: "msg_5d74b9d681cb",
+        kind: "reply",
+        body: "shape answer",
+        from_handle: "orca_session_id:aaa",
+      });
+      await device.nextNewFrame(
+        (frame) => frame.type === "ack_recorded" && frame.state === "reply_received",
+      );
+      const inbox = await callTool("list_messages");
+      const item = (inbox.messages as Record<string, unknown>[])[0]!;
+      expect(Object.keys(item).sort()).toEqual([
+        "body",
+        "created_at",
+        "direction",
+        "kind",
+        "message_id",
+        "read",
+        "reply_to",
+      ]);
+      const got = await callTool("get_message", { message_id: item.message_id });
+      const inboxMessage = got.message as Record<string, unknown>;
+      expect(inboxMessage).toMatchObject({ read: false, reply_to: message.message_id, kind: "reply" });
+      expect(Object.keys(inboxMessage).sort()).toEqual([
+        "body",
+        "created_at",
+        "device_id",
+        "direction",
+        "from_handle",
+        "kind",
+        "message_id",
+        "orca_message_id",
+        "read",
+        "reply_to",
+        "updated_at",
+      ]);
+
+      const acked = await callTool("acknowledge", { message_id: item.message_id });
+      expect(acked).toMatchObject({ message_id: item.message_id, read: true });
 
       const status = await callTool("get_message_status", {
         message_id: message.message_id,

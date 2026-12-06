@@ -22,10 +22,11 @@ describe("MCP Streamable HTTP surface", () => {
     });
   });
 
-  it("lists the six tools with object input schemas", async () => {
+  it("lists the seven tools with object input schemas", async () => {
     const response = await mcp({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const tools = (response.body.result as { tools: Record<string, unknown>[] }).tools;
     expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "acknowledge",
       "get_message",
       "get_message_status",
       "list_bots",

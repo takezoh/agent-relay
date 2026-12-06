@@ -10,7 +10,15 @@
  */
 
 import type { BotRecord } from "./core/authorization.js";
-import type { MessageRecord, ReplyRecord } from "./core/messages.js";
+import {
+  encodeCursor,
+  isReplyKind,
+  type MessageCursor,
+  type MessageDirection,
+  type MessageRecord,
+  type ReceivedMessage,
+  type RequestMessage,
+} from "./core/messages.js";
 import { isMessageState } from "./core/state.js";
 import { clampLimit } from "./limits.js";
 
@@ -29,22 +37,45 @@ export interface DeviceRecord {
 
 export type SqlRow = Record<string, string | number | ArrayBuffer | null>;
 
+export interface MessageListQuery {
+  deviceId: string;
+  direction: MessageDirection;
+  /** Received messages only: skip the ones already acknowledged. */
+  unreadOnly?: boolean;
+  /** A request id (or one of its replies): the whole thread, request included. */
+  conversationRoot?: string;
+  /** Requests only: narrow to one bot. */
+  botId?: string;
+  /** Where the previous page ended. Pages are in insertion order (rowid). */
+  cursor?: MessageCursor;
+  limit?: number;
+}
+
+export interface MessagePage {
+  records: MessageRecord[];
+  /** The cursor of the last returned message, or null when the page is last. */
+  nextCursor: string | null;
+}
+
 export interface RelayStore {
   insertMessage(record: MessageRecord): "inserted" | "duplicate";
   getMessage(deviceId: string, messageId: string): MessageRecord | null;
-  findByIdempotencyKey(deviceId: string, key: string): MessageRecord | null;
-  updateMessage(record: MessageRecord): void;
-  listMessages(query: {
-    deviceId: string;
-    botId?: string;
-    replyTo?: string;
-    limit?: number;
-  }): MessageRecord[];
-  listQueued(deviceId: string, limit: number): MessageRecord[];
+  findByIdempotencyKey(deviceId: string, key: string): RequestMessage | null;
+  updateMessage(record: RequestMessage): void;
+  /**
+   * Mark one received message read (or unread). Returns false when the message
+   * is not in this device's rows. Idempotent: writing the same value again is
+   * not an error (that is what makes `acknowledge` repeatable).
+   */
+  setMessageRead(deviceId: string, messageId: string, read: boolean, now: string): boolean;
+  /** How many replies a request has (0 before the first answer). */
+  countReplies(deviceId: string, requestId: string): number;
+  listMessages(query: MessageListQuery): MessagePage;
+  listQueued(deviceId: string, limit: number): RequestMessage[];
   /** `dispatching` rows whose last activity is at or before `updatedBeforeIso` (ACK loss). */
-  listOverdueDispatching(updatedBeforeIso: string, limit: number): MessageRecord[];
+  listOverdueDispatching(updatedBeforeIso: string, limit: number): RequestMessage[];
   /** Non-terminal rows older than `createdBeforeIso`, for the expiry sweep. */
-  listExpirable(createdBeforeIso: string, limit: number): MessageRecord[];
+  listExpirable(createdBeforeIso: string, limit: number): RequestMessage[];
   getDevice(deviceId: string): DeviceRecord | null;
   listDevices(): DeviceRecord[];
   upsertDevice(record: DeviceRecord): void;
@@ -62,21 +93,28 @@ export interface RelayStore {
 }
 
 export const SCHEMA: readonly string[] = [
+  // One table, two directions. A request (`sent`) owns the delivery lifecycle;
+  // a reply (`received`) owns `reply_to` / `kind` / `read`. Keeping them in one
+  // table is what makes "the inbox" a query over messages instead of a field
+  // on the request (the old `reply` column could hold exactly one answer).
   `CREATE TABLE IF NOT EXISTS messages (
      id TEXT PRIMARY KEY,
      device_id TEXT NOT NULL,
-     bot_id TEXT NOT NULL,
+     direction TEXT NOT NULL,
+     bot_id TEXT,
      bot_name TEXT,
      subject TEXT,
      body TEXT NOT NULL,
      reply_to TEXT,
+     kind TEXT,
      idempotency_key TEXT,
-     state TEXT NOT NULL,
+     state TEXT,
      attempts INTEGER NOT NULL DEFAULT 0,
      orca_message_id TEXT,
      last_error TEXT,
-     reply_json TEXT,
-     router_at TEXT NOT NULL,
+     from_handle TEXT,
+     read INTEGER NOT NULL DEFAULT 0,
+     router_at TEXT,
      daemon_at TEXT,
      orca_at TEXT,
      created_at TEXT NOT NULL,
@@ -85,8 +123,10 @@ export const SCHEMA: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS messages_idem
      ON messages(device_id, idempotency_key)
      WHERE idempotency_key IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS messages_device_created
-     ON messages(device_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS messages_inbox
+     ON messages(device_id, direction, read, created_at, id)`,
+  `CREATE INDEX IF NOT EXISTS messages_thread
+     ON messages(device_id, reply_to, created_at, id)`,
   `CREATE INDEX IF NOT EXISTS messages_state
      ON messages(device_id, state, created_at)`,
   `CREATE TABLE IF NOT EXISTS devices (
@@ -112,30 +152,36 @@ export const SCHEMA: readonly string[] = [
 export function createSqlStore(sql: SqlStorage): RelayStore {
   return {
     insertMessage(record) {
+      const sent = record.direction === "sent" ? record : null;
+      const received = record.direction === "received" ? record : null;
       const rows = sql
         .exec<SqlRow>(
-          `INSERT INTO messages (id, device_id, bot_id, bot_name, subject, body, reply_to,
-             idempotency_key, state, attempts, orca_message_id, last_error, reply_json,
-             router_at, daemon_at, orca_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO messages (id, device_id, direction, bot_id, bot_name, subject, body,
+             reply_to, kind, idempotency_key, state, attempts, orca_message_id, last_error,
+             from_handle, read, router_at, daemon_at, orca_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT DO NOTHING
            RETURNING id`,
           record.id,
           record.device_id,
-          record.bot_id,
-          record.bot_name ?? null,
-          record.subject ?? null,
+          record.direction,
+          sent?.bot_id ?? null,
+          sent?.bot_name ?? null,
+          sent?.subject ?? null,
           record.body,
           record.reply_to ?? null,
-          record.idempotency_key ?? null,
-          record.state,
-          record.attempts,
+          received?.kind ?? null,
+          sent?.idempotency_key ?? null,
+          sent?.state ?? null,
+          sent?.attempts ?? 0,
           record.orca_message_id ?? null,
-          record.last_error ?? null,
-          record.reply ? JSON.stringify(record.reply) : null,
-          record.acks.router_at,
-          record.acks.daemon_at ?? null,
-          record.acks.orca_at ?? null,
+          sent?.last_error ?? null,
+          received?.from_handle ?? null,
+          // A request is never an unread inbox item; only a reply starts unread.
+          received ? (received.read ? 1 : 0) : 1,
+          sent?.acks.router_at ?? null,
+          sent?.acks.daemon_at ?? null,
+          sent?.acks.orca_at ?? null,
           record.created_at,
           record.updated_at,
         )
@@ -157,24 +203,26 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
     findByIdempotencyKey(deviceId, key) {
       const row = sql
         .exec<SqlRow>(
-          `SELECT * FROM messages WHERE device_id = ? AND idempotency_key = ?`,
+          `SELECT * FROM messages
+           WHERE device_id = ? AND idempotency_key = ? AND direction = 'sent'`,
           deviceId,
           key,
         )
         .toArray()[0];
-      return row ? rowToRecord(row) : null;
+      if (!row) return null;
+      const record = rowToRecord(row);
+      return record.direction === "sent" ? record : null;
     },
 
     updateMessage(record) {
       sql.exec(
         `UPDATE messages SET state = ?, attempts = ?, orca_message_id = ?, last_error = ?,
-           reply_json = ?, daemon_at = ?, orca_at = ?, updated_at = ?
-         WHERE id = ? AND device_id = ?`,
+           daemon_at = ?, orca_at = ?, updated_at = ?
+         WHERE id = ? AND device_id = ? AND direction = 'sent'`,
         record.state,
         record.attempts,
         record.orca_message_id ?? null,
         record.last_error ?? null,
-        record.reply ? JSON.stringify(record.reply) : null,
         record.acks.daemon_at ?? null,
         record.acks.orca_at ?? null,
         record.updated_at,
@@ -183,27 +231,71 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
       );
     },
 
+    setMessageRead(deviceId, messageId, read, now) {
+      const rows = sql
+        .exec<SqlRow>(
+          `UPDATE messages SET read = ?, updated_at = ?
+           WHERE id = ? AND device_id = ? AND direction = 'received'
+           RETURNING id`,
+          read ? 1 : 0,
+          now,
+          messageId,
+          deviceId,
+        )
+        .toArray();
+      return rows.length > 0;
+    },
+
+    countReplies(deviceId, requestId) {
+      const row = sql
+        .exec<SqlRow>(
+          `SELECT COUNT(*) AS n FROM messages
+           WHERE device_id = ? AND direction = 'received' AND reply_to = ?`,
+          deviceId,
+          requestId,
+        )
+        .toArray()[0];
+      return typeof row?.n === "number" ? row.n : 0;
+    },
+
     listMessages(query) {
-      const clauses = ["device_id = ?"];
-      const bindings: (string | number)[] = [query.deviceId];
+      const clauses = ["device_id = ?", "direction = ?"];
+      const bindings: (string | number)[] = [query.deviceId, query.direction];
+      if (query.unreadOnly) {
+        clauses.push("read = 0");
+      }
+      if (query.conversationRoot) {
+        clauses.push("(id = ? OR reply_to = ?)");
+        bindings.push(query.conversationRoot, query.conversationRoot);
+      }
       if (query.botId) {
         clauses.push("bot_id = ?");
         bindings.push(query.botId);
       }
-      if (query.replyTo) {
-        clauses.push("reply_to = ?");
-        bindings.push(query.replyTo);
+      if (query.cursor) {
+        // rowid is the insertion order and unique, so a page boundary can
+        // neither skip nor repeat a message (created_at ties are common: a
+        // request and its answer can share a millisecond).
+        clauses.push("rowid > ?");
+        bindings.push(query.cursor.seq);
       }
       const limit = clampLimit(query.limit);
+      // One extra row tells us whether another page exists.
       const rows = sql
         .exec<SqlRow>(
-          `SELECT * FROM messages WHERE ${clauses.join(" AND ")}
-           ORDER BY created_at DESC, id DESC LIMIT ?`,
+          `SELECT rowid AS seq, * FROM messages WHERE ${clauses.join(" AND ")}
+           ORDER BY rowid LIMIT ?`,
           ...bindings,
-          limit,
+          limit + 1,
         )
         .toArray();
-      return rows.reverse().map(rowToRecord);
+      const hasMore = rows.length > limit;
+      const page = hasMore ? rows.slice(0, limit) : rows;
+      const last = page[page.length - 1];
+      return {
+        records: page.map(rowToRecord),
+        nextCursor: hasMore && last ? encodeCursor({ seq: Number(last.seq) }) : null,
+      };
     },
 
     listQueued(deviceId, limit) {
@@ -215,7 +307,7 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
           Math.max(1, Math.trunc(limit)),
         )
         .toArray()
-        .map(rowToRecord);
+        .map(rowToRequest);
     },
 
     listExpirable(createdBeforeIso, limit) {
@@ -228,7 +320,7 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
           Math.max(1, Math.trunc(limit)),
         )
         .toArray()
-        .map(rowToRecord);
+        .map(rowToRequest);
     },
 
     listOverdueDispatching(updatedBeforeIso, limit) {
@@ -241,7 +333,7 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
           Math.max(1, Math.trunc(limit)),
         )
         .toArray()
-        .map(rowToRecord);
+        .map(rowToRequest);
     },
 
     getDevice(deviceId) {
@@ -349,13 +441,23 @@ function text(row: SqlRow, key: string): string | undefined {
 }
 
 function rowToRecord(row: SqlRow): MessageRecord {
+  return text(row, "direction") === "received" ? rowToReceived(row) : rowToRequest(row);
+}
+
+function rowToRequest(row: SqlRow): RequestMessage {
+  const direction = text(row, "direction");
+  if (direction !== "sent") {
+    throw new TypeError(`stored request has the wrong direction: ${String(direction)}`);
+  }
   const state = text(row, "state");
   if (!isMessageState(state)) {
     throw new TypeError(`stored message has an unknown state: ${String(state)}`);
   }
-  const record: MessageRecord = {
+  const read = Number(row.read) !== 0;
+  return {
     id: text(row, "id") ?? "",
     device_id: text(row, "device_id") ?? "",
+    direction: "sent",
     bot_id: text(row, "bot_id") ?? "",
     ...(text(row, "bot_name") ? { bot_name: text(row, "bot_name") } : {}),
     ...(text(row, "subject") ? { subject: text(row, "subject") } : {}),
@@ -364,25 +466,38 @@ function rowToRecord(row: SqlRow): MessageRecord {
     ...(text(row, "idempotency_key") ? { idempotency_key: text(row, "idempotency_key") } : {}),
     state,
     attempts: typeof row.attempts === "number" ? row.attempts : 0,
-    ...(orcaMessageId(text(row, "orca_message_id"))
-      ? { orca_message_id: text(row, "orca_message_id") }
-      : {}),
+    ...(text(row, "orca_message_id") ? { orca_message_id: text(row, "orca_message_id") } : {}),
     ...(text(row, "last_error") ? { last_error: text(row, "last_error") } : {}),
     acks: {
       router_at: text(row, "router_at") ?? "",
       ...(text(row, "daemon_at") ? { daemon_at: text(row, "daemon_at") } : {}),
       ...(text(row, "orca_at") ? { orca_at: text(row, "orca_at") } : {}),
     },
+    // Requests are not inbox items, so they are always "read" (no unread state).
+    read,
     created_at: text(row, "created_at") ?? "",
     updated_at: text(row, "updated_at") ?? "",
   };
-  const replyJson = text(row, "reply_json");
-  if (replyJson) record.reply = JSON.parse(replyJson) as ReplyRecord;
-  return record;
 }
 
-function orcaMessageId(value: string | undefined): boolean {
-  return typeof value === "string" && value !== "";
+function rowToReceived(row: SqlRow): ReceivedMessage {
+  const kind = text(row, "kind") ?? "reply";
+  if (!isReplyKind(kind)) {
+    throw new TypeError(`stored reply has an unknown kind: ${kind}`);
+  }
+  return {
+    id: text(row, "id") ?? "",
+    device_id: text(row, "device_id") ?? "",
+    direction: "received",
+    reply_to: text(row, "reply_to") ?? "",
+    kind,
+    body: text(row, "body") ?? "",
+    read: Number(row.read) !== 0,
+    ...(text(row, "orca_message_id") ? { orca_message_id: text(row, "orca_message_id") } : {}),
+    ...(text(row, "from_handle") ? { from_handle: text(row, "from_handle") } : {}),
+    created_at: text(row, "created_at") ?? "",
+    updated_at: text(row, "updated_at") ?? "",
+  };
 }
 
 function rowToDevice(row: SqlRow): DeviceRecord {

@@ -14,7 +14,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 import { clampObservedAt, type RefreshOutcome } from "./core/discovery.js";
-import { applyAck, applyNack } from "./core/messages.js";
+import { applyAck, applyNack, createReceivedMessage } from "./core/messages.js";
 import {
   DEFAULT_ACK_TIMEOUT_SECONDS,
   DEFAULT_DISPATCH_BATCH,
@@ -28,7 +28,9 @@ import {
   markReplyReceived,
   markRetry,
   markUnknown,
+  newMessageId,
   type MessageRecord,
+  type RequestMessage,
 } from "./core/messages.js";
 import { MessageTransitionError } from "./core/state.js";
 import type { BotRecord, Principal } from "./core/authorization.js";
@@ -299,7 +301,7 @@ export class MessageRouter extends DurableObject<Env> {
           return;
 
         case "ack": {
-          const record = this.store.getMessage(attachment.deviceId, frame.message_id);
+          const record = requestFor(this.store, attachment.deviceId, frame.message_id);
           if (!record) {
             send(ws, { type: "error", code: "unknown_message", message: frame.message_id });
             return;
@@ -320,7 +322,7 @@ export class MessageRouter extends DurableObject<Env> {
         }
 
         case "nack": {
-          const record = this.store.getMessage(attachment.deviceId, frame.message_id);
+          const record = requestFor(this.store, attachment.deviceId, frame.message_id);
           if (!record) {
             send(ws, { type: "error", code: "unknown_message", message: frame.message_id });
             return;
@@ -343,19 +345,28 @@ export class MessageRouter extends DurableObject<Env> {
         }
 
         case "reply": {
-          const record = this.store.getMessage(attachment.deviceId, frame.request_id);
-          if (!record) {
+          const request = this.store.getMessage(attachment.deviceId, frame.request_id);
+          if (!request || request.direction !== "sent") {
             send(ws, { type: "error", code: "unknown_message", message: frame.request_id });
             return;
           }
-          const next = markReplyReceived(record, {
-            orca_message_id: frame.orca_message_id,
+          // The answer is a message of its own: one request gets as many as the
+          // bot sends (answer, progress, error). Only the FIRST one moves the
+          // request; later ones must not look like an illegal transition.
+          const next =
+            request.state === "reply_received" ? request : markReplyReceived(request, now);
+          const received = createReceivedMessage({
+            id: newMessageId(),
+            deviceId: attachment.deviceId,
+            replyTo: request.id,
+            kind: frame.kind,
             body: frame.body,
-            from_handle: frame.from_handle,
-            received_at: now,
+            ...(frame.orca_message_id ? { orcaMessageId: frame.orca_message_id } : {}),
+            ...(frame.from_handle ? { fromHandle: frame.from_handle } : {}),
             now,
           });
-          this.store.updateMessage(next);
+          this.store.insertMessage(received);
+          if (next !== request) this.store.updateMessage(next);
           send(ws, {
             type: "ack_recorded",
             stage: "orca",
@@ -537,6 +548,12 @@ function principalFromHeaders(headers: Headers): Principal | null {
     clientId,
     via: via === "stub" ? "stub" : "access-jwt",
   };
+}
+
+/** The request behind an id, or null when the id is unknown or an inbox message. */
+function requestFor(store: RelayStore, deviceId: string, messageId: string): RequestMessage | null {
+  const record = store.getMessage(deviceId, messageId);
+  return record && record.direction === "sent" ? record : null;
 }
 
 function botRecords(deviceId: string, bots: readonly BotSnapshot[]): BotRecord[] {

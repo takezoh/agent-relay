@@ -64,6 +64,92 @@ fixture の中身はそのままフレーム 1 つ（JSON オブジェクト）�
 （`server/src/core/idempotency.ts` の `MESSAGE_ID_PATTERN`）。Daemon は受け取った
 値をそのまま返す。
 
+## messages（依頼と返信）
+
+`messages` は 1 つの表で、**依頼（`direction: "sent"`）**と**返信（`direction: "received"`）**の
+両方を持つ。返信は依頼の `reply` フィールドに埋め込まない: 返信は独立した `message_id` を
+持つメッセージである（handoff §10 の `reply_received (independent message)`、C-5）。
+
+```text
+依頼 msg_A (sent)                返信 msg_B (received)          返信 msg_C (received)
+  bot_id, state, attempts          reply_to = msg_A               reply_to = msg_A
+  reply_to = null（依頼への返信なら msg_X）  kind = reply           kind = progress
+  state: queued → dispatching       read = false                   read = false
+       → delivered → reply_received
+```
+
+| 列 | 依頼（sent） | 返信（received） |
+|---|---|---|
+| `id` | `msg_` + 16 進 12 文字 | 同じ（router が発行する。Orca の messageId とは別） |
+| `direction` | `sent` | `received` |
+| `reply_to` | この依頼が返信している相手（任意） | **この返信が答える依頼の id**（必須） |
+| `kind` | なし（`null`） | `reply` / `progress` / `error`（`reply` フレームの `kind`、既定 `reply`） |
+| `body` | 依頼本文 | 返信本文 |
+| `state` / `attempts` / `acks` | 配送の状態機械（下記） | なし（答えた依頼が持つ） |
+| `read` | なし（依頼は未読にならない） | `false` で作られ、`acknowledge` で `true` |
+| `orca_message_id` | CLI が返した依頼の id | 分かれば返信自身の Orca messageId |
+| `created_at` / `updated_at` | 受け付けた時刻 | 受け取った時刻 |
+
+- **1 依頼 : N 返信**。同じ `reply_to` に何通でも入る（回答・進捗・エラー）。2 通目以降が
+  `illegal_transition` になることはない（旧実装は 1 依頼 1 返信だった）。
+- 依頼の状態は**最初の返信**で `reply_received` になり、以降の返信では変わらない。
+  `reply_received` は「少なくとも 1 通の返信が届いた」の意味で、返信の本文は持たない
+  （本文は返信メッセージを `list_messages` / `get_message` で読む）。
+- 返信は依頼が届いた証拠でもあるので、`unknown` / `failed` / `expired` の依頼も
+  `reply_received` へ進める（`TRANSITIONS` の差分）。ただし `accepted` / `queued` は
+  配送していないので返信を受けない（`illegal_transition`）。
+- 依頼が見えない `request_id` の返信は `unknown_message` で捨てる（行は作らない）。
+- Bot からの自発通知（`reply_to` の無い送信）は**未対応**。返信は常に既存の依頼に紐づく。
+
+### `list_messages`（Remote Inbox）
+
+既定は **Remote Inbox（Bot → Remote）**。`direction: "sent"` で従来どおり「この Device が
+送った依頼」も取れる（既定の変更で見えなくなるものを残すため）。
+
+| 引数 | 既定 | 意味 |
+|---|---|---|
+| `direction` | `"received"` | `received` = Inbox、`sent` = 自分が送った依頼。それ以外は `invalid_direction` |
+| `unread_only` | `false` | `read = false` の返信だけ。`direction: "sent"` と併用すると `invalid_unread_only`（依頼は未読にならない） |
+| `conversation` | なし | メッセージ id。そのメッセージが属するスレッド（依頼と、その依頼への全返信）に絞る。返信の id を渡しても依頼 id を渡しても同じスレッドになる。見えない id は `message_not_found` |
+| `cursor` | なし | 前ページの `next_cursor`。それ以外は `invalid_cursor` |
+| `bot_id` | なし | `direction: "sent"` のときだけ依頼を Bot で絞る（`received` と併用すると `invalid_bot_id`） |
+| `limit` | 20（上限 100） | 1 ページの件数 |
+
+返すのは `messages[]`（各項目は `message_id`, `direction`, `reply_to`, `kind`, `body`,
+`created_at`, `read`）と `next_cursor`（続きが無ければ `null`）。依頼の項目は `kind` と
+`read` が `null`（未読の概念が無い）。**配送状態は `list_messages` の項目に含めない**:
+依頼の状態は `get_message_status`、1 通の全文は `get_message` で読む。
+
+`cursor` の形式と順序:
+
+- 形式: 不透明な文字列（base64url）。クライアントは組み立てず、返ってきた値をそのまま渡す。
+- 順序: **挿入順（SQLite の rowid）昇順**。`created_at` はミリ秒精度で依頼と返信が同じ値を
+  取りうるので、時刻では位置を決めない。メッセージは削除しないので位置は安定し、ページの
+  境界で取りこぼしも重複も起きない。
+- 不正値（別のルーターが発行した値、改変された値、数値でない値）は `invalid_cursor`（400）。
+  推測して先頭から返し直すことはしない。
+
+### `acknowledge`
+
+`acknowledge(message_id)` は受信メッセージを `read: true` にする（handoff §5 の「Remote 側の
+処理済み記録」）。
+
+- **冪等**: 同じ `message_id` を 2 回呼んでも成功し、2 回目は何も変えない。応答は常に
+  `{message_id, read: true}`。
+- 認可: 既存 principal の可視範囲（現在は自分の device の行）だけ。範囲外の id、存在しない
+  id は同じ `message_not_found`（404）で、存在を漏らさない。依頼の id は
+  `message_not_acknowledgeable`（409）。
+- 未読の正はこの `read` で、通知手段（ポーリング・wake-up）を変えても失われない。
+
+### `get_message` / `get_message_status`
+
+- `get_message` は 1 通の全文。受信メッセージなら `read` と `reply_to`（と `kind` /
+  `from_handle`）を返し、依頼なら `state` / `attempts` / `acks` を返す。**`reply` フィールドは
+  無い**（返信は別メッセージ）。
+- `get_message_status` の意味は依頼メッセージに対して従来どおり（`state` / `terminal` /
+  `attempts` / `acks` / `has_reply`）。`has_reply` は「返信が 1 通以上ある」。受信メッセージを
+  渡すと `message_not_a_request`（409）: 配送状態を持つのは依頼だけ。
+
 ## Bot snapshot の観測時刻（`observed_at`）
 
 Bot 一覧の snapshot は「いつ観測したか」と一緒に device 単位で保持する
@@ -285,8 +371,8 @@ cd server && npm test && npm run typecheck
 
 ## この契約に含めないもの（Step 8 の別 change）
 
-`acknowledge` / `unread_only` / `cursor` / 返信の独立メッセージ化、
-Remote principal と Device の認可分離、非互換 protocol 版の拒否方針。
+Remote principal と Device の認可分離（Phase 3。認可は現行の device principal のまま）、
+非互換 protocol 版の拒否方針、Bot からの自発通知（`reply_to` の無い送信）。
 いずれも schema を先に更新してから両実装を直す。
 
 **周期更新は未決**（今は接続時と明示的な再取得のみ）。足すときは `stale` の TTL と周期の関係を

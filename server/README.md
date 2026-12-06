@@ -14,14 +14,14 @@ src/
   index.ts         fetch 入口: ルーティング → 認証 → MessageRouter DO へ委譲
   access-jwt.ts    Cloudflare Access JWT の検証（JWKS / RS256 / iss / aud / exp）
   mcp.ts           MCP Streamable HTTP の JSON-RPC（initialize / tools/list / tools/call）
-  tools.ts         6 Tool の契約と実装（永続化 → 応答の順序を含む）
+  tools.ts         7 Tool の契約と実装（永続化 → 応答の順序を含む）
   durable-object.ts MessageRouter: SQLite、WS Hibernation、dispatch、alarm
   protocol.ts      Daemon ↔ Router のフレーム型とパーサ（境界の検証）
   store.ts         SQL（メッセージ・device・bot スナップショット）
   limits.ts        一覧の件数上限
   core/            純関数（テストの主対象）
     state.ts       状態遷移の定義と拒否
-    messages.ts    レコード、3 種の ACK、配送・返信・失効
+    messages.ts    依頼と返信のレコード、3 種の ACK、配送・失効、cursor
     idempotency.ts 引数検証、冪等キーの判定
     authorization.ts principal と可視範囲、宛先解決
     auth.ts        Device 認証（既定は拒否）
@@ -34,23 +34,25 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
 
 ## Tool の契約
 
-`tools/list` は 6 つを返す。引数はすべて `additionalProperties: false`。
+`tools/list` は 7 つを返す。引数はすべて `additionalProperties: false`。
 
 | Tool | 引数 | 返すもの |
 |---|---|---|
 | `list_devices` | なし | `devices[]`: `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`, `stale`, `stale_reasons`, `last_refresh_error` |
 | `list_bots` | `device_id`(任意), `refresh`(任意) | `device_id`（要求された値、未指定なら null）, `bots[]`: `device_id`, `bot_id`(Orca の UUID), `name`, `specialty`, `paused`, `observed_at`, `stale`（`paused` でも配送は可能）, `devices[]`: `list_devices` と同じ形 |
 | `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`, `accepted: true`, `idempotent_replay` |
-| `list_messages` | `bot_id`, `reply_to`, `limit` | `messages[]`（古い順） |
+| `list_messages` | `direction`(任意), `unread_only`(任意), `conversation`(任意), `cursor`(任意), `bot_id`(任意), `limit`(任意) | `messages[]`（挿入順）と `next_cursor`（最後なら null） |
 | `get_message` | `message_id`(必須) | `message` |
 | `get_message_status` | `message_id`(必須) | `message_id`, `state`（`unknown` を含む）, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `acks`, `updated_at`, `expires_at` |
+| `acknowledge` | `message_id`(必須) | `message_id`, `read: true`（冪等） |
 
-`message`:
+`message`（依頼 = `direction: "sent"`）:
 
 ```json
 {
   "message_id": "msg_0123456789ab",
   "device_id": "stub:client-id",
+  "direction": "sent",
   "bot_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
   "bot_name": "Developer",
   "subject": "CI is red",
@@ -59,7 +61,6 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
   "state": "queued",
   "attempts": 0,
   "orca_message_id": null,
-  "reply": null,
   "acks": { "router_at": "2026-12-06T00:00:00.000Z", "daemon_at": null, "orca_at": null },
   "last_error": null,
   "created_at": "2026-12-06T00:00:00.000Z",
@@ -67,8 +68,32 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
 }
 ```
 
-`reply` は返信が届いたときだけ `{orca_message_id, body, from_handle, received_at}`。
-`reply_to` は「このメッセージはこのメッセージへの返信」を表す `msg_...`。
+`message`（返信 = `direction: "received"`）:
+
+```json
+{
+  "message_id": "msg_7f3a91c4d2e8",
+  "device_id": "stub:client-id",
+  "direction": "received",
+  "reply_to": "msg_0123456789ab",
+  "kind": "reply",
+  "body": "LGTM",
+  "read": false,
+  "orca_message_id": "msg_5d74b9d681cb",
+  "from_handle": "orca_session_id:aaa",
+  "created_at": "2026-12-06T00:04:00.000Z",
+  "updated_at": "2026-12-06T00:04:00.000Z"
+}
+```
+
+**`reply` フィールドは無い。** 返信は `reply_to` で依頼に紐づく独立したメッセージで、
+1 依頼に何通でも入る（回答・進捗・エラー）。`list_messages` の項目はもっと小さく、
+`message_id` / `direction` / `reply_to` / `kind` / `body` / `created_at` / `read` だけを返す
+（依頼なら `kind` と `read` は null。配送状態は `get_message_status` で読む）。
+
+契約の正は `protocol/README.md` の「messages（依頼と返信）」。`cursor` は不透明な
+base64url で、順序は挿入順（`created_at` は同じミリ秒を取りうるので位置に使わない）。
+不正な `cursor` は `invalid_cursor`。
 
 エラーは MCP の `isError: true` の結果で返る（JSON-RPC の error にはしない）。
 
@@ -78,7 +103,9 @@ env.d.ts           Env の型（secret はすべて optional＝未設定でも�
 
 主なコード: `invalid_bot_id` / `empty_body` / `body_too_large` / `invalid_idempotency_key` /
 `unknown_bot`(404) / `device_not_visible`(403) / `idempotency_conflict`(409) /
-`message_not_found`(404) / `storage_error`(503) / `unknown_tool`。
+`message_not_found`(404) / `invalid_direction` / `invalid_unread_only` / `invalid_cursor` /
+`message_not_a_request`(409) / `message_not_acknowledgeable`(409) / `storage_error`(503) /
+`unknown_tool`。
 
 ### 永続化してから応答する
 
@@ -111,10 +138,15 @@ accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ re
 - `dispatching`: `dispatch` フレームを送った（`attempts += 1`）
 - `delivered`: Daemon が `orca orchestration send` の receipt（Orca の messageId）を返した＝**Bot が持った**
   （設計 F6。Bot の処理完了ではない）
-- `reply_received`: `requestId` = 送った messageId の返信が届いた（設計 F4 / F9）
+- `reply_received`: `requestId` = 送った messageId の**最初の**返信が届いた（設計 F4 / F9）。
+  返信は独立したメッセージ（`direction: "received"`）で、2 通目以降はこの状態を変えない
 - `unknown`: 届いたか分からない（nack `unknown_outcome`、または ACK が来ないまま試行上限）。
   自動では再送しない。`reply_received` にだけ進める
-- `failed` / `expired`: 試行上限（既定 5）／期限（`expires_at`、TTL 既定 24h、alarm で判定）
+- `failed` / `expired`: 試行上限（既定 5）／期限（`expires_at`、TTL 既定 24h、alarm で判定）。
+  どちらも返信だけは受ける（返信は「届いた」証拠であり、再送はしない）
+
+`TRANSITIONS` の `reply_received` は `dispatching` / `delivered` / `unknown` / `failed` /
+`expired` から入れる。`accepted` / `queued` からは入らない（配送していないので返信が来ない）。
 
 nack は `code` で分類する（`reason` は `last_error` に残すだけ。契約は `protocol/README.md`）。
 
@@ -179,7 +211,7 @@ Cloudflare のアカウントもデプロイも要らない（workerd は `@clou
 ```sh
 cd server
 npm install
-npm test              # = vitest run（132 tests / 15 files）
+npm test              # = vitest run（149 tests / 16 files）
 npm run typecheck     # = tsc --noEmit
 npm run dev           # = wrangler dev --local（ローカルのみ。デプロイしない）
 ```
@@ -195,7 +227,8 @@ npm run dev           # = wrangler dev --local（ローカルのみ。デプロ�
 | (d) Hibernation 越しの再接続と state 保持 | `test/hibernation.spec.ts`（`evictDurableObject` + 同じ socket で再開） |
 | (e) 認証の拒否と許可 | `test/core-auth.spec.ts`、`test/auth-jwt.spec.ts`（JWKS を騙して RS256 署名を実検証、iss/aud/exp/改竄） |
 | (f) device ごとの可視範囲 | `test/visibility.spec.ts`（2 device で list_bots / list_messages / get_message / send_message） |
-| (g) 6 Tool の戻り値の形 | `test/lifecycle.spec.ts`、`test/mcp.spec.ts` |
+| (g) 7 Tool の戻り値の形 | `test/lifecycle.spec.ts`、`test/mcp.spec.ts` |
+| Remote Inbox（返信の独立メッセージ化・1 依頼 N 返信・cursor・未読・acknowledge） | `test/inbox.spec.ts` |
 | (h) bot snapshot の観測時刻・`stale`・再取得 | `test/discovery.spec.ts`、`test/core-discovery.spec.ts` |
 | 再送・失効（alarm） | `test/recovery.spec.ts`（nack の code 分類、ACK loss の再送、`unknown` での停止、TTL） |
 
@@ -282,10 +315,11 @@ secret（`wrangler secret put`、リポジトリに書かない）:
    バイナリは `@cloudflare/workerd-linux-64` で配られるためテストは動く。
 7. **`deactivate()` を忘れた `fetchMock` 相当の差し替えはテストを汚す。** 上の 4 の方法では
    `afterEach` で必ず元の `fetch` に戻す。
-8. **`bots` テーブルの形を変えたらローカルの SQL 状態は作り直す。** `seen_at` を
-   `devices.bots_observed_at`（snapshot 単位）へ移したので、`wrangler dev --local` の
-   既存状態は `CREATE TABLE IF NOT EXISTS` では移行されない（未デプロイなので migration は
-   持たない。`.wrangler/state` を消して作り直す）。
+8. **`bots` / `messages` テーブルの形を変えたらローカルの SQL 状態は作り直す。** `seen_at` を
+   `devices.bots_observed_at`（snapshot 単位）へ移したときと、`messages` を
+   「依頼と返信の 2 方向 + `read`」に作り直したとき（Step 8 batch 2b）が該当する。
+   `wrangler dev --local` の既存状態は `CREATE TABLE IF NOT EXISTS` では移行されない
+   （未デプロイなので migration は持たない。`.wrangler/state` を消して作り直す）。
 
 ## 設計書からの逸脱と理由
 
@@ -309,6 +343,8 @@ secret（`wrangler secret put`、リポジトリに書かない）:
 - OAuth 2.1 のメタデータ・動的クライアント登録（`workers-oauth-provider`）— クライアント側の前提が未確認。
 - SSE / サーバ主導の通知（wake-up）。
 - アカウント横断の可視範囲、複数 device の束ね方。
+- Bot からの自発通知（`reply_to` の無い送信）。返信は常に既存の依頼に紐づくので、
+  Inbox に入るのは依頼への返信だけ（`protocol/README.md` に未対応と明記）。
 - `wrangler dev --local` を落として再起動する越しの永続化確認（DO の SQL は
   `evictDurableObject` と `reset()` で検証済み。プロセス再起動は V2 の検証記録を参照）。
 - ACK が来ないまま socket が落ちた `dispatching` の回収は alarm で行う（`RELAY_ACK_TIMEOUT_SECONDS`

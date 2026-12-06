@@ -1,11 +1,19 @@
 /**
  * Message state machine. Pure: no I/O, no clock, no ids.
  *
+ * This graph describes a request (Remote -> bot). A reply is its own message
+ * (`direction: "received"`) and has no delivery state of its own.
+ *
  *   accepted -> queued -> dispatching -> delivered -> reply_received
  *        \         \           \  ^          \
  *         \         \           v  |(retry)   \
  *          \         \        queued            \
  *           `---------`----------`-------`-------`--> unknown / failed / expired
+ *
+ * `reply_received` is reachable from every state a dispatched message can be
+ * in: a reply is evidence that the message arrived, so it resolves `unknown`,
+ * `failed` and `expired` too. Only the first reply moves the request; later
+ * replies are new messages and do not transition it again.
  */
 
 export const MESSAGE_STATES = [
@@ -45,14 +53,15 @@ export const TRANSITIONS: Readonly<Record<MessageState, readonly MessageState[]>
   // dispatching -> queued is the retry path when the daemon NACKs or the
   // socket dies between the frame and the ACK. dispatching -> unknown is the
   // path where nobody knows whether the message left (protocol/README).
-  dispatching: ["delivered", "queued", "unknown", "failed", "expired"],
+  // dispatching -> reply_received is a reply that beat its Orca ack (ACK loss).
+  dispatching: ["delivered", "queued", "unknown", "failed", "expired", "reply_received"],
   delivered: ["reply_received", "failed", "expired"],
   // A reply is evidence that the message arrived, so it may resolve an
-  // unknown outcome. Nothing else leaves `unknown`: it is never resent.
+  // unknown outcome, a refusal and an expiry. Nothing else leaves them.
   unknown: ["reply_received"],
   reply_received: [],
-  failed: [],
-  expired: [],
+  failed: ["reply_received"],
+  expired: ["reply_received"],
 };
 
 export class MessageTransitionError extends Error {

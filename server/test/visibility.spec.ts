@@ -61,8 +61,9 @@ describe("per-device visibility", () => {
       );
 
       // Messages are invisible across devices, by list and by id.
-      const listB = (await callTool("list_messages", {}, deviceBOptions))
-        .messages as Record<string, unknown>[];
+      const listB = (
+        await callTool("list_messages", { direction: "sent" }, deviceBOptions)
+      ).messages as Record<string, unknown>[];
       expect(listB.map((message) => message.message_id)).toEqual([messageB]);
       expect(
         (await callTool("get_message", { message_id: messageA }, deviceBOptions)).error,
@@ -97,7 +98,7 @@ describe("per-device visibility", () => {
       expect(sent.accepted).toBe(true);
       expect((sent.message as Record<string, unknown>).device_id).toBe(deviceIdFor());
       expect(
-        (await callTool("list_messages")).messages as Record<string, unknown>[],
+        (await callTool("list_messages", { direction: "sent" })).messages as Record<string, unknown>[],
       ).toHaveLength(1);
     } finally {
       device.close();
