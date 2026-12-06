@@ -24,8 +24,8 @@ type toolRegistrar struct {
 	name   string
 	logf   func(format string, args ...any)
 
-	mu         sync.Mutex
-	registered map[string]bool // by bot id
+	mu      sync.Mutex
+	claimed map[string]struct{} // in-flight and completed registrations by bot id
 }
 
 // newToolRegistrar builds a registrar for one Local MCP endpoint.
@@ -39,11 +39,11 @@ func newToolRegistrar(ensure func(context.Context, string, string) error, toolUR
 		toolName = orca.DefaultToolName
 	}
 	return &toolRegistrar{
-		ensure:     ensure,
-		url:        toolURL,
-		name:       toolName,
-		logf:       logf,
-		registered: map[string]bool{},
+		ensure:  ensure,
+		url:     toolURL,
+		name:    toolName,
+		logf:    logf,
+		claimed: map[string]struct{}{},
 	}
 }
 
@@ -60,17 +60,17 @@ func (r *toolRegistrar) Ensure(ctx context.Context, bots []orca.Bot) {
 		if strings.TrimSpace(bot.Name) == "" || strings.TrimSpace(bot.ID) == "" {
 			continue
 		}
-		if r.done(bot.ID) {
+		if !r.claim(bot.ID) {
 			continue
 		}
 		if err := r.ensure(ctx, bot.Name, r.url); err != nil {
+			r.release(bot.ID)
 			failed = append(failed, bot.Name)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		r.mark(bot.ID)
 		r.logf("tool %s registered with %s", r.name, bot.Name)
 	}
 	if len(failed) > 0 {
@@ -79,14 +79,18 @@ func (r *toolRegistrar) Ensure(ctx context.Context, bots []orca.Bot) {
 	}
 }
 
-func (r *toolRegistrar) done(botID string) bool {
+func (r *toolRegistrar) claim(botID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.registered[botID]
+	if _, exists := r.claimed[botID]; exists {
+		return false
+	}
+	r.claimed[botID] = struct{}{}
+	return true
 }
 
-func (r *toolRegistrar) mark(botID string) {
+func (r *toolRegistrar) release(botID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.registered[botID] = true
+	delete(r.claimed, botID)
 }

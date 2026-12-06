@@ -52,7 +52,9 @@ daemon/
 | `--orca` | `ORCA_BIN` | Orca CLI の実体 | `orca` |
 | `--orca-on` | `AGENT_RELAY_ORCA_ON` | Bot が居る Orca サーバー（`orca orchestration send --on` に渡す）。空なら自動解決 | なし |
 | `--self-bot-id` | `AGENT_RELAY_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` | なし |
-| `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Daemon が名乗る Orca terminal handle。`--from` に使い、設定したときだけ mailbox ポーリング（opt-in のフォールバック）を有効にする | なし |
+| `--orca-from` | `AGENT_RELAY_ORCA_FROM` | 配送時に `--from` に渡す Orca handle | なし |
+| `--orca-mailbox` | `AGENT_RELAY_ORCA_MAILBOX` | フォールバックでポーリングする Orca terminal handle | なし |
+| `--sanitize-orca-env` | なし | Orca CLI の子プロセスから継承したセッション変数を取り除く | off |
 | `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（ループバックのみ） | `127.0.0.1:8765` |
 | `--tool-name` | `AGENT_RELAY_MCP_TOOL_NAME` | Bot に登録する MCP サーバー名（`-` 不可） | `agent_relay` |
 | `--send-type` | `AGENT_RELAY_SEND_TYPE` | `orca orchestration send` の `--type`（値を解釈しない。dry-run にも出す） | `question` |
@@ -65,6 +67,10 @@ daemon/
 | `--dry-run` | なし | CLI を起動せず argv を stderr に出す | off |
 | `--register-tools` | なし | 起動時と Bot 発見のたびに `orca bot tools add` で Local MCP tool を登録する（冪等） | **on** |
 | `--outbox-limit` | なし | outbox に残すメッセージ数 | 2000 |
+
+従来 `--orca-from` で送信元と mailbox を兼ねていた構成では、両方のフラグに同じハンドルを指定してください。
+既定では Orca CLI は親プロセスの環境を継承します。`--sanitize-orca-env` を指定した場合、配送で
+`consumer_fenced` が返ると `ORCA_*` をすべて取り除いて一度だけ再試行します。
 
 ### `ORCA_BIN` は Orca CLI を指す（デスクトップアプリではない）
 
@@ -332,7 +338,7 @@ received ──▶ sending ──▶ delivered ──▶ reply_received
   [agent-relay] To reply, call mcp__agent_relay__send_message with reply_to="msg_…" and your answer in content.
   ```
 
-  返信はこの tool が主経路で、mailbox は `--orca-from` を明示したときだけ動く opt-in の
+  返信はこの tool が主経路で、mailbox は `--orca-mailbox` を明示したときだけ動く opt-in の
   フォールバック（端末に紐づくため常設では使わない）。
 - tool の登録は daemon の責任（`--register-tools`、既定 on）。起動時と hello /
   `bots_refresh` の snapshot ごとに、まだ登録していない Bot にだけ `orca bot tools add`
@@ -442,7 +448,7 @@ Node 版から増えたもの: Local MCP サーバー、ファイル永続の ou
 - **Bot からの実呼び出し**: `orca bot tools add <url> --name agent_relay --bot <name>`
   と Bot からの `send_message` は未実施（他の Bot を起こさない約束のため）。
   `--register-tools` は既定 on になったが、実 Bot への登録はオーナーの了承後に行う。
-- **mailbox フォールバック**: `--orca-from` に渡す terminal handle の用意（その handle を
+- **mailbox フォールバック**: `--orca-mailbox` に渡す terminal handle の用意（その handle を
   持つ端末でしか `orca orchestration check --terminal` は実行できない）。常設では使わない。
 - **Bot 増減の反映**: 再接続時の `hello` と、Worker からの `bots_refresh` 要求に答えるとき
   （`bots_snapshot` / `bots_refresh_failed`）に snapshot を送る。周期更新は無い。

@@ -114,3 +114,39 @@ func TestToolRegistrarSkipsIncompleteBotRows(t *testing.T) {
 		t.Fatalf("an incomplete row is skipped, not warned about: %v", logs)
 	}
 }
+
+func TestToolRegistrarOnlyAddsOnceDuringOverlappingSnapshots(t *testing.T) {
+	o := fake.NewOrca("")
+	bots := []orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}}
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	ensure := o.CLI().EnsureTool
+	registrar := newToolRegistrar(func(ctx context.Context, name, url string) error {
+		started <- struct{}{}
+		<-release
+		return ensure(ctx, name, url)
+	}, toolURL, "agent_relay", nil)
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		registrar.Ensure(context.Background(), bots)
+	}()
+	<-started
+
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		registrar.Ensure(context.Background(), bots)
+	}()
+	select {
+	case <-started:
+		t.Error("overlapping snapshot started a second registration")
+	case <-secondDone:
+	}
+	close(release)
+	<-firstDone
+	<-secondDone
+	if got := o.ToolAdds(); got != 1 {
+		t.Fatalf("tool adds = %d, want 1", got)
+	}
+}

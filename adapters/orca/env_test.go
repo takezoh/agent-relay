@@ -57,7 +57,7 @@ func TestSanitizeEnvAllDropsTheWholeNamespace(t *testing.T) {
 
 // The real runner (not just the helper) hands the sanitised environment to the
 // process, which is the property that matters.
-func TestExecRunnerNeverPassesTheAgentSession(t *testing.T) {
+func TestExecRunnerInheritsTheAgentSession(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fixture is POSIX")
 	}
@@ -79,8 +79,8 @@ printf 'session=%s terminal=%s scratch=%s home=%s' \
 		t.Fatalf("run: %v", err)
 	}
 	out := string(res.Stdout)
-	if !strings.Contains(out, "session= terminal= scratch= home=/home/agent") {
-		t.Fatalf("the child saw the daemon's Orca session: %q", out)
+	if !strings.Contains(out, "session=orca_session_id:abc terminal=term_1 scratch=/tmp/chat home=/home/agent") {
+		t.Fatalf("the child did not inherit the daemon's Orca session: %q", out)
 	}
 
 	// A call with an explicit environment (the one fence retry) is passed as is.

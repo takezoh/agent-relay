@@ -54,6 +54,7 @@ const (
 	EnvOrcaOn       = "AGENT_RELAY_ORCA_ON"
 	EnvSelfBotID    = "AGENT_RELAY_SELF_BOT_ID"
 	EnvOrcaFrom     = "AGENT_RELAY_ORCA_FROM"
+	EnvOrcaMailbox  = "AGENT_RELAY_ORCA_MAILBOX"
 	EnvMCPAddr      = "AGENT_RELAY_MCP_ADDR"
 	EnvReplyPollMS  = "AGENT_RELAY_REPLY_POLL_MS"
 	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
@@ -130,10 +131,10 @@ type Config struct {
 	OrcaOn string
 	// SelfBotID is this device's own bot UUID; only then is --chat new added.
 	SelfBotID string
-	// OrcaFrom is the daemon's Orca terminal handle, used as `--from` on sends
-	// and, when set, as the opt-in for mailbox reply polling. Bot answers come
-	// from the Local MCP tool; the mailbox is the fallback.
+	// OrcaFrom is the sender handle passed as `--from`.
 	OrcaFrom string
+	// OrcaMailbox enables fallback reply polling on the given terminal handle.
+	OrcaMailbox string
 	// MCPAddr is the loopback address of the Local MCP server.
 	MCPAddr string
 	// MCPTokenPath is where the loopback token is written (mode 0600).
@@ -164,6 +165,7 @@ type Flags struct {
 	OrcaOn        string
 	SelfBotID     string
 	OrcaFrom      string
+	OrcaMailbox   string
 	MCPAddr       string
 	ToolName      string
 	SendType      string
@@ -196,6 +198,7 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		OrcaOn:        pick(flags.OrcaOn, EnvOrcaOn),
 		SelfBotID:     pick(flags.SelfBotID, EnvSelfBotID),
 		OrcaFrom:      pick(flags.OrcaFrom, EnvOrcaFrom),
+		OrcaMailbox:   pick(flags.OrcaMailbox, EnvOrcaMailbox),
 		MCPAddr:       firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
 		ToolName:      firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
 		SendType:      firstNonEmpty(flags.SendType, getenv(EnvSendType), DefaultSendType),

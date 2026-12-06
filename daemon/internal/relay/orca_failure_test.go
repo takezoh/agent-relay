@@ -35,6 +35,7 @@ func TestConsumerFencedIsRetriedOnceWithTheOrcaNamespaceRemoved(t *testing.T) {
 	o.FenceOnOrcaEnv = true
 
 	cli := o.CLI()
+	cli.SanitizeEnvironment = true
 	cli.Environ = sessionEnv
 	cli.From = "term_daemon"
 
@@ -72,6 +73,7 @@ func TestAKnownSessionVariableIsDroppedOnTheFirstAttempt(t *testing.T) {
 	o.FenceOnOrcaEnv = true
 
 	cli := o.CLI()
+	cli.SanitizeEnvironment = true
 	cli.Environ = func() []string {
 		return []string{"PATH=/usr/bin", "ORCA_AGENT_SESSION_ID=orca_session_id:abc", "ORCA_TERMINAL_HANDLE=term_1"}
 	}
@@ -90,11 +92,30 @@ func TestAKnownSessionVariableIsDroppedOnTheFirstAttempt(t *testing.T) {
 	}
 }
 
+func TestWithoutOptInSendPreservesSessionEvenOnFence(t *testing.T) {
+	o := fake.NewOrca("")
+	o.FenceOnOrcaEnv = true
+	cli := o.CLI()
+	cli.Environ = func() []string {
+		return []string{"ORCA_AGENT_SESSION_ID=orca_session_id:abc"}
+	}
+
+	_, err := cli.Send(context.Background(), failureTestBot, "s", "b")
+	if orca.ReasonOf(err) != orca.ReasonConsumerFenced {
+		t.Fatalf("expected the original fence, got %v", err)
+	}
+	attempts := o.Attempts()
+	if len(attempts) != 1 || envValue(attempts[0].Env, "ORCA_AGENT_SESSION_ID") != "orca_session_id:abc" {
+		t.Fatalf("expected one attempt with inherited session, got %+v", attempts)
+	}
+}
+
 func TestASecondFenceIsReportedNotRetried(t *testing.T) {
 	o := fake.NewOrca("")
 	o.FenceAlways = true
 
 	cli := o.CLI()
+	cli.SanitizeEnvironment = true
 	cli.Environ = sessionEnv
 	if _, err := cli.Send(context.Background(), failureTestBot, "s", "b"); err == nil {
 		t.Fatal("expected the fence to be reported")

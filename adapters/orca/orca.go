@@ -3,8 +3,8 @@
 // Everything Orca-specific about delivery lives here, and nowhere else in the
 // daemon (design 2.1):
 //
-//   - the child process environment is sanitised, so the CLI does not see the
-//     daemon's own agent session or terminal (`consumer_fenced`);
+//   - optional child environment sanitisation detaches the CLI from the
+//     daemon's inherited agent session or terminal;
 //   - `--from <handle>` is passed only when one is configured;
 //   - `--on <server>` is resolved from `bot list --json`, or learned once from
 //     the refusal that names it, and then cached;
@@ -73,7 +73,7 @@ type Runner interface {
 }
 
 // EnvRunner is a Runner that also receives the child process environment. The
-// adapter always sanitises it before calling; a fake implements this interface
+// adapter selects it before calling; a fake implements this interface
 // to reproduce the CLI's refusal to run inside another agent session
 // (`consumer_fenced`) and to check that a retry really dropped the variable.
 type EnvRunner interface {
@@ -84,7 +84,7 @@ type EnvRunner interface {
 // SessionEnv lists the Orca variables that bind a process to an agent session
 // or to one terminal. A daemon that inherits them is treated as a different
 // caller by the CLI: `--from` is then refused with `consumer_fenced`
-// (measured, see docs/design/verify-*). They are dropped from every call.
+// (measured, see docs/design/verify-*). Explicit sanitisation drops them.
 var SessionEnv = []string{
 	"ORCA_AGENT_SESSION_ID",
 	"ORCA_TERMINAL_HANDLE",
@@ -129,9 +129,9 @@ func filterEnv(environ []string, keep func(name string) bool) []string {
 // ExecRunner runs the real executable. It never uses a shell.
 type ExecRunner struct{}
 
-// Run implements Runner with a sanitised environment (see SanitizeEnv).
+// Run implements Runner with the inherited environment.
 func (e ExecRunner) Run(ctx context.Context, bin string, args []string, stdin []byte) (Result, error) {
-	return e.RunEnv(ctx, bin, args, stdin, SanitizeEnv(os.Environ()))
+	return e.RunEnv(ctx, bin, args, stdin, nil)
 }
 
 // RunEnv implements EnvRunner: env is the child's whole environment.
@@ -391,8 +391,9 @@ type OrcaCliAdapter struct {
 	// e.g. "orca.sbx"). Empty means "discover": from `bot list --json` when it
 	// says, otherwise from a one-time retry hinted by the send error.
 	OrcaOn string
-	// Environ is where the child environment starts (default os.Environ). Every
-	// call sanitises it (SanitizeEnv); the one fence retry removes all ORCA_*.
+	// SanitizeEnvironment detaches CLI calls from the inherited Orca session.
+	SanitizeEnvironment bool
+	// Environ supplies the inherited environment (default os.Environ).
 	Environ func() []string
 	// Log receives one-line notes (e.g. which host was resolved). Nil discards.
 	Log func(format string, args ...any)
@@ -494,7 +495,8 @@ func (c *OrcaCliAdapter) SendDetailed(ctx context.Context, req SendRequest) (Sen
 	if err != nil {
 		return SendResult{}, err
 	}
-	result, sendErr := c.classifySend(ctx, args, req.Body, c.sanitizedEnv())
+	env := c.commandEnv()
+	result, sendErr := c.classifySend(ctx, args, req.Body, env)
 	if sendErr == nil {
 		return result, nil
 	}
@@ -502,9 +504,10 @@ func (c *OrcaCliAdapter) SendDetailed(ctx context.Context, req SendRequest) (Sen
 	// consumer_fenced: the CLI saw the daemon as another caller. One retry with
 	// the whole ORCA_* namespace removed decides whether an inherited variable
 	// is the cause; a second fence is reported, never retried again.
-	if ReasonOf(sendErr) == ReasonConsumerFenced {
+	if c.SanitizeEnvironment && ReasonOf(sendErr) == ReasonConsumerFenced {
 		c.logf("orca: consumer_fenced; retrying once with every ORCA_* variable removed")
-		result, sendErr = c.classifySend(ctx, args, req.Body, c.clearedEnv())
+		env = SanitizeEnvAll(env)
+		result, sendErr = c.classifySend(ctx, args, req.Body, env)
 		if sendErr == nil {
 			return result, nil
 		}
@@ -517,7 +520,7 @@ func (c *OrcaCliAdapter) SendDetailed(ctx context.Context, req SendRequest) (Sen
 			if argErr == nil {
 				c.logf("orca host: %s (from retry)", hint)
 				c.rememberHost(hostKey(req.BotUUID), hint)
-				return c.classifySend(ctx, retryArgs, req.Body, c.sanitizedEnv())
+				return c.classifySend(ctx, retryArgs, req.Body, env)
 			}
 		}
 	}
@@ -796,31 +799,28 @@ func (c *OrcaCliAdapter) versionTimeout() time.Duration {
 	return c.VersionTimeout
 }
 
-func (c *OrcaCliAdapter) environ() []string {
+func (c *OrcaCliAdapter) commandEnv() []string {
+	env := os.Environ()
 	if c.Environ != nil {
-		return c.Environ()
+		env = c.Environ()
 	}
-	return os.Environ()
+	if c.SanitizeEnvironment {
+		return SanitizeEnv(env)
+	}
+	return env
 }
 
-// sanitizedEnv is the environment every call starts from: the daemon's own
-// agent-session variables dropped, the rest inherited.
-func (c *OrcaCliAdapter) sanitizedEnv() []string { return SanitizeEnv(c.environ()) }
-
-// clearedEnv drops the whole ORCA_* namespace; it is the single fence retry.
-func (c *OrcaCliAdapter) clearedEnv() []string { return SanitizeEnvAll(c.environ()) }
-
-// run runs one CLI call with the sanitised environment.
 func (c *OrcaCliAdapter) run(ctx context.Context, timeout time.Duration, args []string, stdin []byte) (Result, error) {
-	return c.exec(ctx, timeout, args, stdin, c.sanitizedEnv())
+	return c.exec(ctx, timeout, args, stdin, c.commandEnv())
 }
 
 // exec runs one CLI call with an explicit environment. When the runner knows
 // about environments (EnvRunner) it receives them; otherwise the call falls
 // back to Runner.Run, so an old fake keeps working.
 func (c *OrcaCliAdapter) exec(ctx context.Context, timeout time.Duration, args []string, stdin []byte, env []string) (Result, error) {
-	if c.Runner == nil {
-		c.Runner = ExecRunner{}
+	runner := c.Runner
+	if runner == nil {
+		runner = ExecRunner{}
 	}
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -831,10 +831,10 @@ func (c *OrcaCliAdapter) exec(ctx context.Context, timeout time.Duration, args [
 		res Result
 		err error
 	)
-	if envRunner, ok := c.Runner.(EnvRunner); ok {
+	if envRunner, ok := runner.(EnvRunner); ok {
 		res, err = envRunner.RunEnv(ctx, c.Bin, args, stdin, env)
 	} else {
-		res, err = c.Runner.Run(ctx, c.Bin, args, stdin)
+		res, err = runner.Run(ctx, c.Bin, args, stdin)
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {

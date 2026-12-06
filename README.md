@@ -54,7 +54,7 @@ daemon ── send ──▶ Orca CLI（--on の解決・環境のサニタイ�
   `agent_relay`）を登録し、Bot は受け取ったメッセージの `reply_to` で `send_message` を呼ぶ。
   登録は daemon の責任で冪等（登録済みなら `toolNameTaken` を成功として扱う）。登録に失敗したら
   1 行の警告を出す。返信経路は `via: mcp_tool` として記録される。
-- **従**: `AGENT_RELAY_ORCA_FROM`（`--orca-from`）を明示したときだけ、Orca の mailbox を
+- **従**: `AGENT_RELAY_ORCA_MAILBOX`（`--orca-mailbox`）を明示したときだけ、Orca の mailbox を
   `orca orchestration check --peek` でポーリングする。mailbox は端末に紐づく（terminal-only）ため、
   端末を閉じると返信が失われる。常設の構成では使わない。返信経路は `via: mailbox`。
 - 同じ返答が両方の経路で届いても、1 件の返信として畳まれる（本文が同じで経路が違うものを重複とみなす）。
@@ -162,7 +162,8 @@ Daemon を、サーバ無しで流れだけ確認する:
 | `AGENT_RELAY_TOKEN_FILE` | Service Token を 0600 の JSON ファイルから読む（環境変数とは併用しない） |
 | `AGENT_RELAY_STATE_DIR` | outbox と loopback トークンの置き場 |
 | `AGENT_RELAY_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` を付ける（設計 F3） |
-| `AGENT_RELAY_ORCA_FROM` | Daemon が持つ Orca の terminal handle。`--from` に使い、設定したときだけ mailbox ポーリング（opt-in のフォールバック）を有効にする |
+| `AGENT_RELAY_ORCA_FROM` | 配送時に `--from` に渡す Orca handle |
+| `AGENT_RELAY_ORCA_MAILBOX` | フォールバックでポーリングする Orca terminal handle |
 | `AGENT_RELAY_REPLY_POLL_MS` | mailbox ポーリング間隔（既定 20000。mailbox を有効にしたときだけ意味を持つ） |
 | `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（既定 `127.0.0.1:8765`、ループバックのみ） |
 | `ORCA_BIN` | `orca` の実体（既定 `orca`） |
@@ -186,7 +187,7 @@ Worker 側の環境変数は `server/wrangler.toml` の `[vars]` と `server/REA
 4. **Secret の投入**: `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD_DEVICE`（`/ws/device` 用）, `ACCESS_AUD_MCP`（`/mcp` 用）, `ACCESS_TEAM_DOMAIN`（`wrangler secret put`）。
 5. **カスタムドメイン / ルート**の決定（`wrangler.toml` の `routes` はコメントアウトしたまま）。
 6. **リモート MCP クライアント側の Custom Connector 設定**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。クライアントが Service Token ヘッダを送れない場合、Access のポリシーをどう通すか（Access for SaaS / 別トークン方式）を先に決める。ここは未確認。
-7. **Daemon の常駐**（systemd / タスクスケジューラ）。返信の主経路は Local MCP tool なので terminal handle は必須ではない。`--orca-from` を設定したときだけ mailbox をポーリングするが、`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できず（agent session に束縛されたプロセスは `consumer_fenced` で拒否される）、端末を閉じると返信が失われる。常設では使わない。
+7. **Daemon の常駐**（systemd / タスクスケジューラ）。返信の主経路は Local MCP tool なので terminal handle は必須ではない。`--orca-mailbox` を設定したときだけ mailbox をポーリングするが、`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できず（agent session に束縛されたプロセスは `consumer_fenced` で拒否される）、端末を閉じると返信が失われる。常設では使わない。
 
 ## この骨格でやっていないこと
 

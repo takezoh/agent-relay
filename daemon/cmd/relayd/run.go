@@ -35,7 +35,8 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.OrcaBin, "orca", "", "Orca CLI executable (env "+config.EnvOrcaBin+")")
 	fs.StringVar(&cf.values.OrcaOn, "orca-on", "", "Orca server that owns the target bots, passed as --on (env "+config.EnvOrcaOn+"; empty = discover from bot list or the send error)")
 	fs.StringVar(&cf.values.SelfBotID, "self-bot-id", "", "this device's own bot UUID (env "+config.EnvSelfBotID+")")
-	fs.StringVar(&cf.values.OrcaFrom, "orca-from", "", "opt in to Orca mailbox reply polling: the daemon's own terminal handle (env "+config.EnvOrcaFrom+"; replies come from the Local MCP tool without it)")
+	fs.StringVar(&cf.values.OrcaFrom, "orca-from", "", "Orca sender handle passed as --from (env "+config.EnvOrcaFrom+")")
+	fs.StringVar(&cf.values.OrcaMailbox, "orca-mailbox", "", "terminal handle for fallback reply polling (env "+config.EnvOrcaMailbox+")")
 	fs.StringVar(&cf.values.MCPAddr, "mcp-addr", "", "loopback address for the local MCP server (env "+config.EnvMCPAddr+")")
 	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
 	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
@@ -60,6 +61,7 @@ func runCommand(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cf := &configFlags{}
 	cf.add(fs)
+	sanitizeOrcaEnv := fs.Bool("sanitize-orca-env", false, "drop inherited Orca session variables from CLI calls")
 	dryRun := fs.Bool("dry-run", false, "plan Orca calls without running them")
 	registerTools := fs.Bool("register-tools", true, "register the local MCP tool with every bot (default on: it is how bots answer; --register-tools=false disables it)")
 	outboxLimit := fs.Int("outbox-limit", dispatch.DefaultStoreLimit, "how many messages the local outbox keeps")
@@ -93,6 +95,7 @@ func runCommand(args []string) error {
 	cli.SendTimeout = cfg.SendTimeout
 	cli.CheckPeriod = cfg.CheckTimeout
 	cli.From = cfg.OrcaFrom
+	cli.SanitizeEnvironment = *sanitizeOrcaEnv
 	cli.SelfBotID = cfg.SelfBotID
 	cli.ToolName = cfg.ToolName
 	cli.MessageType = cfg.SendType
@@ -165,18 +168,17 @@ func runCommand(args []string) error {
 		}
 		ensureTools = registrar.Ensure
 	} else if !*dryRun {
-		logf("warning: tool registration is off, so bots cannot answer through the mcp tool; only the mailbox can (set --orca-from)")
+		logf("warning: tool registration is off, so bots cannot answer through the mcp tool; only the mailbox can (set --orca-mailbox)")
 	}
 
 	// The mailbox is the fallback reply path, and it is opt-in: it is read only
 	// when a terminal handle was given explicitly. Without it the Local MCP tool
 	// is the only source of answers (the durable one).
-	var replyPorts []relay.ReplyPort
-	if strings.TrimSpace(cfg.OrcaFrom) != "" {
-		replyPorts = append(replyPorts, &relay.MailboxReplies{Orca: cli, Terminal: cfg.OrcaFrom, Log: logf})
-		logf("mailbox reply polling is on (%s); the mcp tool remains the primary path", config.EnvOrcaFrom)
+	replyPorts := mailboxPorts(cli, cfg.OrcaMailbox, logf)
+	if len(replyPorts) > 0 {
+		logf("mailbox reply polling is on; the mcp tool remains the primary path")
 	} else {
-		logf("mailbox reply polling is off (%s not set): replies come from the mcp tool only", config.EnvOrcaFrom)
+		logf("mailbox reply polling is off; replies come from the mcp tool only")
 	}
 
 	transport := relay.DialTransport{Dial: wss.DefaultDialer}
@@ -205,6 +207,13 @@ func runCommand(args []string) error {
 			replies.set(func(frame wire.Reply) error { return send(frame) })
 		},
 	})
+}
+
+func mailboxPorts(cli relay.OrcaPort, terminal string, log func(string, ...any)) []relay.ReplyPort {
+	if terminal == "" {
+		return nil
+	}
+	return []relay.ReplyPort{&relay.MailboxReplies{Orca: cli, Terminal: terminal, Log: log}}
 }
 
 // normalizedToolName is the MCP namespace a bot sees (Orca turns '-' into '_').

@@ -39,8 +39,8 @@ type localLoop struct {
 }
 
 // startLocalLoop runs the loop against the fakes: mailbox polling is on only
-// when the test asks for it (the daemon's --orca-from is opt-in).
-func startLocalLoop(t *testing.T, orcaFake *fake.Orca, withMailbox bool) *localLoop {
+// when the test asks for it (the daemon's --orca-mailbox is opt-in).
+func startLocalLoop(t *testing.T, orcaFake *fake.Orca, sender, mailbox string) *localLoop {
 	t.Helper()
 
 	transport := fake.NewTransport()
@@ -48,6 +48,7 @@ func startLocalLoop(t *testing.T, orcaFake *fake.Orca, withMailbox bool) *localL
 	state := fake.NewState()
 
 	cli := orcaFake.CLI()
+	cli.From = sender
 	engine, resolver := relay.NewEngine(relay.EngineOptions{
 		Delivery:    relay.OrcaDelivery{Orca: cli},
 		Orca:        cli,
@@ -58,10 +59,7 @@ func startLocalLoop(t *testing.T, orcaFake *fake.Orca, withMailbox bool) *localL
 		ToolName:    "agent_relay",
 	})
 
-	var replyPorts []relay.ReplyPort
-	if withMailbox {
-		replyPorts = append(replyPorts, &relay.MailboxReplies{Orca: cli, Terminal: "term_local_test"})
-	}
+	replyPorts := mailboxPorts(cli, mailbox, nil)
 
 	loop := &localLoop{transport: transport, clock: clock, state: state, engine: engine}
 	sink := &replySink{}
@@ -105,7 +103,7 @@ func startLocalLoop(t *testing.T, orcaFake *fake.Orca, withMailbox bool) *localL
 
 func TestLocalDeliveryAndReplyCycle(t *testing.T) {
 	orcaFake := fake.NewOrca("orca.sbx")
-	loop := startLocalLoop(t, orcaFake, true)
+	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
 	transport := loop.transport
 
 	if connects := transport.Connects(); connects != 1 {
@@ -155,8 +153,8 @@ func TestLocalDeliveryAndReplyCycle(t *testing.T) {
 	if attempts[1].On != "orca.sbx" {
 		t.Fatalf("the retry must carry --on orca.sbx: %+v", attempts[1])
 	}
-	if got := orcaFake.Sent(); len(got) != 1 {
-		t.Fatalf("orca accepted %d sends, want 1", len(got))
+	if got := orcaFake.Sent(); len(got) != 1 || got[0].From != "" {
+		t.Fatalf("mailbox-only setup should send once without --from: %+v", got)
 	}
 
 	// The bot's answer reached the Worker as a reply frame (the inbox).
@@ -188,7 +186,7 @@ func TestLocalCycleDetectsAFailedSend(t *testing.T) {
 	// turn that into a nack with no reply, not into a silent success.
 	orcaFake.RefuseAll = true
 
-	loop := startLocalLoop(t, orcaFake, true)
+	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
 	const requestID = "msg_local_0002"
 	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "boom"); err != nil {
 		t.Fatalf("dispatch: %v", err)
@@ -210,7 +208,7 @@ func TestLocalCycleDetectsAFailedSend(t *testing.T) {
 func TestToolReplyReachesTheInboxWithoutMailbox(t *testing.T) {
 	orcaFake := fake.NewOrca("") // this computer: no --on, one attempt
 	orcaFake.NoReply = true      // the bot answers through the tool, not the mailbox
-	loop := startLocalLoop(t, orcaFake, false)
+	loop := startLocalLoop(t, orcaFake, "term_sender", "")
 
 	const requestID = "msg_local_0003"
 	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "answer through the tool"); err != nil {
@@ -218,6 +216,10 @@ func TestToolReplyReachesTheInboxWithoutMailbox(t *testing.T) {
 	}
 	if !loop.transport.WaitForState(requestID, "delivered", 5*time.Second) {
 		t.Fatalf("state = %q, want delivered", loop.transport.StateOf(requestID))
+	}
+
+	if sent := orcaFake.Sent(); len(sent) != 1 || sent[0].From != "term_sender" {
+		t.Fatalf("expected delivery from term_sender, got %+v", sent)
 	}
 
 	accepted, err := loop.accept(context.Background(), requestID, "done from the tool", "reply")
@@ -245,7 +247,7 @@ func TestToolReplyReachesTheInboxWithoutMailbox(t *testing.T) {
 func TestBothReplyPathsFoldIntoOneAnswer(t *testing.T) {
 	orcaFake := fake.NewOrca("")
 	orcaFake.NoReply = true
-	loop := startLocalLoop(t, orcaFake, true)
+	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
 
 	const requestID = "msg_local_0004"
 	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "answer twice"); err != nil {
@@ -290,7 +292,7 @@ func TestBothReplyPathsFoldIntoOneAnswer(t *testing.T) {
 func TestNoReplyLeavesTheRequestDelivered(t *testing.T) {
 	orcaFake := fake.NewOrca("")
 	orcaFake.NoReply = true
-	loop := startLocalLoop(t, orcaFake, true)
+	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
 
 	const requestID = "msg_local_0005"
 	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "nobody answers"); err != nil {
