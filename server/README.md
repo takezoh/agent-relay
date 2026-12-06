@@ -4,8 +4,9 @@
 Remote MCP 側（リレーサーバー）。Muse はそうしたクライアントの 1 つ。設計は `docs/design/design-20261206-muse-bridge.md`、言語の決定は
 `docs/design/design-20261206-tech-selection.md`。
 
-**未デプロイ。** Cloudflare のアカウント操作・リソース作成・DNS・Service Token 発行はしていない。
-`wrangler deploy` は scripts にも入れていない。
+**デプロイ済み（2026-12-06、`DEVICE_AUTH = "reject" のまま）**。Worker `agent-relay` は
+`https://<relay-host>` で動いているが、Access アプリと Service Token は未作成なので device 要求はすべて 401。
+手順と残る作業は `docs/operations/deploy-cloudflare-muse.md`。`wrangler deploy` は scripts に入れていない。
 
 ## 構成
 

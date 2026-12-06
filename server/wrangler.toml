@@ -1,8 +1,10 @@
-# Cloudflare Worker configuration — NOT DEPLOYED.
+# Cloudflare Worker configuration.
 #
-# Nothing here creates or touches a Cloudflare resource. `wrangler deploy` is
-# deliberately absent from the scripts; read README.md ("Cloudflare へ出す前に")
-# before anyone runs it.
+# Deployed once from this repo on 2026-12-06 (Version ID
+# 2e99a830-78b2-4ef3-ae79-851d4fc67374) with `DEVICE_AUTH = "reject"`, so no
+# device request is served yet; see docs/operations/deploy-cloudflare-muse.md.
+# `wrangler deploy` is deliberately absent from the scripts — read README.md
+# ("Cloudflare へ出す前に") before running it by hand.
 #
 # `compatibility_date` is capped by the workerd that @cloudflare/vitest-plugin
 # ships (verified: 2026-08-22 was the newest the bundled binary accepted).
@@ -16,6 +18,11 @@ compatibility_date = "2026-08-22"
 # Token and the MCP path with an Access JWT; `*.workers.dev` would be a way
 # around Access, so the deploy must not create it (handoff §9 / C-10).
 workers_dev = false
+
+# Custom domain route. `custom_domain = true` makes Cloudflare create the DNS
+# record and certificate for the host, so no separate `wrangler routes` step is
+# needed. Chosen 2026-12-06: <relay-host> (zone <zone>).
+routes = [{ pattern = "<relay-host>", custom_domain = true }]
 
 # One MessageRouter instance (DO name "router") owns every device, message and
 # bot snapshot. It is SQLite-backed so state survives eviction and restarts.
@@ -53,6 +60,5 @@ RELAY_BOTS_REFRESH_TIMEOUT_SECONDS = "5"
 #   ACCESS_TEAM_DOMAIN               <team>.cloudflareaccess.com
 #   ACCESS_AUD                       Access application AUD tag
 #
-# Uncomment once the account/route is chosen — account ids are not committed:
-# account_id = "<cloudflare-account-id>"
-# routes = [{ pattern = "relay.example.com/*", zone_name = "example.com" }]
+# Account ids are not committed. Pass CLOUDFLARE_ACCOUNT_ID (or rely on the
+# account the API token belongs to) when running `wrangler deploy`.

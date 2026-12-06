@@ -1,6 +1,8 @@
-# Agent Relay を Cloudflare へ出す手順（2026-12-06 版、未実施）
+# Agent Relay を Cloudflare へ出す手順（2026-12-06 版、2 まで実施済み）
 
-この文書は**まだ誰も実行していない**。Cloudflare のアカウント・ドメイン・Access アプリ・Service Token は存在しない。
+**2026-12-06 時点の状態**: 2（デプロイ）と 3（ルート）まで実施済み。Worker `agent-relay` は
+Version ID `2e99a830-78b2-4ef3-ae79-851d4fc67374` で動いており、`https://<relay-host>/healthz` は `ok` を返す。
+**Access アプリと Service Token はまだ無い**ので、`DEVICE_AUTH = "reject"` のままで device 要求はすべて 401。
 `server/wrangler.toml` は `workers_dev = false`、`DEVICE_AUTH = "reject"`（既定で全拒否）なので、何も設定しないままデプロイしても device 要求は通らない。
 
 ## 0. 必要なもの（人の判断）
@@ -20,21 +22,19 @@ npx wrangler whoami         # アカウント ID を控える
 ```
 CI などブラウザが使えない場合のみ `CLOUDFLARE_API_TOKEN`（Workers Scripts:Edit、Zone:Read、Access:Edit 相当）を使う。トークンは chat やファイルに残さない。
 
-## 2. デプロイ（DO の migration つき）
+## 2. デプロイ（DO の migration つき）— 実施済み
 ```sh
 cd server
 npx wrangler deploy
 ```
-- `[[migrations]] tag = "v1" / new_sqlite_classes = ["MessageRouter"]` が適用される。
-- `workers_dev = false` なので公開 URL はできない。ルートは次の手順で付ける。
+- `[[migrations]] tag = "v1" / new_sqlite_classes = ["MessageRouter"]` が適用され、
+  DO 名前空間 `agent-relay_MessageRouter`（`use_sqlite: true`）ができた。
+- `workers_dev = false` なので公開 URL はできない（`routes` で custom domain を付ける）。
 
-## 3. ルートと DNS
-```sh
-npx wrangler routes list      # 現状の確認
-# ダッシュボード: Workers → agent-relay → Settings → Domains & Routes → Add custom domain
-#   例: <relay-host>（DNS レコードは Cloudflare が作る）
-```
-`wrangler.toml` に `routes` を書く場合はデプロイ前に足す:
+## 3. ルートと DNS — 設定済み
+`server/wrangler.toml` に次を入れてあるので、デプロイだけで custom domain と DNS レコードが作られる
+（2026-12-06 のデプロイで `<relay-host> (custom domain)` が付いた）。ダッシュボード操作も
+`npx wrangler routes list` も不要。
 
 ```toml
 routes = [{ pattern = "<relay-host>", custom_domain = true }]
