@@ -9,8 +9,8 @@ import (
 )
 
 // DefaultStoreLimit bounds the local outbox. Records are small (a message body
-// plus its reply) and old ones are only needed for reply correlation while the
-// Worker's TTL is running, so a few thousand is plenty.
+// plus its replies) and old ones are only needed for reply correlation while
+// the Worker's TTL is running, so a few thousand is plenty.
 const DefaultStoreLimit = 2000
 
 // Store is the outbox: the daemon's durable record of what it sent.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
@@ -102,22 +103,17 @@ func runCommand(args []string) error {
 	// The socket is created below (it needs the token and the hello hook), but
 	// the local MCP server is already serving by then: a bot answer recorded
 	// through `send_message` must also reach the router as its own message, and
-	// that needs the client. Until it exists, a nil sender means "not connected
-	// yet"; the reply is in the outbox either way and the miss is logged.
-	var sendReply func(wire.Reply) error
+	// that needs the client. The sink is set once the client exists; until
+	// then sending fails with a message and the answer stays in the outbox.
+	replies := &replySink{}
 
 	mcpServer, err := localmcp.New(localmcp.Options{
 		Addr:       cfg.MCPAddr,
 		TokenPath:  cfg.MCPTokenPath,
 		ServerName: normalizedToolName(cfg.ToolName),
 		Version:    Version,
-		Accept: acceptReply(engine, func(frame wire.Reply) error {
-			if sendReply == nil {
-				return errors.New("the WebSocket is not connected yet")
-			}
-			return sendReply(frame)
-		}, logf),
-		Log: logf,
+		Accept:     acceptReply(engine, replies.deliver, logf),
+		Log:        logf,
 	})
 	if err != nil {
 		return err
@@ -222,12 +218,7 @@ func runCommand(args []string) error {
 		return err
 	}
 
-	sendReply = func(frame wire.Reply) error {
-		if client == nil {
-			return errors.New("the WebSocket is not connected")
-		}
-		return client.Send(frame)
-	}
+	replies.set(func(frame wire.Reply) error { return client.Send(frame) })
 
 	// Two-stage ack. The daemon-stage ack is written here, from the read loop,
 	// before the Orca CLI runs; the orca-stage ack is returned by the handler
@@ -284,6 +275,31 @@ func botsRefreshFrame(ctx context.Context, resolver *device.Resolver, logf func(
 	}
 	logf("bot list refreshed: %d bots", len(snap.Bots))
 	return wire.NewBotsSnapshot(device.Payload(snap.Bots), observedAt(snap.ObservedAt))
+}
+
+// replySink is the one piece of state the local MCP server and the WebSocket
+// share. The MCP server starts serving before the socket exists, so the send
+// function is installed afterwards; the mutex is what makes that handover
+// safe (the MCP handler runs on its own goroutines).
+type replySink struct {
+	mu   sync.RWMutex
+	send func(wire.Reply) error
+}
+
+func (s *replySink) set(send func(wire.Reply) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.send = send
+}
+
+func (s *replySink) deliver(frame wire.Reply) error {
+	s.mu.RLock()
+	send := s.send
+	s.mu.RUnlock()
+	if send == nil {
+		return errors.New("the WebSocket is not connected yet")
+	}
+	return send(frame)
 }
 
 // acceptReply turns the Local MCP `send_message` into an outbox record plus one
