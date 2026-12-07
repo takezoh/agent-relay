@@ -288,16 +288,20 @@ describe("worker boundary with Access JWT", () => {
     expect(body.result.serverInfo.name).toBe("agent-relay");
   });
 
-  it("allows only the configured Access principal to list all devices without granting admin access", async () => {
+  it.each(["email", "sub"])("allows a DCR owner by %s to list all devices without granting admin access", async (claim) => {
     await reset();
     mockJwks([primary.jwk]);
     const owner = "owner@example.test";
-    const config = { RELAY_MCP_LIST_DEVICES_CLIENT_ID: owner };
-    const tokenFor = (email: string, identityClaims = {}) =>
+    const subject = "Owner-Access-User";
+    const allowlist = `email:${owner},sub:${subject}`;
+    const config = { RELAY_MCP_LIST_DEVICES_CLIENT_ID: allowlist };
+    const tokenFor = (identityClaims: Record<string, unknown>) =>
       signToken(primary, claimsAt({
-        aud: [MCP_AUD], common_name: undefined, email, sub: "test-subject", ...identityClaims,
+        aud: [MCP_AUD], common_name: "different-dcr-client", ...identityClaims,
       }));
-    const ownerJwt = await tokenFor(owner);
+    const ownerJwt = await tokenFor(claim === "email"
+      ? { email: owner.toUpperCase(), sub: "other-subject" }
+      : { sub: subject });
     const ownerStub = { clientId: owner, envOverrides: { DEVICE_AUTH_STUB_CLIENT_ID: owner } };
     const a = await connectDevice();
     const b = await connectDevice(ownerStub);
@@ -331,31 +335,33 @@ describe("worker boundary with Access JWT", () => {
       b.close();
       await b.closed;
 
-      expect(await tool("list_devices", {}, ownerJwt, owner)).toMatchObject({
+      expect(await tool("list_devices", {}, ownerJwt, allowlist)).toMatchObject({
         devices: [
           { device_id: deviceIdFor(owner), connected: false },
           { device_id: deviceIdFor(), connected: true },
         ],
       });
-      for (const configured of [undefined, "", "  ", owner.toUpperCase()]) {
+      for (const configured of [undefined, "", "  ", `sub:${subject.toLowerCase()}`]) {
         expect(await tool("list_devices", {}, ownerJwt, configured)).toMatchObject({ devices: [] });
       }
-      const otherJwt = await tokenFor("other@example.test");
-      expect(await tool("list_devices", {}, otherJwt, owner)).toMatchObject({ devices: [] });
-      const serviceJwt = await tokenFor(owner, { common_name: "service-token-1" });
-      expect(await tool("list_devices", {}, serviceJwt, owner)).toMatchObject({ devices: [] });
+      const otherJwt = await tokenFor({ email: "other@example.test", sub: "other-subject" });
+      expect(await tool("list_devices", {}, otherJwt, allowlist)).toMatchObject({ devices: [] });
+      const serviceJwt = await tokenFor({ common_name: "service-token-1" });
+      expect(await tool("list_devices", {}, serviceJwt, allowlist)).toMatchObject({ devices: [] });
+      expect(await tool("list_devices", {}, serviceJwt, "service-token-1"))
+        .toMatchObject({ devices: [{ device_id: deviceIdFor(owner) }, { device_id: deviceIdFor() }] });
       const stubOnly = await callTool("list_devices", {}, {
         ...ownerStub, envOverrides: { ...ownerStub.envOverrides, ...config },
       });
       expect(stubOnly.devices).toMatchObject([{ device_id: deviceIdFor(owner) }]);
 
       const target = { device_id: deviceIdFor() };
-      expect(await tool("list_bots", target, ownerJwt, owner)).toMatchObject({
+      expect(await tool("list_bots", target, ownerJwt, allowlist)).toMatchObject({
         error: { code: "device_not_visible" },
       });
       expect(await tool("send_message", {
         ...target, bot_id: BOT_DEVELOPER, body: "out of scope",
-      }, ownerJwt, owner)).toMatchObject({ error: { code: "unknown_bot" } });
+      }, ownerJwt, allowlist)).toMatchObject({ error: { code: "unknown_bot" } });
 
       const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "local" });
       expect(sent).toMatchObject({ accepted: true });
@@ -364,9 +370,9 @@ describe("worker boundary with Access JWT", () => {
         throw new Error("send_message did not return a message ID");
       }
       const query = { message_id: message.message_id };
-      expect(await tool("list_messages", {}, ownerJwt, owner)).toMatchObject({ messages: [] });
+      expect(await tool("list_messages", {}, ownerJwt, allowlist)).toMatchObject({ messages: [] });
       for (const name of ["get_message", "get_message_status", "acknowledge"]) {
-        expect(await tool(name, query, ownerJwt, owner)).toMatchObject({
+        expect(await tool(name, query, ownerJwt, allowlist)).toMatchObject({
           error: { code: "message_not_found" },
         });
       }

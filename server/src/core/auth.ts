@@ -60,13 +60,17 @@ export function accessConfigFromEnv(
  * proves. `src/access-jwt.ts` is the production implementation; tests inject
  * their own to keep the auth matrix readable.
  */
-export type AccessJwtVerifier = (jwt: string) => Promise<{
+interface VerifiedAccessIdentity {
   clientId: string;
   via: "access-jwt";
-}>;
+  email?: string;
+  subject?: string;
+}
+
+export type AccessJwtVerifier = (jwt: string) => Promise<VerifiedAccessIdentity>;
 
 export type DeviceAuthDecision =
-  | { ok: true; identity: Principal }
+  | { ok: true; identity: Principal & Pick<VerifiedAccessIdentity, "email" | "subject"> }
   | { ok: false; status: number; code: string; message: string };
 
 export const CLIENT_ID_HEADER = "cf-access-client-id";
@@ -185,8 +189,7 @@ export async function authenticateDevice(input: AuthenticateInput): Promise<Devi
       ok: true,
       identity: {
         deviceId: `access:${identity.clientId}`,
-        clientId: identity.clientId,
-        via: "access-jwt",
+        ...identity,
       },
     };
   } catch (error) {

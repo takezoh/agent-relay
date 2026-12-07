@@ -22,7 +22,7 @@ Muse で全登録端末の一覧だけを表示する場合は §4.4.1 を参照
 | Service Token | device ごとに 1 つ | `CF-Access-Client-Id` / `CF-Access-Client-Secret`。OS の資格情報域に置く |
 | `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` | 各 Access アプリの AUD タグ | Worker が経路ごとに JWT の aud を検証する（両方必須） |
 | `RELAY_MCP_ADMINS` | MCP クライアントの principal | `/mcp` で全 device を扱える相手。空なら管理者なし |
-| `RELAY_MCP_LIST_DEVICES_CLIENT_ID` | 確認済みの Access principal 1 件 | `list_devices` だけで全登録端末を表示。未設定または空なら追加権限なし |
+| `RELAY_MCP_LIST_DEVICES_CLIENT_ID` | 確認済みの Access 識別子（カンマ区切り） | `list_devices` だけで全登録端末を表示。未設定または空なら追加権限なし |
 
 ## 1. 認証（デプロイする端末で 1 回）
 ```sh
@@ -203,17 +203,17 @@ daemon は停止済み。
 
 ### 4.4.1 Muse で全登録端末を表示する
 
-`RELAY_MCP_LIST_DEVICES_CLIENT_ID` は、指定した 1 principal の `list_devices` にオフラインを含む全登録端末を表示する。
+`RELAY_MCP_LIST_DEVICES_CLIENT_ID` は、指定した principal の `list_devices` にオフラインを含む全登録端末を表示する。
 `list_bots`、配送、メッセージ参照・既読化には従来の権限が適用される。
 
 1. 対象アカウントで Muse から既存の `/mcp` に接続する。Cloudflare Zero Trust の Access 認証ログで、
    接続時刻と MCP 用アプリが一致する許可イベントを探し、認証方式とユーザーのメールアドレスを確認する。
    この手順では JWT、Cookie、Service Token の secret の取得や共有は不要。
-2. Worker は `/mcp` 用の検証済み Access JWT から、前後の空白を除いた最初の空でない claim を
-   `common_name`、`email`、`sub` の順に `clientId` として採る。ユーザーログインで `email` が採用されると
-   確認できた場合は、確認済みのメールアドレスを使う。どの claim と値が採用されるか確定できない場合は設定を空のままにする。
-3. 確認した `clientId` 1 件を `RELAY_MCP_LIST_DEVICES_CLIENT_ID` に設定する。大文字・小文字を含めて完全一致する。
-   値には `access:` を付けない。未設定または空の場合は追加権限が付かない。
+2. 同じ認証イベントで Access のユーザー ID を確認する。
+3. `RELAY_MCP_LIST_DEVICES_CLIENT_ID` に `email:<メール>,sub:<ユーザー ID>` の形式で設定する。
+   Worker は `/mcp` 用の検証済み JWT の `email` を ASCII の大文字・小文字を区別せず比較し、
+   `sub` を完全一致で比較する。接頭辞のない値は従来どおり `clientId` と完全一致で比較する。
+   実際の識別子は Cloudflare の binding で設定し、リポジトリに記録しない。未設定または空なら追加権限は付かない。
 4. 反映後、Muse の `list_devices` に既知の登録端末が表示されることを確認する。
    同じアカウントの `list_bots` に別端末の ID を指定し、`device_not_visible` が返ることを確認する。
 

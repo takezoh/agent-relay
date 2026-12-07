@@ -255,7 +255,13 @@ export function createAccessJwtVerifier(options: AccessJwtVerifierOptions): Acce
         "Access JWT carries no common_name, email or sub to identify the caller.",
       );
     }
-    return { clientId, via: "access-jwt" as const };
+    const { email, sub } = parsed.claims;
+    return {
+      clientId,
+      via: "access-jwt",
+      ...(typeof email === "string" && email ? { email } : {}),
+      ...(typeof sub === "string" && sub ? { subject: sub } : {}),
+    };
   };
 }
 

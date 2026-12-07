@@ -136,7 +136,7 @@ export default {
     // route.kind === "mcp"
     if (
       decision.identity.via === "access-jwt" &&
-      decision.identity.clientId === env.RELAY_MCP_LIST_DEVICES_CLIENT_ID
+      canListAllDevices(decision.identity, env.RELAY_MCP_LIST_DEVICES_CLIENT_ID)
     ) {
       headers.set("x-relay-list-all-devices", "1");
     }
@@ -150,6 +150,27 @@ export default {
     );
   },
 };
+
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+function canListAllDevices(
+  identity: { clientId: string; email?: string; subject?: string },
+  configured: string | undefined,
+): boolean {
+  return (configured ?? "").split(",").some((part) => {
+    const entry = part.trim();
+    if (entry.startsWith("email:")) {
+      return identity.email !== undefined &&
+        asciiLower(identity.email) === asciiLower(entry.slice("email:".length));
+    }
+    if (entry.startsWith("sub:")) {
+      return identity.subject === entry.slice("sub:".length);
+    }
+    return entry === identity.clientId;
+  });
+}
 
 function json(
   body: Record<string, unknown>,
