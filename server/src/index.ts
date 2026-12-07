@@ -134,6 +134,12 @@ export default {
     }
 
     // route.kind === "mcp"
+    if (
+      decision.identity.via === "access-jwt" &&
+      decision.identity.clientId === env.RELAY_MCP_LIST_DEVICES_CLIENT_ID
+    ) {
+      headers.set("x-relay-list-all-devices", "1");
+    }
     const body = await request.text();
     if (new TextEncoder().encode(body).length > MAX_MCP_BODY_BYTES) {
       return json({ ok: false, error: { code: "body_too_large", message: "Max 1 MiB." } }, 413);

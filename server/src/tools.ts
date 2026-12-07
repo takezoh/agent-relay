@@ -57,6 +57,8 @@ export interface ToolContext {
    * `/ws/device` path never sets it.
    */
   admin: boolean;
+  /** A verified Access principal granted global list_devices visibility only. */
+  listAllDevices: boolean;
   /** ISO timestamp for this request. */
   now: string;
   ttlSeconds?: number;
@@ -236,7 +238,7 @@ export async function callTool(
 }
 
 function listDevices(ctx: ToolContext): ToolResult {
-  const devices = ctx.admin
+  const devices = ctx.admin || ctx.listAllDevices
     ? ctx.store.listDevices().map((device) => deviceView(device, ctx))
     : [ctx.store.getDevice(ctx.principal.deviceId)].flatMap((device) =>
         device ? [deviceView(device, ctx)] : [],

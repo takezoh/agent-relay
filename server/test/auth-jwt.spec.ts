@@ -6,7 +6,15 @@ import {
   createAccessJwtVerifier,
   parseAccessJwt,
 } from "../src/access-jwt.js";
-import { fetchAs } from "./helpers.js";
+import { reset } from "cloudflare:test";
+import {
+  BOT_DEVELOPER,
+  callTool,
+  connectDevice,
+  deviceIdFor,
+  fetchAs,
+  sayHello,
+} from "./helpers.js";
 
 const TEAM = "jwt-test.cloudflareaccess.com";
 const AUD = "aud-jwt";
@@ -278,6 +286,95 @@ describe("worker boundary with Access JWT", () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as { result: { serverInfo: { name: string } } };
     expect(body.result.serverInfo.name).toBe("agent-relay");
+  });
+
+  it("allows only the configured Access principal to list all devices without granting admin access", async () => {
+    await reset();
+    mockJwks([primary.jwk]);
+    const owner = "owner@example.test";
+    const config = { RELAY_MCP_LIST_DEVICES_CLIENT_ID: owner };
+    const tokenFor = (email: string, identityClaims = {}) =>
+      signToken(primary, claimsAt({
+        aud: [MCP_AUD], common_name: undefined, email, sub: "test-subject", ...identityClaims,
+      }));
+    const ownerJwt = await tokenFor(owner);
+    const ownerStub = { clientId: owner, envOverrides: { DEVICE_AUTH_STUB_CLIENT_ID: owner } };
+    const a = await connectDevice();
+    const b = await connectDevice(ownerStub);
+
+    const tool = async (
+      name: string,
+      args: Record<string, unknown>,
+      jwt: string,
+      listClientId?: string,
+    ) => {
+      const response = await fetchAs("/mcp", {
+        method: "POST",
+        headers: {
+          "cf-access-jwt-assertion": jwt,
+          "x-relay-admin": "1",
+          "x-relay-list-all-devices": "1",
+          "x-relay-client": owner,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+        }),
+      }, { ...accessEnv, RELAY_MCP_LIST_DEVICES_CLIENT_ID: listClientId });
+      expect(response.status).toBe(200);
+      const body = await response.json<{ result: { structuredContent: Record<string, unknown> } }>();
+      return body.result.structuredContent;
+    };
+
+    try {
+      await sayHello(a);
+      await sayHello(b);
+      b.close();
+      await b.closed;
+
+      expect(await tool("list_devices", {}, ownerJwt, owner)).toMatchObject({
+        devices: [
+          { device_id: deviceIdFor(owner), connected: false },
+          { device_id: deviceIdFor(), connected: true },
+        ],
+      });
+      for (const configured of [undefined, "", "  ", owner.toUpperCase()]) {
+        expect(await tool("list_devices", {}, ownerJwt, configured)).toMatchObject({ devices: [] });
+      }
+      const otherJwt = await tokenFor("other@example.test");
+      expect(await tool("list_devices", {}, otherJwt, owner)).toMatchObject({ devices: [] });
+      const serviceJwt = await tokenFor(owner, { common_name: "service-token-1" });
+      expect(await tool("list_devices", {}, serviceJwt, owner)).toMatchObject({ devices: [] });
+      const stubOnly = await callTool("list_devices", {}, {
+        ...ownerStub, envOverrides: { ...ownerStub.envOverrides, ...config },
+      });
+      expect(stubOnly.devices).toMatchObject([{ device_id: deviceIdFor(owner) }]);
+
+      const target = { device_id: deviceIdFor() };
+      expect(await tool("list_bots", target, ownerJwt, owner)).toMatchObject({
+        error: { code: "device_not_visible" },
+      });
+      expect(await tool("send_message", {
+        ...target, bot_id: BOT_DEVELOPER, body: "out of scope",
+      }, ownerJwt, owner)).toMatchObject({ error: { code: "unknown_bot" } });
+
+      const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "local" });
+      expect(sent).toMatchObject({ accepted: true });
+      const message = sent.message;
+      if (!message || typeof message !== "object" || !("message_id" in message)) {
+        throw new Error("send_message did not return a message ID");
+      }
+      const query = { message_id: message.message_id };
+      expect(await tool("list_messages", {}, ownerJwt, owner)).toMatchObject({ messages: [] });
+      for (const name of ["get_message", "get_message_status", "acknowledge"]) {
+        expect(await tool(name, query, ownerJwt, owner)).toMatchObject({
+          error: { code: "message_not_found" },
+        });
+      }
+    } finally {
+      a.close();
+      b.close();
+      await Promise.all([a.closed, b.closed]);
+    }
   });
 
   it("checks each path against its own application AUD", async () => {

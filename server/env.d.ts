@@ -21,6 +21,8 @@ interface RelayEnv {
    * admins (the default). Only `/mcp` consults it; `/ws/device` never does.
    */
   readonly RELAY_MCP_ADMINS?: string;
+  /** One verified Access clientId allowed to see every row in list_devices. */
+  readonly RELAY_MCP_LIST_DEVICES_CLIENT_ID?: string;
   readonly RELAY_TTL_SECONDS?: string;
   readonly RELAY_MAX_ATTEMPTS?: string;
   readonly RELAY_ACK_TIMEOUT_SECONDS?: string;

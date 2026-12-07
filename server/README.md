@@ -261,7 +261,7 @@ JWKS を返す（JWKS は本物の RSA 鍵、署名も本物）。
 - 認証済みの principal は **自分の device だけ**を見る。`device_id` を本文で自己申告しても
   権限にはならず、引数の `device_id` が自分の device でなければ 403 `device_not_visible`。
   他 device の Bot を `bot_id` に指定しても 404 `unknown_bot`（存在を漏らさない）。
-- 例外は **MCP 管理者**（`RELAY_MCP_ADMINS`）。`/mcp` でだけ効き、`/ws/device` には一切影響しない。
+- `/mcp` には管理者権限と `list_devices` 専用の全件表示権限がある。
 
 ### MCP 管理者（`RELAY_MCP_ADMINS`）
 
@@ -297,6 +297,7 @@ Muse のような遠隔 MCP クライアントは daemon とは別の Service To
 | `RELAY_BOTS_STALE_SECONDS` | `900` | bot snapshot を `stale` と呼ぶまでの経過時間（`observed_at` からの秒） |
 | `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` | `5` | `list_bots(refresh: true)` が再取得の答えを待つ上限（秒）。遅れて届いた答えも保存する |
 | `RELAY_MCP_ADMINS` | `""` | `/mcp` で全 device を扱える principal（カンマ区切り。`access:<Service Token の client id>` かメール）。空は管理者なし |
+| `RELAY_MCP_LIST_DEVICES_CLIENT_ID` | 未設定 | 検証済み Access JWT の `clientId` と完全一致する principal 1 件に、`list_devices` の全件表示だけを許可。ID の確認は [Muse の運用手順](../docs/operations/deploy-cloudflare-muse.md#441-muse-で全登録端末を表示する)を参照 |
 
 secret（`wrangler secret put`、リポジトリに書かない）:
 `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`。`stub` を使うときだけ
