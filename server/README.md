@@ -269,16 +269,16 @@ Muse のような遠隔 MCP クライアントは daemon とは別の Service To
 自分の device しか見えないと daemon の Bot に届かない。管理者に指定した principal だけ、`/mcp` で
 全 device を扱える。
 
-- 値: カンマ区切りの principal。`access:<Service Token の client id>` か、Access ユーザ JWT のメール
-  （小文字化して比較）。空・未設定・読めない形式（裸の client id、内部に空白、裸の `access:`）は無視し、
-  **空なら誰も管理者でない**（fail closed）。
+- `/mcp` 用 AUD で検証済みの Access JWT を、カンマ区切りの値と照合する。`email:<メール>` は
+  ASCII の大文字と小文字を区別せず、`sub:<ユーザーID>` は完全一致で比較する。
+  `access:<clientId>` と接頭辞なしの `<clientId>` も使える。空・未設定なら管理者なし。
 - 管理者の `/mcp`:
   - `list_devices`: 全 device（`connected` / `last_seen` 付き）
   - `list_bots`: 全 device の Bot（`device_id` で絞れる）
   - `send_message`: `device_id` で任意の device へ。未指定は登録が 1 台のときだけ解決し、
     複数なら 400 `ambiguous_device`、0 台なら 400 `no_device`
   - `list_messages` / `get_message` / `get_message_status` / `acknowledge`: 全 device のメッセージ
-    （送った依頼の返信を読むために必要。管理者が付けた制約）
+    を `device_id` なしで参照できる。依頼 ID を `list_messages` の `conversation` に渡すと返信を絞れる。
 - 管理者でない principal の挙動は変えない。`send_message` の `device_id` は今まで通り無視され、
   常に自分の device へ送る（design F10。引数で credential の device は変わらない）。
 - `/ws/device` は `RELAY_MCP_ADMINS` を一切見ない（daemon が自分の権限を広げる経路を作らない）。
@@ -296,12 +296,16 @@ Muse のような遠隔 MCP クライアントは daemon とは別の Service To
 | `RELAY_DISPATCH_BATCH` | `20` | 1 回の配送で送る件数 |
 | `RELAY_BOTS_STALE_SECONDS` | `900` | bot snapshot を `stale` と呼ぶまでの経過時間（`observed_at` からの秒） |
 | `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` | `5` | `list_bots(refresh: true)` が再取得の答えを待つ上限（秒）。遅れて届いた答えも保存する |
-| `RELAY_MCP_ADMINS` | `""` | `/mcp` で全 device を扱える principal（カンマ区切り。`access:<Service Token の client id>` かメール）。空は管理者なし |
-| `RELAY_MCP_LIST_DEVICES_CLIENT_ID` | 未設定 | 検証済み Access JWT の `email`、`sub`、または `clientId` が設定と一致する principal に、`list_devices` の全件表示だけを許可。ID の確認は [Muse の運用手順](../docs/operations/deploy-cloudflare-muse.md#441-muse-で全登録端末を表示する)を参照 |
 
-secret（`wrangler secret put`、リポジトリに書かない）:
-`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`。`stub` を使うときだけ
-`DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`。
+`wrangler secret put` で設定する binding。
+
+| 名前 | 用途 |
+|---|---|
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP` | Access JWT の検証 |
+| `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET` | `stub` 認証でのみ使う資格情報 |
+| `RELAY_MCP_ADMINS` | `/mcp` で全 device を扱える Access JWT のカンマ区切り allowlist。空・未設定なら管理者なし |
+| `RELAY_MCP_LIST_DEVICES_CLIENT_ID` | 検証済み Access JWT が設定と一致する場合に `list_devices` の全件表示だけを許可する。ID の確認手順は [Muse の運用手順](../docs/operations/deploy-cloudflare-muse.md#441-muse-で全登録端末を表示する)を参照 |
+
 AUD は経路ごとに分ける（`/ws/device` は Service Token 用アプリ、`/mcp` は本人ログイン用アプリ）。
 
 ## デプロイ前に人がやること

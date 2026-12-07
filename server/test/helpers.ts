@@ -119,9 +119,13 @@ export async function connectDevice(options: DeviceOptions = {}): Promise<Opened
   const response = options.envOverrides
     ? await fetchAs("/ws/device", init, options.envOverrides)
     : await SELF.fetch(`${ORIGIN}/ws/device`, init);
+  return openDeviceSocket(response);
+}
+
+export function openDeviceSocket(response: Response): OpenedSocket {
   expect(response.status).toBe(101);
-  const socket = response.webSocket as WebSocket;
-  expect(socket).toBeDefined();
+  const socket = response.webSocket;
+  if (!socket) throw new Error("Missing device WebSocket");
   socket.accept();
 
   const frames: Record<string, unknown>[] = [];

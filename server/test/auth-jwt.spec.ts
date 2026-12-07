@@ -13,6 +13,7 @@ import {
   connectDevice,
   deviceIdFor,
   fetchAs,
+  openDeviceSocket,
   sayHello,
 } from "./helpers.js";
 
@@ -383,9 +384,115 @@ describe("worker boundary with Access JWT", () => {
     }
   });
 
+  it.each(["email", "sub"])("round-trips all tools as a DCR administrator matched by %s", async (claim) => {
+    await reset();
+    mockJwks([primary.jwk]);
+    const config = {
+      ...accessEnv,
+      RELAY_MCP_ADMINS: "email:owner@example.test, sub:Owner-Sub-ID",
+    };
+    const deviceClientId = "windows-service-token";
+    const target = { device_id: `access:${deviceClientId}` };
+    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], common_name: deviceClientId }));
+    const dcrToken = (identity: { email: string; sub: string }) =>
+      signToken(primary, claimsAt({ aud: [MCP_AUD], common_name: "dcr-oauth-client-id", ...identity }));
+    const owner = await dcrToken(claim === "email"
+      ? { email: "Owner@Example.test", sub: "owner-sub-id" }
+      : { email: "other@example.test", sub: "Owner-Sub-ID" });
+    const other = await dcrToken({ email: "other@example.test", sub: "owner-sub-id" });
+    const service = await signToken(primary, claimsAt({ aud: [MCP_AUD], common_name: "other-service-token" }));
+
+    async function tool(name: string, args: Record<string, unknown> = {}, jwt = owner) {
+      const response = await fetchAs("/mcp", {
+        method: "POST",
+        headers: { "cf-access-jwt-assertion": jwt, "x-relay-admin": "1" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+        }),
+      }, config);
+      expect(response.status).toBe(200);
+      const body = await response.json<{ result: { structuredContent: Record<string, unknown> } }>();
+      return body.result.structuredContent;
+    }
+
+    const windows = openDeviceSocket(await fetchAs("/ws/device", {
+      headers: { upgrade: "websocket", "cf-access-jwt-assertion": deviceJwt, "x-relay-admin": "1" },
+    }, config));
+    const laptop = await connectDevice();
+    try {
+      await sayHello(windows, undefined, { name: "Windows test device", platform: "windows" });
+      await sayHello(laptop);
+      const devices = await tool("list_devices");
+      expect(devices.devices).toMatchObject([target, { device_id: deviceIdFor() }]);
+      expect(await tool("list_bots", target)).toMatchObject({
+        bots: expect.arrayContaining([expect.objectContaining({ ...target, bot_id: BOT_DEVELOPER, name: "Developer" })]),
+      });
+
+      const pending = tool("list_bots", { ...target, refresh: true });
+      await windows.nextNewFrame((frame) => frame.type === "bots_refresh");
+      windows.send({
+        type: "bots_snapshot",
+        observed_at: new Date().toISOString(),
+        bots: [{ bot_id: BOT_DEVELOPER, name: "Refreshed Developer" }],
+      });
+      expect(await pending).toMatchObject({
+        bots: [{ ...target, bot_id: BOT_DEVELOPER, name: "Refreshed Developer" }],
+      });
+
+      const request = { ...target, bot_id: BOT_DEVELOPER, body: "DCR test request" };
+      for (const jwt of [other, service]) {
+        expect(await tool("list_bots", target, jwt)).toMatchObject({
+          error: { status: 403, code: "device_not_visible" },
+        });
+        expect(await tool("send_message", request, jwt)).toMatchObject({
+          error: { status: 404, code: "unknown_bot" },
+        });
+      }
+      const sent = await tool("send_message", request);
+      expect(sent).toMatchObject({ accepted: true, message: { ...target, message_id: expect.any(String) } });
+      const dispatch = await windows.nextNewFrame((frame) => frame.type === "dispatch");
+      const message = sent.message;
+      if (!message || typeof message !== "object" || !("message_id" in message) ||
+          typeof message.message_id !== "string") throw new Error("Missing request message ID");
+      const requestId = message.message_id;
+      expect(dispatch.message).toMatchObject({ message_id: requestId, body: request.body });
+      windows.send({ type: "ack", stage: "daemon", message_id: requestId });
+      await windows.nextNewFrame((frame) => frame.type === "ack_recorded" && frame.message_id === requestId);
+      windows.send({
+        type: "reply",
+        request_id: requestId,
+        orca_message_id: "orca_dcr_reply",
+        kind: "reply",
+        body: "DCR test reply",
+        from_handle: "orca_session_id:test",
+      });
+      await windows.nextNewFrame((frame) => frame.type === "ack_recorded" && frame.state === "reply_received");
+
+      expect(await tool("get_message_status", { message_id: requestId })).toMatchObject({
+        state: "reply_received", has_reply: true, acks: { daemon_at: expect.any(String) },
+      });
+      const thread = { conversation: requestId, unread_only: true };
+      const { messages } = await tool("list_messages", thread);
+      expect(messages).toMatchObject([{ body: "DCR test reply", reply_to: requestId, read: false }]);
+      const reply = Array.isArray(messages) ? messages[0] : undefined;
+      if (!reply || typeof reply.message_id !== "string") throw new Error("Missing reply message ID");
+      const replyQuery = { message_id: reply.message_id };
+      expect(await tool("get_message", replyQuery)).toMatchObject({
+        message: { ...replyQuery, read: false },
+      });
+      expect(await tool("acknowledge", replyQuery)).toMatchObject({ ...replyQuery, read: true });
+      expect(await tool("list_messages", thread)).toMatchObject({ messages: [] });
+      expect(await tool("get_message", replyQuery)).toMatchObject({ message: { read: true } });
+    } finally {
+      windows.close();
+      laptop.close();
+      await Promise.all([windows.closed, laptop.closed]);
+    }
+  });
+
   it("checks each path against its own application AUD", async () => {
     mockJwks([primary.jwk]);
-    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
+    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], email: "owner@example.test" }));
     const mcpJwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
 
     // /ws/device: the Service Token application is the only one that opens it.
@@ -411,7 +518,7 @@ describe("worker boundary with Access JWT", () => {
     const mcpWrongAud = await fetchAs(
       "/mcp",
       initializeRequest({ "cf-access-jwt-assertion": deviceJwt }),
-      accessEnv,
+      { ...accessEnv, RELAY_MCP_ADMINS: "email:owner@example.test" },
     );
     expect(mcpWrongAud.status).toBe(403);
     const mcpBody = (await mcpWrongAud.json()) as { error: { code: string; message: string } };

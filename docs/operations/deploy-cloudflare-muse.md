@@ -97,8 +97,10 @@ npx wrangler secret list   # 上の 3 つがあればよい（ACCESS_AUD は残�
 可視範囲は自分の device だけなので、そのままでは daemon の Bot に届かない。管理者に指定した
 principal だけ `/mcp` で全 device を扱える。
 
-- 値: カンマ区切り。`access:<Service Token の client id>` か、Access ユーザ JWT のメール（小文字化）。
-  空・未設定・読めない形式（裸の client id、内部に空白、裸の `access:`）は無視され、**空なら管理者なし**。
+- Muse の本人を許可する場合は、確認済みの `email:<メール>,sub:<ユーザーID>` を
+  `RELAY_MCP_ADMINS` の secret に設定する。Worker は `/mcp` 用 AUD で検証した Access JWT の
+  `email` を ASCII の大文字小文字を区別せず、`sub` を完全一致で照合する。
+  `access:<clientId>` と接頭辞なしの `<clientId>` も使える。空・未設定なら管理者なし。
 - 管理者の `/mcp`: `list_devices` は全 device、`list_bots` は全 device の Bot（`device_id` で絞れる）、
   `send_message` は `device_id` で任意の device へ（未指定は登録 1 台のときだけ。複数なら 400
   `ambiguous_device`、0 台なら 400 `no_device`）。`list_messages` / `get_message` /

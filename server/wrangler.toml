@@ -47,10 +47,6 @@ new_sqlite_classes = ["MessageRouter"]
 # refuses every request rather than serving a half-configured deployment.
 DEVICE_AUTH = "access-jwt"
 
-# Which /mcp principals may address every device (comma separated): an entry is
-# `access:<service token client id>` or an email (Access user JWT). Empty means
-# nobody is an admin — the default denies. `/ws/device` never consults it.
-RELAY_MCP_ADMINS = ""
 RELAY_TTL_SECONDS = "86400"
 RELAY_MAX_ATTEMPTS = "5"
 # How long a `dispatching` row may go without any ack before the alarm re-queues
@@ -69,6 +65,7 @@ RELAY_BOTS_REFRESH_TIMEOUT_SECONDS = "5"
 # Secrets (set with `wrangler secret put`, never in this file):
 #   DEVICE_AUTH_STUB_CLIENT_ID       (only when DEVICE_AUTH=stub)
 #   DEVICE_AUTH_STUB_CLIENT_SECRET   (only when DEVICE_AUTH=stub)
+#   RELAY_MCP_ADMINS                Optional /mcp Access JWT allowlist
 #   ACCESS_TEAM_DOMAIN               <team>.cloudflareaccess.com
 #   ACCESS_AUD_DEVICE                AUD of the app in front of /ws/device
 #   ACCESS_AUD_MCP                   AUD of the app in front of /mcp

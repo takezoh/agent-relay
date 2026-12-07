@@ -4,8 +4,7 @@ import {
   canSeeBot,
   canSeeDevice,
   canSeeMessage,
-  isMcpAdmin,
-  parseMcpAdmins,
+  matchesAccessAllowlist,
   resolveDeviceScope,
   resolveBotRecipient,
   resolveSendTarget,
@@ -105,35 +104,32 @@ describe("RELAY_MCP_ADMINS", () => {
     via: "access-jwt",
   };
 
-  it("is empty by default: no string, empty string and blanks mean no admins", () => {
-    expect(parseMcpAdmins(undefined)).toEqual([]);
-    expect(parseMcpAdmins(null)).toEqual([]);
-    expect(parseMcpAdmins(42)).toEqual([]);
-    expect(parseMcpAdmins("")).toEqual([]);
-    expect(parseMcpAdmins("   ,  , ")).toEqual([]);
-    expect(isMcpAdmin(serviceToken, [])).toBe(false);
+  it("preserves client ID formats and legacy administrator casing", () => {
+    const matches = (principal: Principal, entry: string) =>
+      matchesAccessAllowlist(principal, entry, { legacyAdminClientIds: true });
+    expect(matches(serviceToken, " ACCESS:ABC123.access , other@example.test ")).toBe(true);
+    expect(matches(serviceToken, "abc123.access")).toBe(true);
+    expect(matches(user, "ADMIN@EXAMPLE.TEST")).toBe(true);
+    expect(matches(user, "access:abc123.access")).toBe(false);
+    expect(matchesAccessAllowlist(serviceToken, "ABC123.access")).toBe(false);
   });
 
-  it("accepts access:<client id> for a Service Token and lowercases emails", () => {
-    expect(parseMcpAdmins(" access:ABC123.access , admin@example.test ")).toEqual([
-      "access:abc123.access",
-      "<owner-email>",
-    ]);
-    expect(isMcpAdmin(serviceToken, parseMcpAdmins("access:abc123.access"))).toBe(true);
-    expect(isMcpAdmin(user, parseMcpAdmins("admin@example.test"))).toBe(true);
-    // The device id form works for a user too, and neither leaks across forms.
-    expect(isMcpAdmin(user, parseMcpAdmins("access:<owner-email>"))).toBe(true);
-    expect(isMcpAdmin(serviceToken, parseMcpAdmins("<owner-email>"))).toBe(false);
-    expect(isMcpAdmin(user, parseMcpAdmins("access:abc123.access"))).toBe(false);
+  it("rejects empty or malformed entries and stub identities", () => {
+    for (const entry of [undefined, null, 42, "", " , ", "access:", "email:", "sub:", "access:abc 123"]) {
+      expect(matchesAccessAllowlist(serviceToken, entry)).toBe(false);
+    }
+    expect(matchesAccessAllowlist({ ...serviceToken, via: "stub" }, "abc123.access")).toBe(false);
   });
 
-  it("ignores entries it cannot read: bare client ids, bare prefixes, inner spaces", () => {
-    expect(parseMcpAdmins("abc123.access")).toEqual([]);
-    expect(parseMcpAdmins("access:")).toEqual([]);
-    expect(parseMcpAdmins("access:abc 123")).toEqual([]);
-    expect(parseMcpAdmins("not an email")).toEqual([]);
-    expect(isMcpAdmin(serviceToken, parseMcpAdmins("abc123.access"))).toBe(false);
+  it("folds ASCII email case and compares the subject exactly", () => {
+    const dcr = { ...user, clientId: "dcr", email: "ÄOwner@Example.test", subject: "Owner-ID" };
+    expect(matchesAccessAllowlist(dcr, "email:Äowner@example.test")).toBe(true);
+    expect(matchesAccessAllowlist(dcr, "email:äowner@example.test")).toBe(false);
+    expect(matchesAccessAllowlist(dcr, "sub:owner-id, sub:Owner-ID")).toBe(true);
+    expect(matchesAccessAllowlist(dcr, "sub:owner-id")).toBe(false);
+    expect(matchesAccessAllowlist(dcr, "email:dcr, sub:dcr")).toBe(false);
   });
+
 });
 
 describe("admin scope", () => {

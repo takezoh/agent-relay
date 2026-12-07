@@ -38,45 +38,41 @@ export function visibleDeviceIds(principal: Principal): string[] {
   return [principal.deviceId];
 }
 
-/**
- * `RELAY_MCP_ADMINS` — the principals that may address every device over
- * `/mcp` (never over `/ws/device`).
- *
- * An entry is either `access:<client id>` (the Service Token client id, i.e.
- * the same value the Worker turns into `deviceId`) or an email address (an
- * Access user JWT, compared case-insensitively). Anything else — a bare client
- * id, an entry with inner whitespace, a bare `access:` — is ignored, and an
- * empty or unset value means no admins at all: the default denies.
- */
-export function parseMcpAdmins(raw: unknown): string[] {
-  if (typeof raw !== "string") return [];
-  const entries: string[] = [];
-  for (const part of raw.split(",")) {
-    const entry = part.trim().toLowerCase();
-    if (entry === "") continue;
-    if (entry.startsWith("access:")) {
-      const clientId = entry.slice("access:".length);
-      if (clientId !== "" && !/\s/.test(clientId)) entries.push(entry);
-      continue;
-    }
-    // A user JWT's identity is the email; the device id is `access:<email>`.
-    if (/^[^@\s]+@[^@\s]+$/.test(entry)) entries.push(entry);
-  }
-  return entries;
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-/** Is this principal listed in `RELAY_MCP_ADMINS`? Empty list means nobody. */
-export function isMcpAdmin(principal: Principal, admins: readonly string[]): boolean {
-  if (admins.length === 0) return false;
-  const clientId = principal.clientId.trim().toLowerCase();
-  if (clientId === "") return false;
-  // The same client id is `access:<client id>` in production and a second form
-  // is the email itself; both are compared here so the entry means the
-  // credential's client id, not the storage prefix of the device row.
-  const forms = [`access:${clientId}`, clientId];
-  return admins.some(
-    (entry) => forms.includes(entry) || entry === principal.deviceId.trim().toLowerCase(),
-  );
+/** Match only identity fields that the Access JWT verifier supplied. */
+export function matchesAccessAllowlist(
+  identity: Principal & { email?: string; subject?: string },
+  configured: unknown,
+  options: { legacyAdminClientIds?: boolean } = {},
+): boolean {
+  if (identity.via !== "access-jwt" || typeof configured !== "string") return false;
+  return configured.split(",").some((part) => {
+    const entry = part.trim();
+    if (entry === "" || /\s/.test(entry)) return false;
+
+    if (entry.startsWith("email:")) {
+      const email = entry.slice("email:".length);
+      return email !== "" && identity.email !== undefined &&
+        asciiLower(identity.email) === asciiLower(email);
+    }
+    if (entry.startsWith("sub:")) {
+      const subject = entry.slice("sub:".length);
+      return subject !== "" && identity.subject === subject;
+    }
+
+    const prefixed = entry.startsWith("access:") ||
+      (options.legacyAdminClientIds === true && asciiLower(entry).startsWith("access:"));
+    const clientId = prefixed ? entry.slice("access:".length) : entry;
+    if (clientId === "" || identity.clientId === "") return false;
+    if (clientId === identity.clientId) return true;
+    // Existing admin settings folded prefixed IDs and unprefixed email IDs.
+    return options.legacyAdminClientIds === true &&
+      (prefixed || /^[^@\s]+@[^@\s]+$/.test(entry)) &&
+      clientId.toLowerCase() === identity.clientId.toLowerCase();
+  });
 }
 
 /** What an admin may reach beyond its own device. */

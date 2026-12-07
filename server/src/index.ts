@@ -16,7 +16,7 @@ import {
   authInputFromEnv,
   normaliseMode,
 } from "./core/auth.js";
-import { isMcpAdmin, parseMcpAdmins } from "./core/authorization.js";
+import { matchesAccessAllowlist } from "./core/authorization.js";
 import { healthBody, matchRoute } from "./core/routing.js";
 import { createAccessJwtVerifier } from "./access-jwt.js";
 import { ROUTER_NAME } from "./durable-object.js";
@@ -110,15 +110,6 @@ export default {
     headers.set("x-relay-client", decision.identity.clientId);
     headers.set("x-relay-via", decision.identity.via);
 
-    // RELAY_MCP_ADMINS is an /mcp-only policy: it never applies to a daemon's
-    // `/ws/device` connection, so a device cannot widen its own reach.
-    if (
-      route.kind === "mcp" &&
-      isMcpAdmin(decision.identity, parseMcpAdmins(env.RELAY_MCP_ADMINS))
-    ) {
-      headers.set("x-relay-admin", "1");
-    }
-
     if (route.kind === "device-ws") {
       if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {
         return json(
@@ -133,11 +124,12 @@ export default {
       return stub.fetch(new Request(new URL("/ws", url.origin), { headers }));
     }
 
-    // route.kind === "mcp"
-    if (
-      decision.identity.via === "access-jwt" &&
-      canListAllDevices(decision.identity, env.RELAY_MCP_LIST_DEVICES_CLIENT_ID)
-    ) {
+    if (matchesAccessAllowlist(decision.identity, env.RELAY_MCP_ADMINS, {
+      legacyAdminClientIds: true,
+    })) {
+      headers.set("x-relay-admin", "1");
+    }
+    if (matchesAccessAllowlist(decision.identity, env.RELAY_MCP_LIST_DEVICES_CLIENT_ID)) {
       headers.set("x-relay-list-all-devices", "1");
     }
     const body = await request.text();
@@ -150,27 +142,6 @@ export default {
     );
   },
 };
-
-function asciiLower(value: string): string {
-  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-}
-
-function canListAllDevices(
-  identity: { clientId: string; email?: string; subject?: string },
-  configured: string | undefined,
-): boolean {
-  return (configured ?? "").split(",").some((part) => {
-    const entry = part.trim();
-    if (entry.startsWith("email:")) {
-      return identity.email !== undefined &&
-        asciiLower(identity.email) === asciiLower(entry.slice("email:".length));
-    }
-    if (entry.startsWith("sub:")) {
-      return identity.subject === entry.slice("sub:".length);
-    }
-    return entry === identity.clientId;
-  });
-}
 
 function json(
   body: Record<string, unknown>,

@@ -1,19 +1,14 @@
-/**
- * `RELAY_MCP_ADMINS`: a principal listed there may address every device over
- * `/mcp`; everyone else stays on its own device. Two devices are registered
- * through the real WebSocket path so the tests see the same rows a deployment
- * would (SQLite-backed, not a stub store).
- */
-
 import { reset } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   BOT_DEVELOPER,
   BOT_REVIEWER,
+  TEST_CLIENT_ID,
   callTool,
   connectDevice,
   deviceIdFor,
+  routerStub,
   sayHello,
   type DeviceOptions,
 } from "./helpers.js";
@@ -25,13 +20,24 @@ const deviceB: DeviceOptions = {
   envOverrides: { DEVICE_AUTH_STUB_CLIENT_ID: "device-b" },
 };
 
-/** Device A ("test-client-id") is the admin in these tests. */
-const ADMIN = { RELAY_MCP_ADMINS: "access:test-client-id" };
-const adminOptions: DeviceOptions = { envOverrides: ADMIN };
-const adminBDeviceOptions: DeviceOptions = {
-  clientId: "device-b",
-  envOverrides: { DEVICE_AUTH_STUB_CLIENT_ID: "device-b", ...ADMIN },
-};
+// Exercise the router's admin context separately from JWT verification.
+async function callAsAdmin(name: string, args: Record<string, unknown> = {}) {
+  const response = await routerStub().fetch(new Request("https://relay.test/mcp", {
+    method: "POST",
+    headers: {
+      "x-relay-device": deviceIdFor(),
+      "x-relay-client": TEST_CLIENT_ID,
+      "x-relay-via": "stub",
+      "x-relay-admin": "1",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
+    }),
+  }));
+  expect(response.status).toBe(200);
+  const body = await response.json<{ result: { structuredContent: Record<string, unknown> } }>();
+  return body.result.structuredContent;
+}
 
 beforeEach(async () => {
   await reset();
@@ -58,20 +64,20 @@ function ids(rows: Record<string, unknown>[], key: string): string[] {
 }
 
 describe("admin over /mcp", () => {
-  it("shows every device and every bot to a listed principal only", async () => {
+  it("shows every device and every bot in the admin context", async () => {
     await withDevices(async () => {
-      const adminDevices = (await callTool("list_devices", {}, adminOptions))
+      const adminDevices = (await callAsAdmin("list_devices"))
         .devices as Record<string, unknown>[];
       expect(ids(adminDevices, "device_id")).toEqual(
         [deviceIdFor(), deviceIdFor("device-b")].sort(),
       );
 
-      const adminBots = (await callTool("list_bots", {}, adminOptions))
+      const adminBots = (await callAsAdmin("list_bots"))
         .bots as Record<string, unknown>[];
       // A holds Developer and the paused Reviewer; B holds its own bot.
       expect(ids(adminBots, "bot_id")).toEqual([BOT_DEVELOPER, BOT_REVIEWER, BOT_ON_B].sort());
 
-      const narrowed = (await callTool("list_bots", { device_id: deviceIdFor("device-b") }, adminOptions))
+      const narrowed = (await callAsAdmin("list_bots", { device_id: deviceIdFor("device-b") }))
         .bots as Record<string, unknown>[];
       expect(ids(narrowed, "bot_id")).toEqual([BOT_ON_B]);
       expect(narrowed[0]?.device_id).toBe(deviceIdFor("device-b"));
@@ -100,17 +106,15 @@ describe("admin over /mcp", () => {
 
   it("sends to another device, but refuses to guess between two of them", async () => {
     await withDevices(async ({ b }) => {
-      const ambiguous = await callTool(
+      const ambiguous = await callAsAdmin(
         "send_message",
         { bot_id: BOT_ON_B, body: "no device_id" },
-        adminOptions,
       );
       expect(ambiguous.error).toMatchObject({ code: "ambiguous_device", status: 400 });
 
-      const sent = await callTool(
+      const sent = await callAsAdmin(
         "send_message",
         { bot_id: BOT_ON_B, body: "to B", device_id: deviceIdFor("device-b") },
-        adminOptions,
       );
       expect(sent.accepted).toBe(true);
       const message = sent.message as Record<string, unknown>;
@@ -132,10 +136,9 @@ describe("admin over /mcp", () => {
 
   it("follows a request and its reply across devices", async () => {
     await withDevices(async ({ b }) => {
-      const sent = await callTool(
+      const sent = await callAsAdmin(
         "send_message",
         { bot_id: BOT_ON_B, body: "cross-device", device_id: deviceIdFor("device-b") },
-        adminOptions,
       );
       const messageId = (sent.message as Record<string, unknown>).message_id as string;
       await b.nextNewFrame((frame) => frame.type === "dispatch");
@@ -150,20 +153,20 @@ describe("admin over /mcp", () => {
       });
       await b.nextNewFrame((frame) => frame.type === "ack_recorded" && frame.message_id === messageId);
 
-      const status = await callTool("get_message_status", { message_id: messageId }, adminOptions);
+      const status = await callAsAdmin("get_message_status", { message_id: messageId });
       expect(status.state).toBe("reply_received");
       expect(status.has_reply).toBe(true);
 
-      const thread = (await callTool("list_messages", { conversation: messageId }, adminOptions))
+      const thread = (await callAsAdmin("list_messages", { conversation: messageId }))
         .messages as Record<string, unknown>[];
       expect(thread.map((row) => row.body)).toContain("answered on B");
 
       // The reply is an inbox message on B: the admin can read and ack it.
       const replyId = thread.find((row) => row.body === "answered on B")?.message_id as string;
-      expect((await callTool("get_message", { message_id: replyId }, adminOptions)).message).toMatchObject(
+      expect((await callAsAdmin("get_message", { message_id: replyId })).message).toMatchObject(
         { message_id: replyId, read: false },
       );
-      expect(await callTool("acknowledge", { message_id: replyId }, adminOptions)).toMatchObject({
+      expect(await callAsAdmin("acknowledge", { message_id: replyId })).toMatchObject({
         message_id: replyId,
         read: true,
       });
@@ -180,24 +183,13 @@ describe("admin over /mcp", () => {
     });
   });
 
-  it("ignores malformed RELAY_MCP_ADMINS entries", async () => {
+  it("does not grant admin access to stub credentials", async () => {
     await withDevices(async () => {
-      // A bare client id (no `access:` and not an email) is not a principal.
-      const bare = await callTool("list_devices", {}, {
-        envOverrides: { RELAY_MCP_ADMINS: "test-client-id" },
+      const devices = await callTool("list_devices", {}, {
+        envOverrides: { RELAY_MCP_ADMINS: "access:test-client-id,test-client-id" },
       });
-      expect(ids(bare.devices as Record<string, unknown>[], "device_id")).toEqual([deviceIdFor()]);
-      // An entry with inner whitespace is dropped for the same reason.
-      const spaced = await callTool("list_devices", {}, {
-        envOverrides: { RELAY_MCP_ADMINS: "access:test client id, " },
-      });
-      expect(ids(spaced.devices as Record<string, unknown>[], "device_id")).toEqual([deviceIdFor()]);
-      // The email form also matches: an Access user JWT's client id is the email.
-      const email = await callTool("list_devices", {}, {
-        envOverrides: { RELAY_MCP_ADMINS: "someone@example.com, Test-Client-Id@example.com" },
-      });
-      expect(ids(email.devices as Record<string, unknown>[], "device_id")).toEqual([deviceIdFor()]);
+      expect(devices.devices).toMatchObject([{ device_id: deviceIdFor() }]);
+      expect(devices.devices).toHaveLength(1);
     });
   });
-
 });

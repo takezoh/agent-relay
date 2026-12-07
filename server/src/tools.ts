@@ -144,7 +144,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "list_messages",
     title: "List the Remote Inbox",
     description:
-      "The inbox: answers a bot sent to this device, oldest first. Each answer is its own message with reply_to (the request it answers), kind (reply / progress / error) and read (already acknowledged). direction: \"sent\" lists the requests this device made instead, with every reply of one request kept as a separate message, so several answers to one request are all returned. Acknowledge what you have processed; unread_only then shows what is left. next_cursor pages: pass it as cursor to continue, and null means the end. A cursor is opaque: do not parse or build one.",
+      "The inbox: answers a bot sent to this device, oldest first. Administrators can read across devices. Pass a request ID as conversation to find its replies. Each answer is its own message with reply_to (the request it answers), kind (reply / progress / error) and read (already acknowledged). direction: \"sent\" lists the requests this device made instead, with every reply of one request kept as a separate message, so several answers to one request are all returned. Acknowledge what you have processed; unread_only then shows what is left. next_cursor pages: pass it as cursor to continue, and null means the end. A cursor is opaque: do not parse or build one.",
     inputSchema: {
       type: "object",
       properties: {
@@ -176,7 +176,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "get_message",
     title: "Get one message",
     description:
-      "One message: a request with its state, attempts and acknowledgements, or an inbox answer with reply_to, kind and read.",
+      "Look up a request or reply by message_id. Administrators can look up messages across devices. A request has a delivery state, attempts, and acknowledgements. A reply has reply_to, kind, and read.",
     inputSchema: {
       type: "object",
       properties: { message_id: { type: "string" } },
@@ -188,7 +188,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "get_message_status",
     title: "Get message status",
     description:
-      "The delivery lifecycle of one request: accepted -> queued -> dispatching -> delivered -> reply_received, or unknown / failed / expired, plus which acknowledgement stage it reached and whether any answer arrived. Requests only: an inbox message has no delivery state.",
+      "The delivery lifecycle of one request: accepted -> queued -> dispatching -> delivered -> reply_received, or unknown / failed / expired, plus which acknowledgement stage it reached and whether any answer arrived. Use the request's message_id. Administrators can look up requests across devices.",
     inputSchema: {
       type: "object",
       properties: { message_id: { type: "string" } },
@@ -200,7 +200,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "acknowledge",
     title: "Acknowledge a message",
     description:
-      "Mark one inbox message as processed, so unread_only stops returning it. Idempotent: acknowledging the same message twice succeeds and changes nothing the second time. Only received messages can be acknowledged; an unknown or out-of-scope message id is reported as not found.",
+      "Mark one inbox message as processed, so unread_only stops returning it. Idempotent: acknowledging the same message twice succeeds and changes nothing the second time. Use the reply's message_id. Administrators can acknowledge replies across devices. An unknown or out-of-scope message ID returns message_not_found.",
     inputSchema: {
       type: "object",
       properties: { message_id: { type: "string" } },
