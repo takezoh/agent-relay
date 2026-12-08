@@ -5,6 +5,7 @@ import {
   BOT_DEVELOPER,
   callTool,
   connectDevice,
+  DEFAULT_BOTS,
   deviceIdFor,
   routerStub,
   sayHello,
@@ -32,6 +33,10 @@ describe("per-device visibility", () => {
     try {
       await sayHello(deviceA);
       await sayHello(deviceB, [{ bot_id: BOT_ON_B, name: "Reviewer" }]);
+      // Each daemon answers the re-read every list_bots / list_devices makes,
+      // so this test does not wait out the silent-daemon limit on every call.
+      deviceA.answerRefreshWith(DEFAULT_BOTS);
+      deviceB.answerRefreshWith([{ bot_id: BOT_ON_B, name: "Reviewer" }]);
 
       const sentByA = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "from A" });
       const messageA = (sentByA.message as Record<string, unknown>).message_id as string;

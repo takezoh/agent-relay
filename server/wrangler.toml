@@ -61,6 +61,10 @@ RELAY_BOTS_STALE_SECONDS = "900"
 # under the daemon CLI timeout (--send-timeout, 120s): a late answer is still
 # stored, but the MCP call must not hang on it.
 RELAY_BOTS_REFRESH_TIMEOUT_SECONDS = "5"
+# How long an offline device keeps its row and bot list before it is deleted
+# (core/presence.ts). A daemon that reconnects within this window comes back
+# with its list; after it, the device must connect again to reappear.
+RELAY_DEVICE_GRACE_SECONDS = "600"
 
 # Secrets (set with `wrangler secret put`, never in this file):
 #   DEVICE_AUTH_STUB_CLIENT_ID       (only when DEVICE_AUTH=stub)

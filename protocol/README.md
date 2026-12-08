@@ -139,7 +139,7 @@ The daemon reports an Orca CLI failure or timeout with `bots_refresh_failed`. Th
 
 ## `list_bots` staleness and refresh
 
-C-3 defines optional `device_id` and `refresh` arguments. `refresh` defaults to false.
+C-3 defines an optional `device_id` argument. `refresh` is accepted and ignored: connected devices are always re-read (see below).
 
 - Without `device_id`, return every visible device that is connected or has a snapshot. Visibility currently covers the calling device alone. With `device_id`, return only the selected device. Invisible devices return 403 `device_not_visible`.
 - Return `bots[]` entries with `device_id`, `bot_id`, `name`, `specialty`, `paused`, `observed_at`, and `stale`. Return `devices[]` entries with `device_id`, `name`, `platform`, `connected`, `connected_at`, `last_seen`, `observed_at`, `stale`, `stale_reasons`, and `last_refresh_error`. The same function builds `devices[]` for `list_devices`. Tests compare the shapes and keep `connected` and `stale` consistent.
@@ -155,9 +155,20 @@ C-3 defines optional `device_id` and `refresh` arguments. `refresh` defaults to 
 
 - Offline devices are always stale. Connected devices can also be stale when their snapshot exceeds the TTL.
 - Bot membership changes when people add or remove Bots. Since the router observes devices only on connection and explicit refresh, a short TTL would make connected devices appear stale most of the time. A 15-minute window lets a working session pick up Bot changes and lets neglected snapshots become stale within that session.
-- `refresh: true` sends `bots_refresh` to visible connected devices and waits up to `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` (default 5 seconds) for `bots_snapshot` or `bots_refresh_failed`. `orca bot list --json` usually takes less than one second in a short-lived child process. Waiting for the daemon's full CLI timeout (`--send-timeout`, default 120 seconds) would make the MCP call unresponsive.
+- Every `list_bots` and `list_devices` call first sends `bots_refresh` to each connected device it reports and waits up to `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` (default 5 seconds) for `bots_snapshot` or `bots_refresh_failed`. The answer replaces the stored list, so the stored list is the live one. `send_message` re-reads the target device the same way before it resolves the bot. Inventory changes in Orca are therefore visible to the next call, without a periodic refresh. `orca bot list --json` usually takes less than one second in a short-lived child process. Waiting for the daemon's full CLI timeout (`--send-timeout`, default 120 seconds) would make the MCP call unresponsive.
 - A wait timeout returns `stale: true`, `refresh_failed` in `stale_reasons`, and `refresh_timeout: ...` in `last_refresh_error`. Temporary response codes are `refresh_timeout` for the wait limit, `socket_send_failed` if the request could not be written, and `device_offline` if the socket closed just before sending. Timeouts and send failures are not persisted. A late `bots_snapshot` is stored and the next call returns the new `observed_at`.
 - The router persists `bots_refresh_failed` on the device and reports `stale: true` until the next successful observation.
+
+## Device presence (grace period)
+
+A device row is a device only while it is live. This one rule lives in `server/src/core/presence.ts` (`isDeviceLive`), and `list_devices`, `list_bots`, `send_message` and the sweep all call it.
+
+- A connected device is always live.
+- An offline device is live for `RELAY_DEVICE_GRACE_SECONDS` (default 600 seconds, 10 minutes) after `last_seen` (its last hello, socket close, or MCP call). The grace is inclusive.
+- Past the grace, the device row and its bot list are deleted. The sweep runs lazily at the start of each `/mcp` call, and never deletes a connected device.
+- Inside the grace, an offline device is listed with `stale: true` and `offline`, and its bots are listed and sendable. Past it, the device is not listed, `list_bots` returns no bots for it, and `send_message` is refused with `device_not_live` (404).
+- A device that reconnects inside the grace keeps its row and is listed again at once. One that reconnects after the grace is recorded anew from its hello.
+- There is no deregistration tool. Removal is the grace expiring.
 - Tests in `server/test/discovery.spec.ts` cover “never reports an offline device's snapshot as fresh (C-3)”, “reports stale when the re-read fails, and remembers the failure”, and “answers stale when the re-read does not arrive within the limit”. Go's `TestBotsRefreshAnswersWithASnapshotOrAFailure` checks that the daemon always answers.
 
 ## ACK stages

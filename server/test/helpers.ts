@@ -105,6 +105,11 @@ export interface OpenedSocket {
     match?: (frame: Record<string, unknown>) => boolean,
   ): Promise<Record<string, unknown>>;
   send(frame: Record<string, unknown>): void;
+  /**
+   * Answer every `bots_refresh` with this bot list, as a daemon would. Without
+   * it the socket stays silent, so the router's bounded wait expires.
+   */
+  answerRefreshWith(bots: { bot_id: string; name: string }[]): void;
   close(): void;
 }
 
@@ -140,9 +145,19 @@ export function openDeviceSocket(response: Response): OpenedSocket {
     closedResolve = resolve;
   });
 
+  let refreshAnswer: { bot_id: string; name: string }[] | null = null;
   socket.addEventListener("message", (event) => {
     const frame = JSON.parse(String(event.data)) as Record<string, unknown>;
     frames.push(frame);
+    if (frame.type === "bots_refresh" && refreshAnswer !== null) {
+      socket.send(
+        JSON.stringify({
+          type: "bots_snapshot",
+          observed_at: new Date().toISOString(),
+          bots: refreshAnswer,
+        }),
+      );
+    }
     for (let i = waiters.length - 1; i >= 0; i -= 1) {
       const waiter = waiters[i]!;
       if (waiter.match(frame)) {
@@ -191,6 +206,9 @@ export function openDeviceSocket(response: Response): OpenedSocket {
     closed,
     send(frame) {
       socket.send(JSON.stringify(frame));
+    },
+    answerRefreshWith(bots) {
+      refreshAnswer = bots;
     },
     nextFrame(match = () => true) {
       return wait(match, 0, false);

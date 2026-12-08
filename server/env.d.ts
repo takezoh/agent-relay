@@ -29,6 +29,8 @@ interface RelayEnv {
   readonly RELAY_DISPATCH_BATCH?: string;
   readonly RELAY_BOTS_STALE_SECONDS?: string;
   readonly RELAY_BOTS_REFRESH_TIMEOUT_SECONDS?: string;
+  /** How long an offline device keeps its row and bot list (default 600). */
+  readonly RELAY_DEVICE_GRACE_SECONDS?: string;
 }
 
 interface Env extends RelayEnv {}

@@ -362,7 +362,7 @@ describe("worker boundary with Access JWT", () => {
       });
       expect(await tool("send_message", {
         ...target, bot_id: BOT_DEVELOPER, body: "out of scope",
-      }, ownerJwt, allowlist)).toMatchObject({ error: { code: "unknown_bot" } });
+      }, ownerJwt, allowlist)).toMatchObject({ error: { code: "device_not_live" } });
 
       const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "local" });
       expect(sent).toMatchObject({ accepted: true });
@@ -445,7 +445,7 @@ describe("worker boundary with Access JWT", () => {
           error: { status: 403, code: "device_not_visible" },
         });
         expect(await tool("send_message", request, jwt)).toMatchObject({
-          error: { status: 404, code: "unknown_bot" },
+          error: { status: 404, code: "device_not_live" },
         });
       }
       const sent = await tool("send_message", request);

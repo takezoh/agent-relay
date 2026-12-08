@@ -96,27 +96,26 @@ describe("observed_at", () => {
     }
   });
 
-  it("stores a snapshot the daemon sends on request", async () => {
+  it("stores an unsolicited snapshot; a silent re-read leaves it in place, stale", async () => {
     const device = await connectDevice();
     try {
       await sayHello(device, undefined, undefined, new Date(Date.now() - 120_000).toISOString());
-      const before = await callTool("list_bots", { device_id: deviceIdFor() });
-      expect(before.bots).toHaveLength(2);
-
       const observedAt = new Date(Date.now() - 1000).toISOString();
       device.send({
         type: "bots_snapshot",
         observed_at: observedAt,
         bots: [{ bot_id: "11111111-2222-3333-4444-555555555555", name: "Only" }],
       });
+      // This socket never answers bots_refresh, so each list_bots waits the
+      // test limit (1s) and then reports the stored snapshot as stale.
       const after = await waitFor(async () => {
         const listed = await callTool("list_bots", { device_id: deviceIdFor() });
         return (listed.bots as Record<string, unknown>[]).length === 1 ? listed : null;
       });
       expect(firstBot(after).name).toBe("Only");
       expect(firstDevice(after).observed_at).toBe(observedAt);
-      expect(firstDevice(after).stale).toBe(false);
-      expect(firstDevice(after).stale_reasons).toEqual([]);
+      expect(firstDevice(after).stale).toBe(true);
+      expect(firstDevice(after).stale_reasons).toEqual(["refresh_failed"]);
     } finally {
       device.close();
       await device.closed;
@@ -191,9 +190,7 @@ describe("stale", () => {
 describe("refresh", () => {
   it("waits for the re-read and answers with the new snapshot", async () => {
     await withDevice(async (device) => {
-      expect((await callTool("list_bots", { device_id: deviceIdFor() })).bots).toHaveLength(2);
-
-      const pending = callTool("list_bots", { device_id: deviceIdFor(), refresh: true });
+      const pending = callTool("list_bots", { device_id: deviceIdFor() });
       const request = await device.nextNewFrame((frame) => frame.type === "bots_refresh");
       expect(request.type).toBe("bots_refresh");
       device.send({
@@ -251,10 +248,12 @@ describe("refresh", () => {
       expect(String(row.last_refresh_error)).toContain("refresh_timeout");
       expect(listed.bots).toHaveLength(2);
 
-      // The unanswered request is not persisted: a plain list_bots is fresh
-      // again (the snapshot itself did not change).
+      // The unanswered request is not persisted: the next call asks again.
+      // ...and a later call re-reads again: once the daemon answers, it is fresh.
+      device.answerRefreshWith([{ bot_id: BOT_DEVELOPER, name: "Developer" }]);
       const later = await callTool("list_bots", { device_id: deviceIdFor() });
       expect(firstDevice(later).stale).toBe(false);
+      expect(later.bots).toHaveLength(1);
     } finally {
       device.close();
       await device.closed;

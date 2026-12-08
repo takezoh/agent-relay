@@ -36,7 +36,7 @@ One Durable Object, `MessageRouter` named `router`, holds all devices, messages,
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_devices` | None | `devices[]` with `device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`, `stale`, `stale_reasons`, and `last_refresh_error` |
-| `list_bots` | Optional `device_id` and `refresh` | Requested `device_id` or null, `bots[]` with `device_id`, `bot_id` (Orca UUID), `name`, `specialty`, `paused`, `observed_at`, and `stale`, and `devices[]` in the same shape as `list_devices`. Paused Bots can receive messages. |
+| `list_bots` | Optional `device_id` (`refresh` is accepted and ignored: connected devices are always re-read) | Requested `device_id` or null, `bots[]` with `device_id`, `bot_id` (Orca UUID), `name`, `specialty`, `paused`, `observed_at`, and `stale`, and `devices[]` in the same shape as `list_devices`. Paused Bots can receive messages. |
 | `send_message` | Required `bot_id` and `body`, optional `subject`, `reply_to`, `idempotency_key`, and `bot_name` | `message`, `accepted: true`, and `idempotent_replay` |
 | `list_messages` | Optional `direction`, `unread_only`, `conversation`, `cursor`, `bot_id`, and `limit` | `messages[]` in insertion order and `next_cursor` (null on the last page) |
 | `get_message` | Required `message_id` | `message` |
@@ -166,7 +166,7 @@ The table mirrors `protocol/README.md`, which defines the contract alongside the
 
 An ACK requires `stage`. The daemon sends `daemon` on receipt, before running the CLI, and `orca` after the CLI returns a `messageId`. Both go on the same socket in that order. The Worker rejects ACKs without `stage` as `bad_frame`.
 
-The daemon sends `hello` once per connection. Bot changes appear on reconnection and in response to `bots_refresh` from `list_bots(refresh: true)`. The daemon rereads `orca bot list --json` at each connection and reports its observation time in `observed_at`. A `hello` that omits that field leaves the stored list in place. See **Bot snapshot observation time** and **list_bots staleness and refresh** in `protocol/README.md`.
+The daemon sends `hello` once per connection. Bot changes appear on reconnection and in response to `bots_refresh`, which `list_bots`, `list_devices` and `send_message` send to a connected device before they read its list. The daemon rereads `orca bot list --json` at each connection and reports its observation time in `observed_at`. A `hello` that omits that field leaves the stored list in place. See **Bot snapshot observation time** and **list_bots staleness and refresh** in `protocol/README.md`.
 
 Device identity comes from the WebSocket tag or attachment, which derives from the authenticated credential. `hello.device` is self-reported and used for display.
 
@@ -196,6 +196,7 @@ The tests run a real Worker, Durable Object, SQLite, and WebSocket Hibernation i
 | (g) Return shape for all seven tools | `test/lifecycle.spec.ts`, `test/mcp.spec.ts` |
 | Remote Inbox with separate replies, multiple replies per request, cursors, unread status, and acknowledgment | `test/inbox.spec.ts` |
 | (h) Bot snapshot observation time, staleness, and refresh | `test/discovery.spec.ts`, `test/core-discovery.spec.ts` |
+| (i) Device grace period and presence | `test/device-lifecycle.spec.ts`, `test/core-presence.spec.ts` |
 | Alarm-driven retries and expiration | `test/recovery.spec.ts` covers NACK code classification, retries after ACK loss, stopping at `unknown`, and TTL. |
 
 ### Test configuration
@@ -235,7 +236,8 @@ The following nonsecret settings are in `[vars]` in `wrangler.toml`.
 | `RELAY_ACK_TIMEOUT_SECONDS` | `300` | Wait before requeuing a `dispatching` request without an ACK. Set longer than the daemon's send timeout. |
 | `RELAY_DISPATCH_BATCH` | `20` | Maximum messages per dispatch batch |
 | `RELAY_BOTS_STALE_SECONDS` | `900` | Age in seconds since `observed_at` before a Bot snapshot becomes `stale` |
-| `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` | `5` | Maximum seconds `list_bots(refresh: true)` waits for a refresh. Late replies are still stored. |
+| `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` | `5` | Maximum seconds a `list_bots`, `list_devices` or `send_message` call waits for a connected device's re-read. Late replies are still stored. |
+| `RELAY_DEVICE_GRACE_SECONDS` | `600` | How long an offline device keeps its row and bot list before they are deleted. A connected device is never deleted. |
 
 Use `wrangler secret put` for the following bindings.
 

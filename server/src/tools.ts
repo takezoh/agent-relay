@@ -21,6 +21,7 @@ import {
   resolveDeviceScope,
   resolveSendTarget,
 } from "./core/authorization.js";
+import { isDeviceLive } from "./core/presence.js";
 import {
   snapshotStaleness,
   type RefreshOutcome,
@@ -64,13 +65,15 @@ export interface ToolContext {
   ttlSeconds?: number;
   /** How old a bot snapshot may be before it is reported stale. */
   botsStaleSeconds: number;
+  /** How long an offline device keeps its row (core/presence.ts). */
+  deviceGraceSeconds: number;
   isDeviceConnected(deviceId: string): boolean;
   /** Fire-and-forget dispatch; must not delay the answer. */
   wakeDevice(deviceId: string): void;
   /**
    * Ask one connected device for a fresh bot list and wait a bounded time for
-   * the answer. The router still stores a late answer; this only decides what
-   * this call reports.
+   * the answer. The answer replaces the stored snapshot (a late answer too);
+   * this only decides what the calling tool reports.
    */
   refreshBots(deviceId: string): Promise<RefreshOutcome>;
 }
@@ -93,14 +96,14 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "list_devices",
     title: "List devices",
     description:
-      "Devices (computers running the Orca daemon) visible to the authenticated caller, with when each was last seen. connected is the socket state now; observed_at is when the daemon last read its bot list. stale means that list may be outdated: the device is offline, the snapshot is older than the TTL, or the last re-read failed. connected and stale are independent (a long-connected device can be stale).",
+      "Devices (computers running the Orca daemon) visible to the authenticated caller, with when each was last seen. A device is listed while it is connected or was offline for less than the grace period (10 minutes by default); after that it is removed and must connect again to reappear. A connected device is asked to re-read its bot list first, so this call may wait a bounded time. connected is the socket state now; observed_at is when the daemon last read its bot list. stale means that list may be outdated: the device is offline, the snapshot is older than the TTL, or the last re-read failed. connected and stale are independent (a long-connected device can be stale).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "list_bots",
     title: "List bots on a device",
     description:
-      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational. paused means the bot is not currently running: a paused bot is still started and delivered to, so it does not make the bot unreachable. Every entry carries observed_at (when the daemon read the list) and stale (the snapshot may be outdated: offline device, older than the TTL, or the last re-read failed), so an offline device is never reported as fresh. With refresh: true the connected devices are asked to re-read their list, and the answer waits a bounded time before falling back to stale: true.",
+      "Orca bots discovered on a device, from the daemon snapshot of `orca bot list --json`. bot_id is the stable Orca UUID and the only routing key; the name is informational. paused means the bot is not currently running: a paused bot is still started and delivered to, so it does not make the bot unreachable. Every entry carries observed_at (when the daemon read the list) and stale (the snapshot may be outdated: offline device, older than the TTL, or the last re-read failed), so an offline device is never reported as fresh. A connected device is always asked to re-read its list first, and the answer replaces the stored list; if the re-read does not arrive in time the stored list is returned with stale: true. Offline devices keep their last list, marked stale, until their grace period ends. refresh is accepted for compatibility and no longer changes the result.",
     inputSchema: {
       type: "object",
       properties: {
@@ -110,7 +113,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         },
         refresh: {
           type: "boolean",
-          description: "Ask connected devices to re-read `orca bot list --json` before answering.",
+          description: "Deprecated: connected devices are always re-read. Accepted and ignored.",
         },
       },
       additionalProperties: false,
@@ -120,7 +123,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     name: "send_message",
     title: "Send a message to an Orca bot",
     description:
-      "Queue a message for an Orca bot. Returns as soon as the message is stored (state queued); delivery and the bot answer are separate steps. Pass idempotency_key to make retries safe.",
+      "Queue a message for an Orca bot. Returns as soon as the message is stored (state queued); delivery and the bot answer are separate steps. A connected device's bot list is re-read first, so a bot Orca no longer has is refused with unknown_bot; a device past its grace period is refused with device_not_live. Pass idempotency_key to make retries safe.",
     inputSchema: {
       type: "object",
       properties: {
@@ -219,11 +222,11 @@ export async function callTool(
 ): Promise<ToolResult> {
   switch (name) {
     case "list_devices":
-      return listDevices(ctx);
+      return await listDevices(ctx);
     case "list_bots":
       return listBots(args, ctx);
     case "send_message":
-      return sendMessage(args, ctx);
+      return await sendMessage(args, ctx);
     case "list_messages":
       return listMessages(args, ctx);
     case "get_message":
@@ -237,13 +240,54 @@ export async function callTool(
   }
 }
 
-function listDevices(ctx: ToolContext): ToolResult {
-  const devices = ctx.admin || ctx.listAllDevices
-    ? ctx.store.listDevices().map((device) => deviceView(device, ctx))
-    : [ctx.store.getDevice(ctx.principal.deviceId)].flatMap((device) =>
-        device ? [deviceView(device, ctx)] : [],
-      );
+async function listDevices(ctx: ToolContext): Promise<ToolResult> {
+  const candidates =
+    ctx.admin || ctx.listAllDevices
+      ? ctx.store.listDevices()
+      : [ctx.store.getDevice(ctx.principal.deviceId)].flatMap((device) => (device ? [device] : []));
+  const live = candidates.filter((device) => isLive(device, ctx));
+  // The same re-read list_bots does, so the two tools cannot disagree about a
+  // silent device: a timeout is not stored, only the answer of this call.
+  const failures = await refreshConnected(
+    live.map((device) => device.device_id),
+    ctx,
+  );
+  const devices = live.map((device) => deviceView(device, ctx, failures.get(device.device_id)));
   return ok({ devices });
+}
+
+/**
+ * The only presence check the tools use. list_devices, list_bots and
+ * send_message all call it, so a device is either listed and sendable or
+ * neither (core/presence.ts).
+ */
+function isLive(device: DeviceRecord, ctx: ToolContext): boolean {
+  return isDeviceLive({
+    connected: ctx.isDeviceConnected(device.device_id),
+    lastSeen: device.last_seen,
+    now: ctx.now,
+    graceSeconds: ctx.deviceGraceSeconds,
+  });
+}
+
+/**
+ * Re-read the bot list of every connected device in `deviceIds`, all at once,
+ * each bounded by the same wait. Its answer is stored by the router, so after
+ * this the stored list is the live one (or, on failure, the last one, which
+ * the caller reports as stale).
+ */
+async function refreshConnected(
+  deviceIds: readonly string[],
+  ctx: ToolContext,
+): Promise<Map<string, RefreshOutcome>> {
+  const outcomes = new Map<string, RefreshOutcome>();
+  await Promise.all(
+    deviceIds.map(async (deviceId) => {
+      if (!ctx.isDeviceConnected(deviceId)) return;
+      outcomes.set(deviceId, await ctx.refreshBots(deviceId));
+    }),
+  );
+  return outcomes;
 }
 
 /** Every device id the store knows: the reach of an admin principal. */
@@ -260,23 +304,14 @@ async function listBots(args: Record<string, unknown>, ctx: ToolContext): Promis
   const requested =
     typeof args.device_id === "string" && args.device_id !== "" ? args.device_id : null;
 
-  // One re-read per connected device, all at once, each bounded by the same
-  // wait. A failure here is not fatal: the snapshot is returned with stale.
-  const failures = new Map<string, RefreshOutcome>();
-  if (args.refresh === true) {
-    await Promise.all(
-      scope.deviceIds.map(async (deviceId) => {
-        if (!ctx.isDeviceConnected(deviceId)) return;
-        failures.set(deviceId, await ctx.refreshBots(deviceId));
-      }),
-    );
-  }
+  // A failed re-read is not fatal: the stored list is returned with stale.
+  const failures = await refreshConnected(scope.deviceIds, ctx);
 
   const bots: Record<string, unknown>[] = [];
   const devices: Record<string, unknown>[] = [];
   for (const deviceId of scope.deviceIds) {
     const device = ctx.store.getDevice(deviceId);
-    if (!device) continue;
+    if (!device || !isLive(device, ctx)) continue;
     const connected = ctx.isDeviceConnected(deviceId);
     // Without device_id, only devices that are connected or still hold a
     // snapshot are listed: a device we know nothing about is not an inventory.
@@ -351,7 +386,7 @@ function describeRefreshFailure(failure: RefreshOutcome): string | null {
   return failure.reason ? `${code}: ${failure.reason}` : code;
 }
 
-function sendMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResult {
+async function sendMessage(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   if (ctx.admin && args.device_id !== undefined && typeof args.device_id !== "string") {
     return error("invalid_device_id", "device_id must be a string.", 400);
   }
@@ -368,6 +403,15 @@ function sendMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResul
   if (!target.ok) return error(target.code, target.message, target.status);
   const deviceId = target.deviceId;
 
+  const targetDevice = ctx.store.getDevice(deviceId);
+  if (!targetDevice || !isLive(targetDevice, ctx)) {
+    return error(
+      "device_not_live",
+      "No live device with this id: it was not seen within the grace period (10 minutes by default) or was never registered. The daemon must connect again before it can receive messages.",
+      404,
+    );
+  }
+
   if (input.idempotency_key) {
     const existing = ctx.store.findByIdempotencyKey(deviceId, input.idempotency_key);
     const decision = decideIdempotency(existing, { ...input, device_id: deviceId });
@@ -382,6 +426,10 @@ function sendMessage(args: Record<string, unknown>, ctx: ToolContext): ToolResul
       );
     }
   }
+
+  // The same bot list list_bots reports: a connected device is re-read first,
+  // so a bot that was deleted in Orca is refused here, not queued.
+  await refreshConnected([deviceId], ctx);
 
   const resolved = resolveBotRecipient({
     principal: ctx.principal,

@@ -47,6 +47,7 @@ import {
   DEFAULT_BOTS_REFRESH_TIMEOUT_SECONDS,
   DEFAULT_BOTS_STALE_SECONDS,
 } from "./limits.js";
+import { expiredDeviceIds, DEFAULT_DEVICE_GRACE_SECONDS } from "./core/presence.js";
 import { createSqlStore, SCHEMA, type RelayStore, type SqlRow } from "./store.js";
 import type { ToolContext } from "./tools.js";
 
@@ -100,6 +101,7 @@ export class MessageRouter extends DurableObject<Env> {
     }
     const now = new Date().toISOString();
     this.store.touchDevice(principal.deviceId, now);
+    this.sweepExpiredDevices(now);
 
     // The Worker sets this only from RELAY_MCP_ADMINS and only on /mcp, so a
     // daemon's `/ws/device` request can never widen its own reach.
@@ -128,6 +130,7 @@ export class MessageRouter extends DurableObject<Env> {
       now,
       ttlSeconds: this.ttlSeconds(),
       botsStaleSeconds: this.botsStaleSeconds(),
+      deviceGraceSeconds: this.deviceGraceSeconds(),
       isDeviceConnected: (deviceId) => this.openSockets(deviceId).length > 0,
       wakeDevice: (deviceId) => {
         this.ctx.waitUntil(this.deliverQueued(deviceId));
@@ -526,6 +529,26 @@ export class MessageRouter extends DurableObject<Env> {
   private botsStaleSeconds(): number {
     const raw = Number(this.env.RELAY_BOTS_STALE_SECONDS);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_BOTS_STALE_SECONDS;
+  }
+
+  private deviceGraceSeconds(): number {
+    const raw = Number(this.env.RELAY_DEVICE_GRACE_SECONDS);
+    return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_DEVICE_GRACE_SECONDS;
+  }
+
+  /**
+   * Lazy deletion of devices whose grace has passed (core/presence.ts). It runs
+   * at the start of every MCP call, so a stale row is never read; a connected
+   * device is never deleted.
+   */
+  private sweepExpiredDevices(now: string): void {
+    const expired = expiredDeviceIds(
+      this.store.listDevices(),
+      (deviceId) => this.openSockets(deviceId).length > 0,
+      now,
+      this.deviceGraceSeconds(),
+    );
+    for (const deviceId of expired) this.store.deleteDevice(deviceId);
   }
 
   private botsRefreshTimeoutSeconds(): number {

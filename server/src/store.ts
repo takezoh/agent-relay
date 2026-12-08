@@ -83,6 +83,8 @@ export interface RelayStore {
   listDevices(): DeviceRecord[];
   upsertDevice(record: DeviceRecord): void;
   touchDevice(deviceId: string, now: string): void;
+  /** Delete a device row and its bot snapshot (the device's grace has passed). */
+  deleteDevice(deviceId: string): void;
   /**
    * Replace one device's bot snapshot and stamp when it was observed. Only
    * called with a real observation: a failed `bot list` must not wipe the
@@ -394,6 +396,11 @@ export function createSqlStore(sql: SqlStorage): RelayStore {
 
     touchDevice(deviceId, now) {
       sql.exec(`UPDATE devices SET last_seen = ? WHERE device_id = ?`, now, deviceId);
+    },
+
+    deleteDevice(deviceId) {
+      sql.exec(`DELETE FROM bots WHERE device_id = ?`, deviceId);
+      sql.exec(`DELETE FROM devices WHERE device_id = ?`, deviceId);
     },
 
     recordBotsSnapshot(deviceId, bots, observedAt) {
