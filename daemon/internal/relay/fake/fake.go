@@ -376,8 +376,10 @@ type Orca struct {
 	sent     []SendAttempt
 	mail     []orca.Mail
 	nextID   int
-	tools    map[string]int
+	tools    map[string]string // bot/name -> URL
 	toolAdds int
+	// toolRemoves counts successful `bot tools rm` calls.
+	toolRemoves int
 }
 
 // NewOrca builds an Orca whose only bot lives on server ("" = local).
@@ -385,7 +387,7 @@ func NewOrca(server string) *Orca {
 	return &Orca{
 		Server:    server,
 		ReplyBody: "done: reply from the fake bot",
-		tools:     map[string]int{},
+		tools:     map[string]string{},
 	}
 }
 
@@ -444,6 +446,10 @@ func (o *Orca) handle(ctx context.Context, args []string, stdin []byte, env []st
 		return okJSON(map[string]any{"bots": o.botList(), "clients": []any{}, "unreachable": []any{}}), nil
 	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "add":
 		return o.toolsAdd(args), nil
+	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "rm":
+		return o.toolsRm(args), nil
+	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "--bot":
+		return o.toolsList(args[3]), nil
 	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "check":
 		return o.check(), nil
 	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "send":
@@ -590,11 +596,47 @@ func (o *Orca) toolsAdd(args []string) orca.Result {
 	}
 	o.toolAdds++
 	key := bot + "/" + name
-	if o.tools[key] > 0 {
+	if _, taken := o.tools[key]; taken {
 		return orca.Result{ExitCode: 1, Stdout: []byte(`{"ok":false,"error":{"code":"runtime_error","message":"toolNameTaken"},"data":{"botFailure":{"code":"toolNameTaken"}}}`)}
 	}
-	o.tools[key] = 1
+	o.tools[key] = url
 	return okJSON(map[string]any{"tool": map[string]any{"name": name, "url": url, "bot": bot, "remote": true}})
+}
+
+// toolsList answers `bot tools --bot <bot> --json` with the bot's own tools.
+func (o *Orca) toolsList(bot string) orca.Result {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	own := []map[string]any{}
+	for key, url := range o.tools {
+		b, name, ok := strings.Cut(key, "/")
+		if ok && b == bot {
+			own = append(own, map[string]any{"name": name, "url": url})
+		}
+	}
+	return okJSON(map[string]any{"own": own, "inherited": []any{}})
+}
+
+// toolsRm answers `bot tools rm <name> --bot <bot> --json`.
+func (o *Orca) toolsRm(args []string) orca.Result {
+	var name, bot string
+	if len(args) >= 4 {
+		name = args[3]
+	}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--bot" && i+1 < len(args) {
+			bot = args[i+1]
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	key := bot + "/" + name
+	if _, ok := o.tools[key]; !ok {
+		return orca.Result{ExitCode: 1, Stdout: errorJSON("not_found", "no such tool "+name)}
+	}
+	delete(o.tools, key)
+	o.toolRemoves++
+	return okJSON(map[string]any{"removed": name})
 }
 
 // ToolAdds counts `bot tools add` invocations (refused ones included).
@@ -608,7 +650,22 @@ func (o *Orca) ToolAdds() int {
 func (o *Orca) ToolRegistered(bot, name string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.tools[bot+"/"+name] > 0
+	_, ok := o.tools[bot+"/"+name]
+	return ok
+}
+
+// ToolURL is the URL the fake holds for bot/name ("" when there is none).
+func (o *Orca) ToolURL(bot, name string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.tools[bot+"/"+name]
+}
+
+// ToolRemoves counts successful `bot tools rm` calls.
+func (o *Orca) ToolRemoves() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.toolRemoves
 }
 
 // PendingMail is how many mails the fake mailbox still holds (a poll consumes

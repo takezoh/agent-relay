@@ -254,27 +254,9 @@ func TestBotListRejectsNonJSON(t *testing.T) {
 	}
 }
 
-func TestEnsureToolTreatsToolNameTakenAsSuccess(t *testing.T) {
-	runner := &fakeRunner{result: Result{
-		Stdout:   []byte(`{"ok":false,"error":{"code":"runtime_error","message":"toolNameTaken"},"data":{"botFailure":{"code":"toolNameTaken"}}}`),
-		ExitCode: 1,
-	}}
-	cli := newTestCLI(runner)
-	cli.ToolName = "agent_relay"
-	if err := cli.EnsureTool(context.Background(), "Developer", "http://127.0.0.1:8765/t/tok/mcp"); err != nil {
-		t.Fatalf("toolNameTaken must count as registered: %v", err)
-	}
-	want := []string{"bot", "tools", "add", "http://127.0.0.1:8765/t/tok/mcp", "--name", "agent_relay", "--bot", "Developer", "--json"}
-	if strings.Join(runner.calls[0].args, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("argv mismatch\n got: %q\nwant: %q", runner.calls[0].args, want)
-	}
-}
-
 func TestEnsureToolOtherErrorFails(t *testing.T) {
-	runner := &fakeRunner{result: Result{
-		Stdout:   []byte(`{"ok":false,"error":{"code":"runtime_error","message":"Can't reach this app."}}`),
-		ExitCode: 1,
-	}}
+	runner := &fakeRunner{onRun: toolRunner(`{"ok":true,"result":{"own":[]}}`,
+		`{"ok":false,"error":{"code":"runtime_error","message":"Can't reach this app."}}`, 1)}
 	cli := newTestCLI(runner)
 	err := cli.EnsureTool(context.Background(), "Developer", "http://127.0.0.1:1/mcp")
 	if err == nil {
@@ -285,12 +267,18 @@ func TestEnsureToolOtherErrorFails(t *testing.T) {
 	}
 }
 
-func TestEnsureToolSuccess(t *testing.T) {
-	runner := &fakeRunner{result: jsonResult(`{"ok":true,"result":{"tool":{"name":"agent_relay","remote":true}}}`)}
+func TestEnsureToolAddsWhenMissing(t *testing.T) {
+	runner := &fakeRunner{onRun: toolRunner(`{"ok":true,"result":{"own":[],"inherited":[{"name":"lsp"}]}}`,
+		`{"ok":true,"result":{"tool":{"name":"agent_relay"}}}`, 0)}
 	cli := newTestCLI(runner)
-	if err := cli.EnsureTool(context.Background(), "Developer", "http://127.0.0.1:8765/mcp"); err != nil {
+	cli.ToolName = "agent_relay"
+	if err := cli.EnsureTool(context.Background(), "Developer", "http://127.0.0.1:8765/t/tok/mcp"); err != nil {
 		t.Fatalf("EnsureTool: %v", err)
 	}
+	assertArgs(t, runner.calls, [][]string{
+		{"bot", "tools", "--bot", "Developer", "--json"},
+		{"bot", "tools", "add", "http://127.0.0.1:8765/t/tok/mcp", "--name", "agent_relay", "--bot", "Developer", "--json"},
+	})
 }
 
 func TestParseMailFindsRequestID(t *testing.T) {

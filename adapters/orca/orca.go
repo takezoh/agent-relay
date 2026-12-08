@@ -389,6 +389,10 @@ type OrcaCliAdapter struct {
 	// e.g. "orca.sbx"). Empty means "discover": from `bot list --json` when it
 	// says, otherwise from a one-time retry hinted by the send error.
 	OrcaOn string
+	// DirectOnly says the bots this adapter sends to are held by the Orca it runs
+	// against. The adapter then never adds `--on` and never looks up a server:
+	// the fleet has already chosen the executor that holds the bot directly.
+	DirectOnly bool
 	// SanitizeEnvironment detaches CLI calls from the inherited Orca session.
 	SanitizeEnvironment bool
 	// Environ supplies the inherited environment (default os.Environ).
@@ -647,6 +651,9 @@ func (c *OrcaCliAdapter) resolveHost(ctx context.Context, botUUID string) (strin
 	if on := strings.TrimSpace(c.OrcaOn); on != "" {
 		return on, nil
 	}
+	if c.DirectOnly {
+		return "", nil
+	}
 	key := hostKey(botUUID)
 	if host, ok := c.cachedHost(key); ok {
 		return host, nil
@@ -693,9 +700,10 @@ func (c *OrcaCliAdapter) rememberHost(key, host string) {
 	c.hostCache[key] = host
 }
 
-// EnsureTool registers the Local MCP server with one bot. A `toolNameTaken`
-// refusal means the registration already exists and is treated as success
-// (design F11).
+// EnsureTool makes the bot's own tool named ToolName point at toolURL. It reads
+// the bot's tools first (`bot tools --bot <name> --json`): a tool already at the
+// same URL is left alone, a tool at another URL is removed and added again, and a
+// missing one is added. See PlanTool for the decision.
 func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string) error {
 	botName = strings.TrimSpace(botName)
 	toolURL = strings.TrimSpace(toolURL)
@@ -709,6 +717,47 @@ func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string
 	if name == "" {
 		name = DefaultToolName
 	}
+	own, err := c.ownTools(ctx, botName)
+	if err != nil {
+		return err
+	}
+	switch PlanTool(own, name, toolURL) {
+	case ToolKeep:
+		return nil
+	case ToolAdd:
+		// A toolNameTaken here means the list was stale (another start registered
+		// it meanwhile): the registration exists, so it counts as done (F11).
+		return c.addTool(ctx, botName, name, toolURL, false)
+	default:
+		// The name is taken by a registration at another URL (the loopback token
+		// changes on every start). Remove it, then add it again. A toolNameTaken
+		// after the removal means the old registration is still there, so it is an
+		// error here, not success.
+		if err := c.removeTool(ctx, botName, name); err != nil {
+			return err
+		}
+		return c.addTool(ctx, botName, name, toolURL, true)
+	}
+}
+
+// ownTools lists the bot's own tools (not the inherited ones) with their URLs.
+func (c *OrcaCliAdapter) ownTools(ctx context.Context, botName string) ([]OwnTool, error) {
+	res, err := c.run(ctx, c.timeout(), []string{"bot", "tools", "--bot", botName, "--json"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	own, parseErr := ParseOwnTools(res.Stdout)
+	if parseErr != nil {
+		if line := firstLine(res.Stderr); line != "" {
+			return nil, fmt.Errorf("bot tools %s: %s (exit=%d)", botName, line, res.ExitCode)
+		}
+		return nil, fmt.Errorf("bot tools %s: %w (exit=%d)", botName, parseErr, res.ExitCode)
+	}
+	return own, nil
+}
+
+// addTool runs `bot tools add`. strict says a toolNameTaken refusal is an error.
+func (c *OrcaCliAdapter) addTool(ctx context.Context, botName, name, toolURL string, strict bool) error {
 	args := []string{"bot", "tools", "add", toolURL, "--name", name, "--bot", botName, "--json"}
 	res, err := c.run(ctx, c.timeout(), args, nil)
 	if err != nil {
@@ -718,7 +767,7 @@ func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string
 	if parseErr == nil && envelope.OK {
 		return nil
 	}
-	if parseErr == nil && envelope.ToolNameTaken() {
+	if parseErr == nil && envelope.ToolNameTaken() && !strict {
 		return nil
 	}
 	message := "orca refused bot tools add"
@@ -732,6 +781,26 @@ func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string
 		message = line
 	}
 	return fmt.Errorf("bot tools add %s: %s (code=%s, exit=%d)", botName, message, code, res.ExitCode)
+}
+
+// removeTool runs `bot tools rm <name> --bot <bot>`.
+func (c *OrcaCliAdapter) removeTool(ctx context.Context, botName, name string) error {
+	args := []string{"bot", "tools", "rm", name, "--bot", botName, "--json"}
+	res, err := c.run(ctx, c.timeout(), args, nil)
+	if err != nil {
+		return err
+	}
+	envelope, parseErr := ParseEnvelope(res.Stdout)
+	if parseErr == nil && envelope.OK {
+		return nil
+	}
+	message := "orca refused bot tools rm"
+	if parseErr == nil && envelope.ErrorMessage() != "" {
+		message = envelope.ErrorMessage()
+	} else if line := firstLine(res.Stderr); line != "" {
+		message = line
+	}
+	return fmt.Errorf("bot tools rm %s %s: %s (exit=%d)", botName, name, message, res.ExitCode)
 }
 
 // ErrTerminalOnlyMailbox is `orca orchestration check` answering with the

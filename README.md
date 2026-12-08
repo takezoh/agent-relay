@@ -50,6 +50,7 @@ daemon ── send ──▶ Orca CLI (adapter resolves --on and sanitizes the e
 
 - **Primary path.** At startup and each time it discovers Bots, the daemon uses `orca bot tools add` to register its Local MCP tool. The server name defaults to `agent_relay`. The Bot calls `send_message` with the `reply_to` supplied in the request. Registration is idempotent. The daemon treats `toolNameTaken` as success and logs a one-line warning on failure. The tool is available in Bot sessions that start after registration. The daemon records `via: mcp_tool`.
 - **Fallback path.** The daemon polls the Orca mailbox with `orca orchestration check --peek` only if you set `AGENT_RELAY_ORCA_MAILBOX` or `--orca-mailbox`. The mailbox belongs to a terminal. Closing the terminal loses replies, so leave polling disabled for continuous operation. The daemon records `via: mailbox`.
+- **Executors (optional).** Set `AGENT_RELAY_ORCA_TARGETS` (or `--orca-targets`) to a JSON file that names where the Orca CLI runs. Each executor is a chain of hops: an empty chain is this computer, `{"kind": "sbx", "vm": …}` runs `sbx exec -i --no-progress <vm> orca …`, and `{"kind": "ssh", "host": …}` runs the rest of the chain on another computer through `ssh -T -o BatchMode=yes <host>`. See `docs/operations/orca-targets.example.json`. The daemon lists every executor's bots with `orca bot list --json`, sends each bot through the executor whose Orca holds it directly (never with `--on`), and registers the tool per executor. A bot that no executor holds directly is left out of the bot list and is shown by `relayd inventory --targets …` with the reason. Without the file, the daemon uses this computer's Orca only, as before.
 - If identical reply bodies arrive on both paths, the daemon records a single reply.
 - Disabling the mailbox is valid and does not trigger a warning. The daemon warns if it cannot register the tool.
 
@@ -155,6 +156,7 @@ To inspect the daemon flow without a server, run a dry run.
 | `AGENT_RELAY_SELF_BOT_ID` | UUID of the local Bot. The daemon adds `--chat new` only for a matching destination. See design finding F3. |
 | `AGENT_RELAY_ORCA_FROM` | Orca handle passed to `--from` at delivery |
 | `AGENT_RELAY_ORCA_MAILBOX` | Orca terminal handle to poll for fallback replies |
+| `AGENT_RELAY_ORCA_TARGETS` | JSON file naming the Orca executors (local, `sbx`, `ssh` chains). Empty means this computer only. |
 | `AGENT_RELAY_REPLY_POLL_MS` | Mailbox polling interval when polling is enabled. Defaults to 20000. |
 | `AGENT_RELAY_MCP_ADDR` | Local MCP listen address. Loopback only. Defaults to `127.0.0.1:8765`. |
 | `ORCA_BIN` | Orca CLI executable. Defaults to `orca`. |

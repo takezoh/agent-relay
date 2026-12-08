@@ -19,8 +19,9 @@ import (
 // The same snapshot may arrive from several places (start-up, hello, a
 // bots_refresh), so that matters.
 type toolRegistrar struct {
-	// ensure is the CLI call: `orca bot tools add <url> --name <name> --bot <bot>`.
-	ensure func(ctx context.Context, botName, toolURL string) error
+	// ensure registers the tool with one bot through the executor that holds it
+	// (the fleet, or the local CLI). It compares before it writes.
+	ensure func(ctx context.Context, bot orca.Bot, toolURL string) error
 	url    string
 	name   string
 	logf   func(format string, args ...any)
@@ -30,7 +31,7 @@ type toolRegistrar struct {
 }
 
 // newToolRegistrar builds a registrar for one Local MCP endpoint.
-func newToolRegistrar(ensure func(context.Context, string, string) error, toolURL, toolName string,
+func newToolRegistrar(ensure func(context.Context, orca.Bot, string) error, toolURL, toolName string,
 	logf func(format string, args ...any)) *toolRegistrar {
 
 	if logf == nil {
@@ -64,7 +65,7 @@ func (r *toolRegistrar) Ensure(ctx context.Context, bots []orca.Bot) {
 		if !r.claim(bot.ID) {
 			continue
 		}
-		if err := r.ensure(ctx, bot.Name, r.url); err != nil {
+		if err := r.ensure(ctx, bot, r.url); err != nil {
 			r.release(bot.ID)
 			failed = append(failed, bot.Name)
 			if firstErr == nil {

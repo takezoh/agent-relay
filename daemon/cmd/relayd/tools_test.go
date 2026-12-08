@@ -18,7 +18,10 @@ func registrarFor(o *fake.Orca, logs *[]string) *toolRegistrar {
 			*logs = append(*logs, fmt.Sprintf(format, args...))
 		}
 	}
-	return newToolRegistrar(o.CLI().EnsureTool, toolURL, "agent_relay", logf)
+	cli := o.CLI()
+	return newToolRegistrar(func(ctx context.Context, bot orca.Bot, url string) error {
+		return cli.EnsureTool(ctx, bot.Name, url)
+	}, toolURL, "agent_relay", logf)
 }
 
 // Registration is the daemon's job and it is idempotent: the same bot arriving
@@ -120,11 +123,11 @@ func TestToolRegistrarOnlyAddsOnceDuringOverlappingSnapshots(t *testing.T) {
 	bots := []orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}}
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
-	ensure := o.CLI().EnsureTool
-	registrar := newToolRegistrar(func(ctx context.Context, name, url string) error {
+	cli := o.CLI()
+	registrar := newToolRegistrar(func(ctx context.Context, bot orca.Bot, url string) error {
 		started <- struct{}{}
 		<-release
-		return ensure(ctx, name, url)
+		return cli.EnsureTool(ctx, bot.Name, url)
 	}, toolURL, "agent_relay", nil)
 	firstDone := make(chan struct{})
 	go func() {

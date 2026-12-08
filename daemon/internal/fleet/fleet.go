@@ -1,0 +1,192 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/takezoh/agent-relay/adapters/orca"
+)
+
+// Target is one executor: the name the operator gave it and the adapter that
+// runs the Orca CLI there (its Runner carries the hops, see orca.HopRunner).
+type Target struct {
+	Name string
+	Cli  *orca.OrcaCliAdapter
+}
+
+// Fleet is the side-effect layer. It implements relay.OrcaPort, so the engine
+// and the resolver use it exactly as they use one CLI.
+type Fleet struct {
+	targets []Target
+	// local reads this computer's own Orca for the mailbox fallback
+	// (`orchestration check`). It is never used for sends.
+	local *orca.OrcaCliAdapter
+	log   func(format string, args ...any)
+
+	mu       sync.Mutex
+	table    Table
+	hasTable bool
+}
+
+// New builds a Fleet. Target names must be unique and non-empty, and every
+// adapter must be set.
+func New(targets []Target, local *orca.OrcaCliAdapter, log func(string, ...any)) (*Fleet, error) {
+	if len(targets) == 0 {
+		return nil, errors.New("fleet: at least one executor is required")
+	}
+	if local == nil {
+		return nil, errors.New("fleet: the local Orca adapter is required for the mailbox")
+	}
+	seen := map[string]bool{}
+	for _, t := range targets {
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			return nil, errors.New("fleet: an executor has no name")
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("fleet: executor %q is defined twice", name)
+		}
+		if t.Cli == nil {
+			return nil, fmt.Errorf("fleet: executor %q has no Orca adapter", name)
+		}
+		seen[name] = true
+	}
+	if log == nil {
+		log = func(string, ...any) {}
+	}
+	return &Fleet{targets: targets, local: local, log: log}, nil
+}
+
+// Refresh reads every executor's bot list in parallel and plans the routes. An
+// executor that fails is reported as unreachable; the table is still built from
+// the others. The error is non-nil only when no executor answered.
+func (f *Fleet) Refresh(ctx context.Context) (Table, error) {
+	listings := make([]Listing, len(f.targets))
+	var wg sync.WaitGroup
+	for i, t := range f.targets {
+		wg.Add(1)
+		go func(i int, t Target) {
+			defer wg.Done()
+			bots, err := t.Cli.BotList(ctx)
+			listings[i] = Listing{Target: t.Name, Bots: bots, Err: err}
+		}(i, t)
+	}
+	wg.Wait()
+
+	table := Plan(listings)
+	f.mu.Lock()
+	f.table, f.hasTable = table, true
+	f.mu.Unlock()
+
+	for _, u := range table.Unreachable {
+		if u.BotID != "" {
+			f.log("bot %s (%s) cannot be sent to: %s", u.BotName, u.BotID, u.Reason)
+		} else {
+			f.log("executor %s: %s", u.Target, u.Reason)
+		}
+	}
+
+	var errs []error
+	answered := 0
+	for _, l := range listings {
+		if l.Err != nil {
+			errs = append(errs, fmt.Errorf("executor %s: %w", l.Target, l.Err))
+		} else {
+			answered++
+		}
+	}
+	if answered == 0 {
+		return table, errors.Join(errs...)
+	}
+	return table, nil
+}
+
+// BotList implements relay.OrcaPort: the routed bots from a fresh read of every
+// executor.
+func (f *Fleet) BotList(ctx context.Context) ([]orca.Bot, error) {
+	table, err := f.Refresh(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return table.Bots(), nil
+}
+
+// SendDetailed implements relay.OrcaPort. The send goes through the executor
+// that holds the bot directly, with the adapter's DirectOnly rule: no `--on`.
+// The route comes from the last read; a bot missing from it triggers one re-read.
+func (f *Fleet) SendDetailed(ctx context.Context, req orca.SendRequest) (orca.SendResult, error) {
+	route, ok := f.route(req.BotUUID)
+	if !ok {
+		if _, err := f.Refresh(ctx); err != nil {
+			return orca.SendResult{}, &orca.SendError{
+				Outcome: orca.OutcomeRefused, Reason: orca.ReasonNotFound, Code: "no_direct_route",
+				Message: "no executor could be read to find the bot: " + err.Error(),
+				Err:     err,
+			}
+		}
+		route, ok = f.route(req.BotUUID)
+	}
+	if !ok {
+		f.mu.Lock()
+		reason := f.table.ReasonFor(req.BotUUID)
+		f.mu.Unlock()
+		return orca.SendResult{}, &orca.SendError{
+			Outcome: orca.OutcomeRefused, Reason: orca.ReasonNotFound, Code: "no_direct_route",
+			Message: reason,
+		}
+	}
+	cli := f.cliOf(route.Target)
+	if cli == nil {
+		return orca.SendResult{}, fmt.Errorf("fleet: executor %s vanished", route.Target)
+	}
+	return cli.SendDetailed(ctx, req)
+}
+
+// Check implements relay.OrcaPort. The mailbox belongs to this computer's Orca.
+func (f *Fleet) Check(ctx context.Context, terminal string) ([]orca.Mail, error) {
+	return f.local.Check(ctx, terminal)
+}
+
+// EnsureTool registers the Local MCP tool with one bot through the executor that
+// holds it. The bot must be in the current table, which a Refresh (start-up,
+// hello, bots_refresh) always leaves behind.
+func (f *Fleet) EnsureTool(ctx context.Context, bot orca.Bot, toolURL string) error {
+	route, ok := f.route(bot.ID)
+	if !ok {
+		f.mu.Lock()
+		reason := f.table.ReasonFor(bot.ID)
+		f.mu.Unlock()
+		return fmt.Errorf("%s is not sendable, so the tool cannot be registered: %s", bot.Name, reason)
+	}
+	cli := f.cliOf(route.Target)
+	if cli == nil {
+		return fmt.Errorf("fleet: executor %s vanished", route.Target)
+	}
+	return cli.EnsureTool(ctx, bot.Name, toolURL)
+}
+
+// Table returns the last routing decision (empty before the first Refresh).
+func (f *Fleet) Table() (Table, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.table, f.hasTable
+}
+
+func (f *Fleet) route(botID string) (Route, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.table.Routes[strings.ToLower(strings.TrimSpace(botID))]
+	return r, ok
+}
+
+func (f *Fleet) cliOf(name string) *orca.OrcaCliAdapter {
+	for _, t := range f.targets {
+		if t.Name == name {
+			return t.Cli
+		}
+	}
+	return nil
+}

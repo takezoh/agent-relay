@@ -59,6 +59,7 @@ const (
 	EnvReplyPollMS  = "AGENT_RELAY_REPLY_POLL_MS"
 	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
 	EnvSendType     = "AGENT_RELAY_SEND_TYPE"
+	EnvOrcaTargets  = "AGENT_RELAY_ORCA_TARGETS"
 )
 
 // Secret is a string that is never rendered by String, GoString or JSON.
@@ -143,6 +144,9 @@ type Config struct {
 	ToolName string
 	// SendType is `orca orchestration send --type` (default "question").
 	SendType string
+	// OrcaTargetsPath is the JSON file naming the executors (see targets.go).
+	// Empty means the single local Orca, as before.
+	OrcaTargetsPath string
 
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
@@ -169,6 +173,7 @@ type Flags struct {
 	MCPAddr       string
 	ToolName      string
 	SendType      string
+	OrcaTargets   string
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
 	SendTimeout   time.Duration
@@ -192,24 +197,25 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 	}
 
 	cfg := Config{
-		WorkerURL:     pick(flags.URL, EnvURL),
-		DeviceName:    pick(flags.DeviceName, EnvDeviceName),
-		OrcaBin:       firstNonEmpty(flags.OrcaBin, getenv(EnvOrcaBin), "orca"),
-		OrcaOn:        pick(flags.OrcaOn, EnvOrcaOn),
-		SelfBotID:     pick(flags.SelfBotID, EnvSelfBotID),
-		OrcaFrom:      pick(flags.OrcaFrom, EnvOrcaFrom),
-		OrcaMailbox:   pick(flags.OrcaMailbox, EnvOrcaMailbox),
-		MCPAddr:       firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
-		ToolName:      firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
-		SendType:      firstNonEmpty(flags.SendType, getenv(EnvSendType), DefaultSendType),
-		Heartbeat:     firstDuration(flags.Heartbeat, DefaultHeartbeat),
-		SnapshotTTL:   firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
-		SendTimeout:   firstDuration(flags.SendTimeout, DefaultSendTimeout),
-		OrcaTimeout:   firstDuration(flags.OrcaTimeout, DefaultOrcaTimeout),
-		ReplyPoll:     firstDuration(flags.ReplyPoll, defaultReplyPoll(getenv)),
-		CheckTimeout:  DefaultCheckTimeout,
-		ReconnectBase: firstDuration(flags.ReconnectBase, DefaultReconnectBase),
-		ReconnectMax:  firstDuration(flags.ReconnectMax, DefaultReconnectMax),
+		WorkerURL:       pick(flags.URL, EnvURL),
+		DeviceName:      pick(flags.DeviceName, EnvDeviceName),
+		OrcaBin:         firstNonEmpty(flags.OrcaBin, getenv(EnvOrcaBin), "orca"),
+		OrcaOn:          pick(flags.OrcaOn, EnvOrcaOn),
+		SelfBotID:       pick(flags.SelfBotID, EnvSelfBotID),
+		OrcaFrom:        pick(flags.OrcaFrom, EnvOrcaFrom),
+		OrcaMailbox:     pick(flags.OrcaMailbox, EnvOrcaMailbox),
+		MCPAddr:         firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
+		ToolName:        firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
+		SendType:        firstNonEmpty(flags.SendType, getenv(EnvSendType), DefaultSendType),
+		OrcaTargetsPath: pick(flags.OrcaTargets, EnvOrcaTargets),
+		Heartbeat:       firstDuration(flags.Heartbeat, DefaultHeartbeat),
+		SnapshotTTL:     firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
+		SendTimeout:     firstDuration(flags.SendTimeout, DefaultSendTimeout),
+		OrcaTimeout:     firstDuration(flags.OrcaTimeout, DefaultOrcaTimeout),
+		ReplyPoll:       firstDuration(flags.ReplyPoll, defaultReplyPoll(getenv)),
+		CheckTimeout:    DefaultCheckTimeout,
+		ReconnectBase:   firstDuration(flags.ReconnectBase, DefaultReconnectBase),
+		ReconnectMax:    firstDuration(flags.ReconnectMax, DefaultReconnectMax),
 	}
 
 	stateDir := pick(flags.StateDir, EnvStateDir)

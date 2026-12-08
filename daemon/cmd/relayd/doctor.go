@@ -151,6 +151,14 @@ func doctorCommand(args []string) error {
 		}
 	}
 
+	if cfgErr == nil && cfg.OrcaTargetsPath != "" {
+		if specs, err := config.LoadTargets(cfg.OrcaTargetsPath); err != nil {
+			record("executors file", false, err.Error())
+		} else {
+			doctorExecutors(ctx, specs, cfg.OrcaBin, cfg, record)
+		}
+	}
+
 	if cfgErr == nil {
 		record("tool registration", true,
 			fmt.Sprintf("run registers it on start-up (--register-tools, on by default): orca bot tools add http://%s/t/<token>/mcp --name %s --bot <name>", cfg.MCPAddr, cfg.ToolName))

@@ -1,0 +1,9 @@
+{
+  "targets": [
+    { "name": "local" },
+    { "name": "linux-sbx", "orca": "orca", "hops": [
+        { "kind": "ssh", "host": "dev@linux-host" },
+        { "kind": "sbx", "vm": "orca" }
+    ] }
+  ]
+}

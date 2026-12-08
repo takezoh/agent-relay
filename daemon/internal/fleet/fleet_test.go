@@ -1,0 +1,286 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/takezoh/agent-relay/adapters/orca"
+)
+
+const (
+	developerID = "c915bfa1-c423-4deb-96f3-3552d45f0222"
+	coachID     = "4bc7ee8a-608c-4d60-b69e-3048705c27fa"
+)
+
+// fakeExecutor stands in for one executor (local, sbx, ssh). It answers the CLI
+// calls the fleet makes and records them, so a test can see which executor got
+// which command.
+type fakeExecutor struct {
+	name  string
+	bots  string // raw `bot list --json` stdout, or "" for a failing list
+	mu    sync.Mutex
+	calls [][]string
+}
+
+func (f *fakeExecutor) Run(_ context.Context, _ string, args []string, _ []byte) (orca.Result, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, append([]string(nil), args...))
+	f.mu.Unlock()
+	switch {
+	case len(args) >= 2 && args[0] == "bot" && args[1] == "list":
+		if f.bots == "" {
+			return orca.Result{ExitCode: 1, Stderr: []byte("executor unreachable\n")}, nil
+		}
+		return orca.Result{Stdout: []byte(f.bots)}, nil
+	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "send":
+		return orca.Result{Stdout: []byte(`{"ok":true,"result":{"messageId":"msg_` + f.name + `"}}`)}, nil
+	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "--bot":
+		return orca.Result{Stdout: []byte(`{"ok":true,"result":{"own":[]}}`)}, nil
+	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "add":
+		return orca.Result{Stdout: []byte(`{"ok":true,"result":{}}`)}, nil
+	}
+	return orca.Result{ExitCode: 2, Stderr: []byte("unexpected: " + strings.Join(args, " "))}, nil
+}
+
+func (f *fakeExecutor) sends() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out [][]string
+	for _, c := range f.calls {
+		if len(c) >= 2 && c[0] == "orchestration" && c[1] == "send" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *fakeExecutor) all() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]string(nil), f.calls...)
+}
+
+func botsJSON(bots ...string) string {
+	return `{"ok":true,"result":{"bots":[` + strings.Join(bots, ",") + `]}}`
+}
+
+func bot(id, name, server string) string {
+	s := "null"
+	if server != "" {
+		s = `"` + server + `"`
+	}
+	return `{"id":"` + id + `","name":"` + name + `","server":` + s + `}`
+}
+
+func cli(f *fakeExecutor) *orca.OrcaCliAdapter {
+	c := orca.New("orca")
+	c.Runner = f
+	c.Timeout = time.Second
+	c.SendTimeout = time.Second
+	c.DirectOnly = true
+	return c
+}
+
+func newFleet(t *testing.T, execs ...*fakeExecutor) (*Fleet, map[string]*fakeExecutor) {
+	t.Helper()
+	var targets []Target
+	byName := map[string]*fakeExecutor{}
+	for _, e := range execs {
+		targets = append(targets, Target{Name: e.name, Cli: cli(e)})
+		byName[e.name] = e
+	}
+	f, err := New(targets, cli(&fakeExecutor{name: "local-mailbox"}), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return f, byName
+}
+
+// The Windows case: the local Orca lists Developer only through the sbx server,
+// and the sbx executor's own Orca holds it directly. The send goes to the sbx
+// executor with no --on.
+func TestSendGoesThroughTheExecutorThatHoldsTheBotDirectly(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(developerID, "Developer", "orca.sbx"))}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON(bot(developerID, "Developer", ""))}
+	f, execs := newFleet(t, local, sbx)
+
+	if _, err := f.BotList(context.Background()); err != nil {
+		t.Fatalf("BotList: %v", err)
+	}
+	if _, err := f.SendDetailed(context.Background(), orca.SendRequest{BotUUID: developerID, Subject: "s", Body: "b"}); err != nil {
+		t.Fatalf("SendDetailed: %v", err)
+	}
+	if got := len(execs["local"].sends()); got != 0 {
+		t.Fatalf("local executor must not send to a bot it only sees through a server; got %d sends", got)
+	}
+	sends := execs["sbx"].sends()
+	if len(sends) != 1 {
+		t.Fatalf("sbx sends = %d, want 1", len(sends))
+	}
+	for _, a := range sends[0] {
+		if a == "--on" {
+			t.Fatalf("the routed send must not use --on: %q", sends[0])
+		}
+	}
+}
+
+func TestBotListIsTheUnionOfDirectRoutesSorted(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""), bot(developerID, "Developer", ""))}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON(bot(developerID, "Developer", ""), bot("e01f01a9-4743-47d9-ae92-7f824b0d7b6c", "Coodinator", ""))}
+	f, _ := newFleet(t, local, sbx)
+
+	bots, err := f.BotList(context.Background())
+	if err != nil {
+		t.Fatalf("BotList: %v", err)
+	}
+	var names []string
+	for _, b := range bots {
+		names = append(names, b.Name)
+	}
+	if want := []string{"Coodinator", "Developer", "Wellness Coach"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("names = %v, want %v", names, want)
+	}
+	// The bot held by both is routed to the first executor in the configured order.
+	table, _ := f.Table()
+	if got := table.Routes[developerID].Target; got != "local" {
+		t.Fatalf("Developer routed through %q, want local (first in order)", got)
+	}
+}
+
+func TestOneFailingExecutorDoesNotHideTheOthers(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
+	sbx := &fakeExecutor{name: "sbx"} // bot list fails
+	f, _ := newFleet(t, local, sbx)
+
+	bots, err := f.BotList(context.Background())
+	if err != nil {
+		t.Fatalf("BotList with one executor up must succeed: %v", err)
+	}
+	if len(bots) != 1 {
+		t.Fatalf("bots = %+v", bots)
+	}
+	table, _ := f.Table()
+	if len(table.Unreachable) != 1 || table.Unreachable[0].Target != "sbx" || !strings.Contains(table.Unreachable[0].Reason, "bot list failed") {
+		t.Fatalf("unreachable = %+v", table.Unreachable)
+	}
+}
+
+func TestBotListFailsWhenNoExecutorAnswers(t *testing.T) {
+	f, _ := newFleet(t, &fakeExecutor{name: "local"}, &fakeExecutor{name: "sbx"})
+	if _, err := f.BotList(context.Background()); err == nil {
+		t.Fatal("no executor answered: BotList must return an error so the resolver keeps its cache")
+	}
+}
+
+func TestUnknownBotIsRefusedWithAReasonAndNoSend(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON()}
+	f, execs := newFleet(t, local, sbx)
+
+	_, err := f.SendDetailed(context.Background(), orca.SendRequest{BotUUID: developerID, Subject: "s", Body: "b"})
+	if orca.ReasonOf(err) != orca.ReasonNotFound {
+		t.Fatalf("reason = %q, want not_found; err=%v", orca.ReasonOf(err), err)
+	}
+	if orca.OutcomeOf(err) != orca.OutcomeRefused {
+		t.Fatalf("nothing was sent, outcome must be refused, got %v", orca.OutcomeOf(err))
+	}
+	for name, e := range execs {
+		if n := len(e.sends()); n != 0 {
+			t.Fatalf("%s sent %d messages for an unroutable bot", name, n)
+		}
+	}
+}
+
+// A bot that exists only behind another server gets its reason in the error.
+func TestServerOnlyBotExplainsWhyItIsNotSendable(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(developerID, "Developer", "orca.sbx"))}
+	f, _ := newFleet(t, local)
+
+	_, err := f.SendDetailed(context.Background(), orca.SendRequest{BotUUID: developerID, Subject: "s", Body: "b"})
+	if err == nil || !strings.Contains(err.Error(), "orca.sbx") {
+		t.Fatalf("the error must name the server the bot lives on: %v", err)
+	}
+}
+
+func TestEnsureToolRunsOnTheHoldingExecutorOnly(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON(bot(developerID, "Developer", ""))}
+	f, execs := newFleet(t, local, sbx)
+	if _, err := f.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	if err := f.EnsureTool(context.Background(), orca.Bot{ID: developerID, Name: "Developer"}, "http://127.0.0.1:8765/t/x/mcp"); err != nil {
+		t.Fatalf("EnsureTool: %v", err)
+	}
+	if len(local.all()) != 1 { // only the bot list of the refresh
+		t.Fatalf("local executor was called for Developer's tool: %q", local.all())
+	}
+	var sawAdd bool
+	for _, c := range execs["sbx"].all() {
+		if len(c) >= 3 && c[1] == "tools" && c[2] == "add" {
+			sawAdd = true
+		}
+	}
+	if !sawAdd {
+		t.Fatalf("sbx executor should have received the tool add: %q", execs["sbx"].all())
+	}
+}
+
+func TestEnsureToolForUnroutableBotIsAnError(t *testing.T) {
+	f, _ := newFleet(t, &fakeExecutor{name: "local", bots: botsJSON()})
+	if _, err := f.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	err := f.EnsureTool(context.Background(), orca.Bot{ID: developerID, Name: "Developer"}, "http://127.0.0.1:8765/t/x/mcp")
+	if err == nil {
+		t.Fatal("expected an error for a bot no executor holds")
+	}
+}
+
+func TestCheckUsesTheLocalMailboxNotAnExecutor(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON()}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON()}
+	mailbox := &fakeExecutor{name: "mailbox"}
+	targets := []Target{{Name: "local", Cli: cli(local)}, {Name: "sbx", Cli: cli(sbx)}}
+	f, err := New(targets, cli(mailbox), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, _ = f.Check(context.Background(), "term_1")
+	if len(mailbox.all()) != 1 || len(local.all()) != 0 || len(sbx.all()) != 0 {
+		t.Fatalf("mailbox=%q local=%q sbx=%q", mailbox.all(), local.all(), sbx.all())
+	}
+}
+
+func TestNewRejectsBadTargetSets(t *testing.T) {
+	local := cli(&fakeExecutor{name: "local"})
+	cases := map[string][]Target{
+		"none":      nil,
+		"duplicate": {{Name: "a", Cli: local}, {Name: "a", Cli: local}},
+		"no name":   {{Name: " ", Cli: local}},
+		"no cli":    {{Name: "a"}},
+	}
+	for name, targets := range cases {
+		if _, err := New(targets, local, nil); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if _, err := New([]Target{{Name: "a", Cli: local}}, nil, nil); err == nil {
+		t.Error("a missing local adapter must be an error")
+	}
+}
+
+// Keep errors.Is usable on a total failure, so callers can tell a timeout apart.
+func TestTotalFailureKeepsTheCause(t *testing.T) {
+	f, _ := newFleet(t, &fakeExecutor{name: "local"})
+	_, err := f.Refresh(context.Background())
+	if err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("refresh error = %v", err)
+	}
+}
