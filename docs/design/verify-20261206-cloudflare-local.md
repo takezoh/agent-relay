@@ -1,33 +1,31 @@
-# V2 検証 — Cloudflare のローカル検証（2026-12-06）
+# V2: Verify Cloudflare locally (2026-12-06)
 
-対象: `docs/design/design-20261206-tech-selection.md` §5 の V2。
-範囲: **ローカルのみ**。デプロイ・Cloudflare リソース作成・Service Token 発行はしていない。
-検証コードは `/tmp/asr-verify/cf/`（repo の外）に置き、結果だけをこの文書に残す。
+This records V2 from §5 of `docs/design/design-20261206-tech-selection.md`. The tests were local. They did not deploy, create Cloudflare resources, or issue Service Tokens. The verification code lived outside the repository at `/tmp/asr-verify/cf/`.
 
-## 1. 結論
+## 1. Results
 
-| 確かめたこと | 結果 |
+| Check | Result |
 |---|---|
-| `@cloudflare/vitest-pool-workers` で DO + SQLite をローカル実行 | **可**。DO storage に 1 件 persist し、別呼び出しで読める。eviction 後も残る |
-| WebSocket Hibernation API（`ctx.acceptWebSocket` + `serializeAttachment`） | **可**。`evictDurableObject(stub, {webSockets:"hibernate"})` で実体を落としても socket は残り、同じ client socket への次の送信で新しい DO instance の handler が動く。attachment も復元される |
-| `idempotency_key` の重複排除が state に残る | **可**。`ON CONFLICT DO NOTHING` の判定を eviction 後も維持（2 回目・3 回目とも `duplicate: true`、行は 1 件） |
-| `wrangler` での実 workerd 起動（`wrangler dev --local`） | **可**。アカウント・ログイン不要。プロセスを落として再起動しても DO の SQLite ファイルが `.wrangler/state/v3/do/` に残り、メッセージ・重複排除判定・WS イベント履歴が復元された |
-| テスト全体の所要 | `npx vitest run` は 4 テストで **0.7 秒**（プロセス起動込み 2.2〜2.4 秒）。安定して再現 |
+| Run a DO with SQLite locally in `@cloudflare/vitest-pool-workers` | A row persisted in DO storage and was readable in a separate call and after eviction. |
+| WebSocket Hibernation API (`ctx.acceptWebSocket` and `serializeAttachment`) | `evictDurableObject(stub, {webSockets:"hibernate"})` evicted the instance while keeping the socket open. The next send from the same client socket ran the new DO handler with its attachment restored. |
+| Persist `idempotency_key` deduplication | `ON CONFLICT DO NOTHING` retained the duplicate decision across eviction. The second and third calls returned `duplicate: true` and left one row. |
+| Start real workerd with `wrangler dev --local` | No account or login required. Restarting the process kept the DO SQLite file in `.wrangler/state/v3/do/` and restored messages, deduplication, and WebSocket event history. |
+| Test duration | `npx vitest run` consistently ran four tests in 0.7 seconds, or 2.2–2.4 seconds including process startup. |
 
-`vitest-pool-workers` 0.23.0 には **`evictDurableObject` がある**ため、Hibernation を「API を呼んだだけ」でなく「実体を落として再開」まで確かめられた。この点は設計時の想定（設計 §3「テスト harness が実物に近い」）を支持する。
+`evictDurableObject` in `vitest-pool-workers` 0.23.0 let the test evict the instance and resume a hibernated socket. This supports the test fidelity assumption in design §3.
 
-## 2. 実行環境とバージョン
+## 2. Environment and versions
 
-| 項目 | 値 |
+| Item | Value |
 |---|---|
 | Node / npm | v26.14.0 / 11.21.3 |
-| `wrangler`（top-level 導入） | 4.171.0 |
-| `@cloudflare/vitest-pool-workers` | 0.23.0（**deprecated**。`@cloudflare/vitest-plugin` へ改称。npm 上の最新は 1.10.3） |
-| `vitest` | 4.1.12（pool-workers の peer として自動導入） |
-| workerd | 1.20260815.1（pool-workers 同梱の miniflare 5.20260815.0-alpha 経由）／1.20261201.1（top-level wrangler 4.171.0 経由） |
-| miniflare | 5.20260815.0-alpha（pool-workers 同梱）／5.20261201.0-beta（wrangler 4.171.0 同梱） |
+| Top-level `wrangler` | 4.171.0 |
+| `@cloudflare/vitest-pool-workers` | 0.23.0, deprecated and renamed to `@cloudflare/vitest-plugin` (latest on npm: 1.10.3) |
+| `vitest` | 4.1.12, installed automatically as a pool-workers peer |
+| workerd | 1.20260815.1 through miniflare 5.20260815.0-alpha bundled with pool-workers, and 1.20261201.1 through top-level Wrangler 4.171.0 |
+| miniflare | 5.20260815.0-alpha bundled with pool-workers, and 5.20261201.0-beta bundled with Wrangler 4.171.0 |
 
-導入（グローバル導入はしていない）:
+Install locally.
 
 ```sh
 mkdir -p /tmp/asr-verify/cf && cd /tmp/asr-verify/cf
@@ -36,16 +34,16 @@ npm install --no-fund --no-audit wrangler@4 @cloudflare/vitest-pool-workers
 # -> added 138 packages in 11s
 ```
 
-## 3. 作ったもの（最小構成）
+## 3. Verification files
 
-- `wrangler.jsonc`: `main: src/worker.ts`、`migrations: [{tag:"v1", new_sqlite_classes:["Session"]}]`、DO binding `SESSION`
-- `src/worker.ts`: `Session` DO（`extends DurableObject`）
-  - SQLite: `messages(seq, idem_key UNIQUE, text, ts)`、`ws_events(seq, kind, detail, ts)`。`ctx.blockConcurrencyWhile` で `CREATE TABLE IF NOT EXISTS`
-  - WS: `ctx.acceptWebSocket(server)` + `server.serializeAttachment({room, joinedAt})`、`webSocketMessage` / `webSocketClose` / `webSocketError`
-  - 重複排除: `INSERT ... ON CONFLICT(idem_key) DO NOTHING RETURNING seq`（返り行の有無で判定）
-- `test/do.spec.ts`: 4 テスト（storage 往復、eviction 後の hibernated socket 再開、close→再接続、idempotency の eviction 越し）
-- `dev-client.mjs` + `run-dev.sh`: `wrangler dev --local` を 2 回起動し、再起動越しの永続化を確認
-- `vitest.config.ts`:
+- `wrangler.jsonc` sets `main: src/worker.ts`, `migrations: [{tag:"v1", new_sqlite_classes:["Session"]}]`, and the `SESSION` DO binding.
+- `src/worker.ts` defines `Session` with `extends DurableObject`.
+  - SQLite tables are `messages(seq, idem_key UNIQUE, text, ts)` and `ws_events(seq, kind, detail, ts)`. Run `CREATE TABLE IF NOT EXISTS` in `ctx.blockConcurrencyWhile`.
+  - For WebSockets, use `ctx.acceptWebSocket(server)`, `server.serializeAttachment({room, joinedAt})`, `webSocketMessage`, `webSocketClose`, and `webSocketError`.
+  - Deduplicate with `INSERT ... ON CONFLICT(idem_key) DO NOTHING RETURNING seq`. Check whether it returned a row.
+- `test/do.spec.ts` covers storage round trips, hibernated socket resumption after eviction, close and reconnect, and idempotency across eviction.
+- `dev-client.mjs` and `run-dev.sh` start `wrangler dev --local` twice to verify persistence across a restart.
+- `vitest.config.ts` uses this configuration.
 
 ```ts
 import { defineConfig } from "vitest/config";
@@ -56,9 +54,9 @@ export default defineConfig({
 });
 ```
 
-## 4. 実行したコマンドと結果
+## 4. Commands and results
 
-### 4.1 vitest（ローカル、デプロイなし）
+### 4.1 Local Vitest run
 
 ```sh
 cd /tmp/asr-verify/cf && npx vitest run --reporter=verbose
@@ -76,17 +74,15 @@ cd /tmp/asr-verify/cf && npx vitest run --reporter=verbose
 real    0m2.361s
 ```
 
-各テストの中身:
+1. **Storage.** `POST /room/storage/message {idem_key:"k1", text:"hello"}` returned `{stored:true,duplicate:false,count:1}`. `GET /room/storage/messages` returned one row with the same content before and after `evictDurableObject(stub)`.
+2. **Resume after hibernation.** `SELF.fetch(..., {headers:{Upgrade:"websocket"}})` returned 101 and `res.webSocket`. `runInDurableObject` showed `state.getWebSockets().length === 1`. Sending returned `{echo:"first", room, joinedAt, events:1}`. After `evictDurableObject(stub, {webSockets:"hibernate"})`, the socket count remained one. Sending from the same client socket returned `{echo:"second", events:2}` with the same `joinedAt`, showing the attachment and pre-eviction event survived.
+3. **Close and reconnect.** Closing yielded `sockets === 0`. After `evictDurableObject(stub, {webSockets:"close"})`, reconnecting and sending returned `events:3` for message, close, and message.
+4. **Idempotency.** Three POSTs used the same key. The first returned `stored:true`. The second and the third, after eviction, returned `duplicate:true`. The sole remaining row kept the first text.
 
-1. **storage**: `POST /room/storage/message {idem_key:"k1", text:"hello"}` → `{stored:true,duplicate:false,count:1}`、`GET /room/storage/messages` で 1 件、`evictDurableObject(stub)` 後も同じ内容。
-2. **hibernation 再開**: `SELF.fetch(..., {headers:{Upgrade:"websocket"}})` で 101 と `res.webSocket` を取得 → `runInDurableObject` で `state.getWebSockets().length === 1` → 送信で `{echo:"first", room, joinedAt, events:1}` → `evictDurableObject(stub, {webSockets:"hibernate"})` → 再度 `state.getWebSockets().length === 1` → **同じ client socket** から送信すると `{echo:"second", events:2}` が返り、`joinedAt` が eviction 前と一致（attachment が復元された）。event 数 2 は eviction 前の行が残っていることの確認でもある。
-3. **close → 再接続**: close 後 `sockets === 0`、`evictDurableObject(stub, {webSockets:"close"})` 後に再接続して送信すると `events:3`（message / close / message の 3 件）。
-4. **idempotency**: 同じ key で 3 回 POST。1 回目 `stored:true`、2 回目 `duplicate:true`、**eviction 後**の 3 回目も `duplicate:true`、行は 1 件（text は 1 回目の値）。
-
-### 4.2 実 workerd での再起動越し永続化（`wrangler dev --local`）
+### 4.2 Persistence across workerd restart
 
 ```sh
-cd /tmp/asr-verify/cf && ./run-dev.sh   # 起動 → 書き込み → kill → 再起動 → 読み出し
+cd /tmp/asr-verify/cf && ./run-dev.sh   # Start, write, stop, restart, and read
 ```
 
 ```
@@ -101,36 +97,38 @@ POST same idem_key -> {"stored":false,"duplicate":true,"count":1}
 real    0m9.340s
 ```
 
-DO の状態は `.wrangler/state/v3/do/asr-verify-cf-Session/<hash>.sqlite` に残る（`find .wrangler -name "*.sqlite"` で確認）。プロセス再起動は eviction と同じ結果になった。
+`find .wrangler -name "*.sqlite"` confirmed the DO state in `.wrangler/state/v3/do/asr-verify-cf-Session/<hash>.sqlite`. A process restart preserved the same state as an eviction.
 
-## 5. 詰まった点（設計・実装で先に知るべきこと）
+## 5. Implementation pitfalls
 
-1. **パッケージが改称されている。** `@cloudflare/vitest-pool-workers@0.23.0` は deprecated で、npm 上は `@cloudflare/vitest-plugin`（1.10.3）に移っている。導入時に deprecation 警告とコードモッド案内（`npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin`）が出る。設計 §2 の「0.23.0 が存在」は事実だが、**採用時は新パッケージ名で固定する**ほうがよい。
-2. **旧 API は使えない。** `@cloudflare/vitest-pool-workers/config` の `defineWorkersConfig` / `test.poolOptions.workers` は 0.23.0 の exports に無く、`Missing "./config" specifier` で即死する。新しい形は `cloudflareTest()` を Vite plugin として渡すだけ（pool は plugin 内で `configureVitest` が設定する）。`isolatedStorage` などの旧オプションも schema（`main, remoteBindings, verbose, additionalExports, miniflare, wrangler`）から消えている。
-3. **config ファイルは ESM で読ませる必要がある。** `package.json` に `"type": "module"` が無いと `This package is ESM only but it was tried to load by require` で失敗する。
-4. **compatibility_date の上限は同梱 workerd で決まる。** pool-workers 同梱の workerd は 1.20260815.1 なので、`compatibility_date: 2026-12-01` は `newest date supported by this server binary is "2026-08-22"` で起動失敗。**2026-08-22 に下げて通した。** top-level の `wrangler` 4.171.0 は workerd 1.20261201.1 を積むため、両者の workerd 版がずれている点に注意（テストは pool 側の workerd で走る）。
-5. **`rowsWritten` は重複排除の判定に使えない。** `INSERT OR IGNORE` を噛ませても `rowsWritten` が 1 を返し、「2 回目も stored:true」になった。`ON CONFLICT DO NOTHING RETURNING seq` の返り行数で判定する形に変えて通った。実装時は「重複排除の成否は RETURNING / `changes()` で見る」を規約にする。
-6. **npm 11 の install-scripts 制限。** `workerd`, `esbuild` の postinstall が `allowScripts` 未承認でスキップされたが、バイナリは `@cloudflare/workerd-linux-64` パッケージで配られるため実行に影響しなかった。CI では `npm install-scripts approve` の要否を確認する。
-7. **後始末の `pkill -f` が自分のシェルを殺す。** 検証スクリプトの停止処理をパターン一致にすると、そのパターン文字列を含む自分自身のコマンドラインにも当たって 143 で落ちる。`setsid` + プロセスグループ ID を控えて `kill -TERM -$pgid` に変えて解決した（所要時間をここで数分失った）。
+1. **Package rename.** `@cloudflare/vitest-pool-workers@0.23.0` is deprecated in favor of `@cloudflare/vitest-plugin` 1.10.3. Installation warns and suggests `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin`. The older package cited in design §2 exists, but use the new package name when adopting it.
+2. **Old APIs unavailable.** Version 0.23.0 omits `@cloudflare/vitest-pool-workers/config` and its `defineWorkersConfig` and `test.poolOptions.workers` setup, yielding `Missing "./config" specifier`. Pass `cloudflareTest()` as a Vite plugin. It sets the pool through `configureVitest`. The schema supports `main, remoteBindings, verbose, additionalExports, miniflare, wrangler` and no longer includes `isolatedStorage`.
+3. **Load the config as ESM.** Without `"type": "module"` in `package.json`, loading fails with `This package is ESM only but it was tried to load by require`.
+4. **The bundled workerd caps `compatibility_date`.** Pool-workers bundles 1.20260815.1 and rejects `compatibility_date: 2026-12-01` with `newest date supported by this server binary is "2026-08-22"`. Changing the date to `2026-08-22` worked. Top-level Wrangler 4.171.0 bundles workerd 1.20261201.1, while tests use the pool's version.
+5. **Use returned rows for deduplication.** `rowsWritten` returned 1 even when `INSERT OR IGNORE` skipped the duplicate, so the second attempt also reported `stored:true`. Checking the returned row count from `ON CONFLICT DO NOTHING RETURNING seq` worked. Use RETURNING or `changes()` to check this in the implementation.
+6. **npm 11 install script restrictions.** `allowScripts` did not approve the `workerd` and `esbuild` postinstall scripts, so npm skipped them. Workerd still ran because `@cloudflare/workerd-linux-64` supplies its binary. Check whether CI needs `npm install-scripts approve`.
+7. **`pkill -f` can kill the verification shell.** The stop pattern matched the script's own command line and exited with 143. The fix saved the group ID from a `setsid` launch and used `kill -TERM -$pgid`. This diagnosis took a few minutes.
 
-## 6. 所要時間
+## 6. Elapsed time
 
-| 作業 | 時間 |
+| Work | Time |
 |---|---|
-| npm 導入 | 11 秒 |
-| Worker + DO + テスト作成 | 約 8 分 |
-| 失敗の切り分け（API 改称 → ESM → compat date → rowsWritten） | 約 5 分 |
-| `wrangler dev` 再起動試験の作成・実行 | 約 4 分 |
-| 合計（V2） | 約 20 分 |
+| npm install | 11 seconds |
+| Write the Worker, DO, and tests | About 8 minutes |
+| Diagnose API rename, ESM, compatibility date, and `rowsWritten` | About 5 minutes |
+| Write and run the `wrangler dev` restart test | About 4 minutes |
+| Total (V2) | About 20 minutes |
 
-## 7. この検証が確かめていないこと
+## 7. Untested behavior
 
-- **デプロイ**（`wrangler deploy`）とクラウド上の DO/SQLite/hibernation の挙動。禁止事項のため未実施。
-- Cloudflare Access の Service Token / JWT 検証、OAuth 2.1 のメタデータとトークン検証（`workers-oauth-provider` の実地）。
-- 本番の eviction タイミング（ローカルは `evictDurableObject` で人工的に起こした）。
-- 複数 DO / シャーディング、alarm、`storage.sync()` API の挙動。
-- テストの CI 実行（この環境でローカルのみ）。
+- Deployment with `wrangler deploy` and DO, SQLite, and hibernation behavior in Cloudflare. Deployment was out of scope.
+- Cloudflare Access Service Token and JWT verification, and live OAuth 2.1 metadata and token validation with `workers-oauth-provider`.
+- Production eviction timing. The local test triggered eviction through `evictDurableObject`.
+- Multiple DOs, sharding, alarms, and `storage.sync()`.
+- CI execution. Tests ran locally.
 
-## 8. 「Worker を TypeScript で作る」判断への影響
+## 8. Effect on the TypeScript decision
 
-**支持する。** 設計 §3 の根拠のうち「DO SQLite・OAuth provider・harness の一次対応が揃っている（外部連携）」と「`vitest-pool-workers` で DO・WebSocket・認証を実際に動かしてテストできる（検証費）」の前者 2/3（DO SQLite・harness）が実測で裏付いた。特に、今回の設計で難しい部分である **hibernation 越しの socket 継続と重複排除の永続化**を、デプロイせず 1 秒未満のテストで回せることは、Rust/Python で同じ保証を自作する費用に対する決定的な差になる。覆す材料は出ていない。ただし採用条件として、(a) パッケージ名を `@cloudflare/vitest-plugin`（または固定した pool-workers 版）で明示し、(b) テスト用 workerd が許す compatibility_date の上限を CI で確認し、(c) 重複排除の判定を RETURNING ベースにする、の 3 点を実装規約に入れる。なお OAuth/Access の部分は未検証なので、§3 の根拠の 1/3 は依然として「公式実装がある」という資料ベースの判断のままである。
+The test supports two of the three TypeScript integration claims in design §3: DO SQLite and realistic test tooling. A subsecond test without a deployment verifies socket continuity across hibernation and persistent deduplication. Rust or Python would require custom tooling to give the same guarantees. The results do not call for revisiting the language choice.
+
+Pin `@cloudflare/vitest-plugin` or a specific pool-workers version, check the test workerd's maximum `compatibility_date` in CI, and base deduplication on RETURNING. OAuth and Access remain unverified. That part of §3 still relies on the documented official implementation.

@@ -134,7 +134,7 @@ func PollOnce(ctx context.Context, port ReplyPort, engine *dispatch.Engine,
 		}
 		// Orca and the bot may name a message by Orca's id. Resolve it to the
 		// relay id through the outbox before anything goes to the Worker: the
-		// Worker only ever sees relay ids (protocol/README, id の解決).
+		// Worker only ever sees relay ids (protocol/README, ID resolution).
 		relayID, ok := engine.RelayIDFor(token)
 		if !ok {
 			unknown++

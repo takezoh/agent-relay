@@ -1,7 +1,7 @@
 // Global ambient types for the Worker and for `cloudflare:test`'s `env`.
 //
 // Secrets are declared optional on purpose: the Worker must start (and refuse
-// requests) with nothing configured. See README "デプロイ前に必要なもの".
+// requests) with nothing configured. See README "Predeployment checklist".
 
 interface RelayEnv {
   readonly RELAY_ROUTER: DurableObjectNamespace;

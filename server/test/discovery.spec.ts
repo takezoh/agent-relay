@@ -1,6 +1,6 @@
 /**
  * Bot discovery contract: observed_at, stale, and the on-demand re-read
- * (protocol/README §Bot snapshot の観測時刻 / §list_bots の stale).
+ * (protocol/README §Bot snapshot observation time / §`list_bots` staleness and refresh).
  *
  * The snapshot carries when the daemon read `orca bot list --json`; only hello
  * (connect/reconnect) and an explicit refresh update it. `stale` says the list

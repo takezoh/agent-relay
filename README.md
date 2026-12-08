@@ -1,82 +1,75 @@
 # Agent Relay
 
-任意のリモート MCP クライアントから、手元の Orca の Bot へ依頼を送り、返信を受け取るための骨格。
-Muse はそのようなクライアントの 1 つにすぎず、実装は特定のクライアントに依存しない。
-設計と実機確認の記録は `docs/design/design-20261206-muse-bridge.md`（当時の名称のまま残す履歴）。
+Agent Relay lets any remote MCP client send requests to local Orca Bots and receive replies.
+Muse is one example. The implementation works independently of the client.
+See `docs/design/design-20261206-muse-bridge.md` for the design and live test record, kept under its original name.
 
-**このリポジトリはまだ何もデプロイしていない。** Cloudflare のアカウント・DNS・Service Token・リソースは作っていない。`wrangler` も入れていない。
+**This repository has not been deployed.** No Cloudflare accounts, DNS records, Service Tokens, or resources were created. Wrangler was not installed.
 
-## 構成
+## Components
 
 ```text
-リモート MCP クライアント
+Remote MCP client
         │ Remote MCP (OAuth) + Service Token
         ▼
 server/   Cloudflare Worker + Durable Object (SQLite)
-   ├─ src/index.ts         ルーティング → Device 認証 → DO へ委譲
-   ├─ src/mcp.ts           JSON-RPC (initialize / tools/list / tools/call)
-   ├─ src/durable-object.ts 単一の MessageRouter DO。SQL スキーマ、WS Hibernation、alarm
-   ├─ src/core/*           純関数（routing / state / auth / idempotency / messages）
-   └─ test/                vitest（workerd 上で実行。デプロイ不要）
+   ├─ src/index.ts          Routing → device authentication → delegation to the DO
+   ├─ src/mcp.ts            JSON-RPC (initialize / tools/list / tools/call)
+   ├─ src/durable-object.ts One MessageRouter DO with a SQL schema, WS Hibernation, and alarms
+   ├─ src/core/*            Pure functions (routing / state / auth / idempotency / messages)
+   └─ test/                 Vitest on workerd, without deployment
         │ WSS (Cloudflare Access Service Token)
         ▼
-daemon/   デバイスに 1 つ。LLM を持たない（Go、単一バイナリ）
-   ├─ cmd/relayd/          run / inventory / doctor
-   ├─ internal/config/     設定と境界の検証（トークンは出力しない）
-   ├─ internal/wss/        WSS クライアント（再接続・heartbeat・失効）
-   ├─ internal/localmcp/   127.0.0.1 限定の MCP サーバー（send_message）
-   ├─ internal/relay/      常駐ループと port（DeliveryPort / ReplyPort / TransportPort / StatePort / Clock）
-   ├─ internal/dispatch/   状態機械・ファイル永続 outbox・返信の記録と重複排除
-   ├─ internal/device/     bot:<UUID> の解決（配送時に再解決）
-   └─ internal/wire/       Worker と共有するフレームの型（契約は protocol/）
-adapters/orca/   daemon が使う Orca CLI アダプタ（OrcaCliAdapter）。daemon/internal へは依存しない
-protocol/        Worker ↔ Daemon の契約（JSON Schema / fixtures / version）。言語非依存
+daemon/   One Go binary per device, with no LLM
+   ├─ cmd/relayd/           run / inventory / doctor
+   ├─ internal/config/      Configuration and boundary validation. Keeps tokens out of output.
+   ├─ internal/wss/         WSS client (reconnects, heartbeats, and expiration)
+   ├─ internal/localmcp/    MCP server bound to 127.0.0.1 (send_message)
+   ├─ internal/relay/       Daemon loop and ports (DeliveryPort / ReplyPort / TransportPort / StatePort / Clock)
+   ├─ internal/dispatch/    State machine, file-backed outbox, reply recording, and deduplication
+   ├─ internal/device/      Resolves bot:<UUID> again at delivery
+   └─ internal/wire/        Frame types shared with the Worker under the protocol/ contract
+adapters/orca/   OrcaCliAdapter for the daemon. Independent of daemon/internal.
+protocol/        Language-independent Worker ↔ Daemon contract (JSON Schema / fixtures / version)
         ▼
-Orca Runtime（Bot の一覧・受信・実行の正本）
+Orca Runtime (source of truth for Bot inventory, reception, and execution)
 ```
 
-Go の module はリポジトリのルート（`github.com/takezoh/agent-relay`）。`daemon/internal/*` は
-`daemon/` の下からしか import できないので、`adapters/orca` から daemon の内部へ手が伸びないことは
-Go の `internal` 規則で強制される。
+The Go module lives at the repository root (`github.com/takezoh/agent-relay`). Go's `internal` import rules restrict `daemon/internal/*` to packages under `daemon/`. This keeps `adapters/orca` independent of the daemon's internal packages.
 
-登録単位は Device。Bot は Orca から動的発見し、配送時に UUID で再解決する。Bot 用の独自 Mailbox は作らない。
+Register each device. The daemon discovers Bots dynamically from Orca and resolves them by UUID again at delivery. Bots use Orca's mailbox.
 
-### 常設の推奨構成（返信は MCP tool、mailbox は opt-in）
+### Recommended configuration for continuous operation
 
 ```text
-daemon ── send ──▶ Orca CLI（--on の解決・環境のサニタイズは adapter の中）──▶ Bot
-   ▲                                                                          │
-   └──── send_message(reply_to=…) ── Local MCP tool（127.0.0.1、常設に耐える）◀┘
-          （opt-in のフォールバック: orca orchestration check による mailbox ポーリング）
+daemon ── send ──▶ Orca CLI (adapter resolves --on and sanitizes the environment) ──▶ Bot
+   ▲                                                                                 │
+   └──── send_message(reply_to=…) ── Local MCP tool (127.0.0.1, continuous operation) ◀┘
+          Optional fallback: mailbox polling with orca orchestration check
 ```
 
-- **主**: daemon が起動時と Bot 発見のたびに `orca bot tools add` で Local MCP tool（既定名
-  `agent_relay`）を登録し、Bot は受け取ったメッセージの `reply_to` で `send_message` を呼ぶ。
-  登録は daemon の責任で冪等（登録済みなら `toolNameTaken` を成功として扱う）。登録に失敗したら
-  1 行の警告を出す。登録後に開始した Bot セッションで tool が使える。返信経路は `via: mcp_tool` として記録される。
-- **従**: `AGENT_RELAY_ORCA_MAILBOX`（`--orca-mailbox`）を明示したときだけ、Orca の mailbox を
-  `orca orchestration check --peek` でポーリングする。mailbox は端末に紐づく（terminal-only）ため、
-  端末を閉じると返信が失われる。常設の構成では使わない。返信経路は `via: mailbox`。
-- 同じ返答が両方の経路で届いても、1 件の返信として畳まれる（本文が同じで経路が違うものを重複とみなす）。
-- mailbox を無効にしても設定エラーではない（警告も出さない）。tool 登録ができないときだけ警告する。
+- **Primary path.** At startup and each time it discovers Bots, the daemon uses `orca bot tools add` to register its Local MCP tool. The server name defaults to `agent_relay`. The Bot calls `send_message` with the `reply_to` supplied in the request. Registration is idempotent. The daemon treats `toolNameTaken` as success and logs a one-line warning on failure. The tool is available in Bot sessions that start after registration. The daemon records `via: mcp_tool`.
+- **Fallback path.** The daemon polls the Orca mailbox with `orca orchestration check --peek` only if you set `AGENT_RELAY_ORCA_MAILBOX` or `--orca-mailbox`. The mailbox belongs to a terminal. Closing the terminal loses replies, so leave polling disabled for continuous operation. The daemon records `via: mailbox`.
+- If identical reply bodies arrive on both paths, the daemon records a single reply.
+- Disabling the mailbox is valid and does not trigger a warning. The daemon warns if it cannot register the tool.
 
-Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `router`）が全 device・全 message・bot スナップショットを持つ（理由は `server/README.md` の「設計書からの逸脱」）。
+One `MessageRouter` Durable Object named `router` stores all devices, messages, and Bot snapshots. See **Design deviations and rationale** in `server/README.md`.
 
-## Tool の契約
+## Tool contracts
 
-`tools/list` が返す 7 つ。引数はすべて `additionalProperties: false`。
+`tools/list` returns seven tools. All argument schemas use `additionalProperties: false`.
 
-| Tool | 引数 | 返すもの | 備考 |
+| Tool | Arguments | Returns | Notes |
 |---|---|---|---|
-| `list_devices` | なし | `devices[]`（`device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`, `stale`, `stale_reasons`, `last_refresh_error`） | 呼び出し元 Device のスコープのみ |
-| `list_bots` | `device_id`(任意), `refresh`(任意) | `bots[]`（`device_id`, `bot_id`=Orca の UUID, `name`, `specialty`, `observed_at`, `stale`）, `devices[]` | Daemon の `orca bot list --json` スナップショットと観測時刻。`refresh` で再取得を要求（待ち上限 5 秒） |
-| `send_message` | `bot_id`(必須), `body`(必須), `subject`, `reply_to`, `idempotency_key`, `bot_name` | `message`（下記）, `accepted: true`, `idempotent_replay` | **永続化してから返す**。202 相当。配送は非同期 |
-| `list_messages` | `direction`(任意), `unread_only`(任意), `conversation`(任意), `cursor`(任意), `bot_id`(任意), `limit`(任意) | `messages[]`（挿入順）と `next_cursor` | 既定は Remote Inbox（Bot → Remote）。`direction: "sent"` で自分の依頼。未読の正は `read` |
-| `get_message` | `message_id` | `message` | 他人の Device の id は 404（存在を漏らさない） |
-| `get_message_status` | `message_id` | `message_id`, `state`, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `expires_at` | 依頼のみ。受信メッセージは 409 |
-| `acknowledge` | `message_id` | `message_id`, `read: true` | 受信メッセージを処理済みにする。冪等 |
+| `list_devices` | None | `devices[]` (`device_id`, `name`, `platform`, `connected_at`, `last_seen`, `connected`, `observed_at`, `stale`, `stale_reasons`, `last_refresh_error`) | Scoped to the calling device |
+| `list_bots` | Optional `device_id` and `refresh` | `bots[]` (`device_id`, `bot_id` as an Orca UUID, `name`, `specialty`, `observed_at`, `stale`), `devices[]` | The daemon's `orca bot list --json` snapshot with its observation time. Use `refresh` to request a new snapshot. Waits up to 5 seconds. |
+| `send_message` | Required `bot_id` and `body`, optional `subject`, `reply_to`, `idempotency_key`, and `bot_name` | `message` (see below), `accepted: true`, `idempotent_replay` | Persists before responding, equivalent to 202. Delivery is asynchronous. |
+| `list_messages` | Optional `direction`, `unread_only`, `conversation`, `cursor`, `bot_id`, and `limit` | `messages[]` in insertion order and `next_cursor` | Defaults to the Remote Inbox (Bot to remote client). Use `direction: "sent"` to list your requests. The `read` field determines unread status. |
+| `get_message` | `message_id` | `message` | IDs belonging to another device return 404 to avoid exposing existence. |
+| `get_message_status` | `message_id` | `message_id`, `state`, `terminal`, `attempts`, `orca_message_id`, `has_reply`, `last_error`, `expires_at` | Requests only. Received messages return 409. |
+| `acknowledge` | `message_id` | `message_id`, `read: true` | Marks a received message as processed. Idempotent. |
 
-`message` は依頼（`direction: "sent"`）と返信（`direction: "received"`）の 2 種類:
+A `message` is either a request (`direction: "sent"`) or a reply (`direction: "received"`).
 
 ```json
 {
@@ -110,10 +103,10 @@ Durable Object は device ごとではなく 1 つの `MessageRouter`（DO 名 `
 }
 ```
 
-**返信は依頼の `reply` フィールドではない。** 独立した `message_id` を持つメッセージで、1 依頼に
-何通でも入る（回答・進捗・エラー）。`reply_to` は「どの依頼への返信か」を表す `msg_...`。`idempotency_key` は (Device, key) で一意で、同じ key の再送は**同じ message_id を返す**（`idempotent_replay: true`）。同じ key で内容が違えば 409 `idempotency_conflict`。黙って上書きしない。
+Each reply is a separate message with its own `message_id`. A request can receive any number of messages, including answers, progress updates, and errors. A reply's `reply_to` holds the request's `msg_...` ID.
+The `idempotency_key` is unique per device and key. Retrying with the same key and content returns the **same message ID** with `idempotent_replay: true`. Reusing the key with different content returns 409 `idempotency_conflict` and preserves the original message.
 
-## 状態遷移
+## State transitions
 
 ```text
 accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ reply_received
@@ -122,76 +115,74 @@ accepted ──▶ queued ──▶ dispatching ──▶ delivered ──▶ re
     └───────────┴────────────┴──┴────────────┴──▶ failed / expired
 ```
 
-- `accepted`: 受け取って永続化した（`send_message` が返る時点）
-- `queued`: 配送対象。Daemon が繋がっていなければ待つ
-- `dispatching`: `dispatch` フレームを送った（`attempts += 1`）
-- `delivered`: Daemon が `orca orchestration send` の receipt（Orca の messageId）を ACK した＝**Bot が持った**（設計 F6。Bot の処理完了ではない）
-- `reply_received`: `requestId` = 送った messageId の**最初の**返信が届いた（設計 F4 / F9）。2 通目以降は状態を変えず、別メッセージとして Inbox に入る
-- `failed` / `expired`: 試行上限（既定 5）／TTL（既定 24h、alarm で判定）。返信だけは受ける
+- `accepted`. The Worker accepted and persisted the request before `send_message` returned.
+- `queued`. The request is ready to deliver. It waits if the daemon is disconnected.
+- `dispatching`. The Worker sent a `dispatch` frame and incremented `attempts`.
+- `delivered`. The daemon acknowledged the `orca orchestration send` receipt containing Orca's `messageId`. The Bot has the request and may still be processing it. See design finding F6.
+- `reply_received`. The first reply arrived with a `requestId` matching the original `messageId`. See design findings F4 and F9. Subsequent replies enter the Inbox as separate messages and leave the state unchanged.
+- `failed` or `expired`. The request reached the attempt limit (default 5) or its TTL (default 24 hours, checked by alarm). Replies are still accepted.
 
-許可されない遷移は `MessageTransitionError`（`illegal_transition` / `unknown_state`）で止まる。終端状態からは出られない。定義は `server/src/core/state.ts` の `TRANSITIONS` が唯一の正。
+Invalid transitions raise `MessageTransitionError` with `illegal_transition` or `unknown_state`. Terminal states have no outgoing transitions. `TRANSITIONS` in `server/src/core/state.ts` defines the transition rules.
 
-## ローカルでの動かし方
+## Run locally
 
-Cloudflare も wrangler も要らない。
+These checks require no Cloudflare account or Wrangler CLI.
 
 ```sh
-# Worker（TypeScript、vitest）
+# Worker (TypeScript, Vitest)
 cd server && npm test
 
-# Go 1.26（module はリポジトリのルート。daemon と adapters/orca をまとめて検査する）
+# Go 1.26. Run from the module root to check daemon and adapters/orca together.
 go vet ./... && go test ./... && go test -race ./...
 go build -o relayd ./daemon/cmd/relayd
 ```
 
-Daemon を、サーバ無しで流れだけ確認する:
+To inspect the daemon flow without a server, run a dry run.
 
 ```sh
 ./relayd run --dry-run --url ws://example.invalid/ws/device
-# hello を作り、dispatch を受けたら `orca orchestration send …` の argv を stderr に出すだけ（送らない）
+# Build a hello frame. On dispatch, print the orca orchestration send argv to stderr.
 ```
 
-`--dry-run` は CLI を起動しない。設定・常駐・秘密の置き場は `daemon/README.md`。
+`--dry-run` skips launching the CLI. For configuration, continuous operation, and secret storage, see `daemon/README.md`.
 
-環境変数:
-
-| 変数 | 意味 |
+| Environment variable | Purpose |
 |---|---|
-| `AGENT_RELAY_WS_URL` | Worker の `/ws/device`（必須） |
-| `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Access Service Token。ヘッダに載る。ログへは書かない |
-| `AGENT_RELAY_TOKEN_FILE` | Service Token を 0600 の JSON ファイルから読む（環境変数とは併用しない） |
-| `AGENT_RELAY_STATE_DIR` | outbox と loopback トークンの置き場 |
-| `AGENT_RELAY_SELF_BOT_ID` | このデバイス自身の Bot の UUID。一致したときだけ `--chat new` を付ける（設計 F3） |
-| `AGENT_RELAY_ORCA_FROM` | 配送時に `--from` に渡す Orca handle |
-| `AGENT_RELAY_ORCA_MAILBOX` | フォールバックでポーリングする Orca terminal handle |
-| `AGENT_RELAY_REPLY_POLL_MS` | mailbox ポーリング間隔（既定 20000。mailbox を有効にしたときだけ意味を持つ） |
-| `AGENT_RELAY_MCP_ADDR` | Local MCP の待受（既定 `127.0.0.1:8765`、ループバックのみ） |
-| `ORCA_BIN` | `orca` の実体（既定 `orca`） |
+| `AGENT_RELAY_WS_URL` | The Worker's `/ws/device` endpoint. Required. |
+| `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Access Service Token. Sent in headers and excluded from logs. |
+| `AGENT_RELAY_TOKEN_FILE` | Read the Service Token from a JSON file with mode 0600. Use this in place of the token environment variables. |
+| `AGENT_RELAY_STATE_DIR` | Location of the outbox and loopback token |
+| `AGENT_RELAY_SELF_BOT_ID` | UUID of the local Bot. The daemon adds `--chat new` only for a matching destination. See design finding F3. |
+| `AGENT_RELAY_ORCA_FROM` | Orca handle passed to `--from` at delivery |
+| `AGENT_RELAY_ORCA_MAILBOX` | Orca terminal handle to poll for fallback replies |
+| `AGENT_RELAY_REPLY_POLL_MS` | Mailbox polling interval when polling is enabled. Defaults to 20000. |
+| `AGENT_RELAY_MCP_ADDR` | Local MCP listen address. Loopback only. Defaults to `127.0.0.1:8765`. |
+| `ORCA_BIN` | Orca CLI executable. Defaults to `orca`. |
 
-`AGENT_RELAY_MCP_TOOL_NAME`（既定 `agent_relay`）で Bot に登録する MCP サーバー名を変えられる。
-Worker 側の環境変数は `server/wrangler.toml` の `[vars]` と `server/README.md` の「デプロイ前に人やること」を参照。
+Set `AGENT_RELAY_MCP_TOOL_NAME` to change the MCP server name registered with Bots. It defaults to `agent_relay`.
+For Worker settings, see `[vars]` in `server/wrangler.toml` and **Predeployment checklist** in `server/README.md`.
 
-## セキュリティ上の前提（設計 Phase 0 で確認した事実）
+## Security assumptions verified in design Phase 0
 
-- **Device の同一性は Service Token からのみ決める。** メッセージの引数や `--from` の名乗りを権限根拠にしない。設計 F10 のとおり、Orca CLI の `--from` は素のシェルからは検証されない（名乗りであって認証ではない）。
-- `DEVICE_AUTH` の既定は拒否。`stub` は明示的なローカル試験用で、`DEVICE_AUTH_STUB_CLIENT_ID/SECRET` が無ければこれも拒否する。`access-jwt` は `setAccessJwtVerifier()` で検証関数を差し込むまで拒否する。
-- Daemon は Orca CLI をシェル文字列で組み立てない（実行ファイル + 引数配列、本文は stdin）。宛先は `bot:<uuid>` のみを受け付ける。
-- Local MCP は 127.0.0.1 のみで待ち受け、起動時に生成する loopback トークン（0600）を要求する。
-- `RELAY_ROUTER`（DO binding）が無いデプロイは `/healthz` 以外を 501 `router_unbound` で断る（設定漏れを黙って通さない）。
+- **The Service Token alone establishes device identity.** Message arguments and a claimed `--from` cannot grant access. Orca CLI accepts unverified `--from` values from a plain shell, as recorded in design finding F10.
+- `DEVICE_AUTH` denies by default. The explicit `stub` mode is for local tests and also denies requests unless `DEVICE_AUTH_STUB_CLIENT_ID/SECRET` are configured. `access-jwt` denies requests until `setAccessJwtVerifier()` installs a verifier.
+- The daemon invokes Orca CLI with an executable and argument array, and sends the body on stdin. It accepts only `bot:<uuid>` destinations.
+- Local MCP listens on 127.0.0.1 and requires the loopback token generated at startup and stored with mode 0600.
+- Without the `RELAY_ROUTER` DO binding, all endpoints except `/healthz` return 501 `router_unbound`.
 
-## Cloudflare へ出す前に必要な作業（人が行う）
+## Before deploying to Cloudflare
 
-1. **Cloudflare アカウントとプラン**の決定（Durable Object は SQLite クラス。無料枠の範囲を確認する）。アカウント ID はリポジトリに書かない。
-2. **Durable Object の作成**（`wrangler.toml` の migration `v1` で `new_sqlite_classes`）。`wrangler` の導入はこのリポジトリでは行っていない（別タスク）。
-3. **Cloudflare Access アプリケーション**（セルフホスト）と **Service Token** の発行。Team domain と AUD を控える。
-4. **Secret の投入**: `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD_DEVICE`（`/ws/device` 用）, `ACCESS_AUD_MCP`（`/mcp` 用）, `ACCESS_TEAM_DOMAIN`（`wrangler secret put`）。
-5. **カスタムドメイン / ルート**の決定（`wrangler.toml` の `routes` はコメントアウトしたまま）。
-6. **リモート MCP クライアント側の Custom Connector 設定**: Remote MCP の URL（`https://<host>/mcp`）と OAuth。クライアントが Service Token ヘッダを送れない場合、Access のポリシーをどう通すか（Access for SaaS / 別トークン方式）を先に決める。ここは未確認。
-7. **Daemon の常駐**（systemd / タスクスケジューラ）。返信の主経路は Local MCP tool なので terminal handle は必須ではない。`--orca-mailbox` を設定したときだけ mailbox をポーリングするが、`orca orchestration check --terminal <handle>` は**その handle を持つ端末**でしか実行できず（agent session に束縛されたプロセスは `consumer_fenced` で拒否される）、端末を閉じると返信が失われる。常設では使わない。
+1. Choose a **Cloudflare account and plan**. Check the free-tier limits for SQLite-backed Durable Objects. Keep the account ID outside the repository.
+2. **Create the Durable Object** using `new_sqlite_classes` in migration `v1` of `wrangler.toml`. Installing Wrangler is a separate task.
+3. Create a self-hosted **Cloudflare Access application** and issue a **Service Token**. Record the team domain and AUD.
+4. Use `wrangler secret put` to set `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET`, `ACCESS_AUD_DEVICE` for `/ws/device`, `ACCESS_AUD_MCP` for `/mcp`, and `ACCESS_TEAM_DOMAIN`.
+5. Choose a **custom domain or route**. The `routes` in `wrangler.toml` are commented out.
+6. Configure the **Custom Connector** in the remote MCP client with the Remote MCP URL (`https://<host>/mcp`) and OAuth. If the client cannot send Service Token headers, first choose how to satisfy the Access policy, such as Access for SaaS or a separate token scheme. This setup is unverified.
+7. Run the **daemon continuously** using systemd or Task Scheduler. The primary Local MCP reply path runs without a terminal handle. Mailbox polling runs only with `--orca-mailbox`. Run `orca orchestration check --terminal <handle>` only from **the terminal holding that handle**. An agent-session-bound process receives `consumer_fenced`. Closing the terminal loses replies, so keep mailbox polling disabled for continuous operation.
 
-## この骨格でやっていないこと
+## Work outside this implementation
 
-- デプロイ、リソース作成、DNS、Service Token の発行（禁止事項）。
-- `server/src/durable-object.ts` は workerd で実行していない（wrangler 不在）。ロジックの正は `src/core/*` と `src/tools.ts` にあり、テストはそちらを見ている。
-- リモート MCP クライアント側の OAuth / Connector の実設定。
-- Daemon の実機疎通（実 Worker との WSS、Bot からの `send_message`、Windows 常駐）。`daemon/README.md` の「残作業」を参照。
+- Deployment, resource creation, DNS configuration, and Service Token issuance were out of scope.
+- `server/src/durable-object.ts` was not exercised under workerd because Wrangler was unavailable. The tests exercised the logic in `src/core/*` and `src/tools.ts`.
+- Live OAuth and Connector configuration on the remote MCP client.
+- Live daemon interoperability with a real Worker over WSS, Bot calls to `send_message`, and continuous operation on Windows. See **Remaining work and live verification** in `daemon/README.md`.

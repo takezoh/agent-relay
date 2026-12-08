@@ -4,9 +4,9 @@
 //
 // Subcommands:
 //
-//	run        常駐する (WebSocket + Local MCP)
-//	inventory  `orca bot list --json` の一覧を表示する
-//	doctor     設定と Orca CLI の疎通を検査する
+//	run        Run continuously (WebSocket + Local MCP)
+//	inventory  Show the inventory from `orca bot list --json`
+//	doctor     Check configuration and Orca CLI connectivity
 //
 // Logs go to stderr; stdout stays free of diagnostics so a wrapper can parse
 // machine-readable output.

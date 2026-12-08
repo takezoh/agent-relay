@@ -50,7 +50,7 @@ var transitions = map[State][]State{
 	// unknown outcome. It never causes a resend.
 	StateUnknown: {StateReplyReceived},
 	// Delivered also goes to unknown: the router can report that it has no row
-	// for a message the daemon already delivered (protocol/README, id の解決).
+	// for a message the daemon already delivered (protocol/README, ID resolution).
 	// The Bot may still have it, so unknown (not failed) is the honest state,
 	// and a later reply can still resolve it.
 	StateDelivered:     {StateReplyReceived, StateUnknown},
