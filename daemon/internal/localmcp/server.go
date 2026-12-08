@@ -37,6 +37,9 @@ import (
 // because Orca normalises '-' to '_' in tool names.
 const DefaultServerName = "agent_relay"
 
+// LoopbackHost is the host a bot on this computer uses to reach the server.
+const LoopbackHost = "127.0.0.1"
+
 // DefaultToolName is the single tool the server exposes.
 const DefaultToolName = "send_message"
 
@@ -199,17 +202,21 @@ func (s *Server) Addr() string {
 	return s.opts.Addr
 }
 
-// URL is the endpoint registered with Orca. The token is in the path because
-// `orca bot tools add <url>` cannot add an Authorization header.
+// URL is the endpoint for a bot on this computer. The token is in the path
+// because `orca bot tools add <url>` cannot add an Authorization header.
 func (s *Server) URL() string {
-	host := s.Addr()
-	if h, port, err := net.SplitHostPort(host); err == nil {
-		if h == "0.0.0.0" || h == "::" || h == "" {
-			h = "127.0.0.1"
-		}
-		host = net.JoinHostPort(h, port)
+	return s.URLFor(LoopbackHost)
+}
+
+// URLFor is the endpoint for a bot that reaches this server through host: the
+// loopback name for a bot on this computer, or the sandbox name for a bot in a
+// sandbox VM. The port and token are the same; only the host differs.
+func (s *Server) URLFor(host string) string {
+	_, port, err := net.SplitHostPort(s.Addr())
+	if err != nil {
+		port = ""
 	}
-	return fmt.Sprintf("http://%s/t/%s/mcp", host, s.token)
+	return fmt.Sprintf("http://%s/t/%s/mcp", net.JoinHostPort(host, port), s.token)
 }
 
 // redactedURL is the endpoint with the token replaced, for logs.

@@ -8,7 +8,13 @@ import (
 	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
 	"github.com/takezoh/agent-relay/daemon/internal/fleet"
+	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
 )
+
+// sandboxHost is the name a sandbox VM uses for the computer that runs it. The
+// sbx proxy forwards it to the host's localhost, so the Local MCP server stays on
+// 127.0.0.1 (see README "Executors").
+const sandboxHost = "host.docker.internal"
 
 // configureCLI copies the daemon's CLI settings onto one adapter. The executor
 // (Runner) and the bin are set by the caller.
@@ -32,9 +38,25 @@ func buildFleet(specs []config.Target, localBin string, tune func(*orca.OrcaCliA
 
 	targets := make([]fleet.Target, 0, len(specs))
 	for _, spec := range specs {
-		targets = append(targets, fleet.Target{Name: spec.Name, Cli: newExecutorCLI(spec, localBin, tune)})
+		targets = append(targets, fleet.Target{
+			Name:     spec.Name,
+			Cli:      newExecutorCLI(spec, localBin, tune),
+			ToolHost: toolHostOf(spec.Hops),
+		})
 	}
 	return fleet.New(targets, local, logf)
+}
+
+// toolHostOf is the host a bot in this executor uses to reach the Local MCP
+// server. A bot inside a sandbox VM reaches the computer through sandboxHost; a
+// bot on this computer uses loopback.
+func toolHostOf(hops []config.Hop) string {
+	for _, h := range hops {
+		if h.Kind == "sbx" {
+			return sandboxHost
+		}
+	}
+	return localmcp.LoopbackHost
 }
 
 // newExecutorCLI is the adapter for one executor. Its bot list and sends never
@@ -60,10 +82,7 @@ func newExecutorCLI(spec config.Target, localBin string, tune func(*orca.OrcaCli
 func hopsOf(specs []config.Hop) []orca.Hop {
 	hops := make([]orca.Hop, 0, len(specs))
 	for _, h := range specs {
-		switch h.Kind {
-		case "ssh":
-			hops = append(hops, orca.SSHHop{Host: h.Host})
-		case "sbx":
+		if h.Kind == "sbx" {
 			hops = append(hops, orca.SbxHop{VM: h.VM})
 		}
 	}
@@ -93,11 +112,7 @@ func describeHops(hops []config.Hop) string {
 	}
 	parts := make([]string, 0, len(hops))
 	for _, h := range hops {
-		if h.Kind == "ssh" {
-			parts = append(parts, "ssh "+h.Host)
-		} else {
-			parts = append(parts, "sbx "+h.VM)
-		}
+		parts = append(parts, "sbx "+h.VM)
 	}
 	return strings.Join(parts, " -> ")
 }

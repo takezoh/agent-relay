@@ -46,7 +46,7 @@ func TestPlanReportsABotOnlyBehindAServer(t *testing.T) {
 
 func TestPlanKeepsAFailedExecutorVisible(t *testing.T) {
 	table := Plan([]Listing{
-		{Target: "sbx", Err: errors.New("ssh: connect refused")},
+		{Target: "sbx", Err: errors.New("sbx exec: connect refused")},
 		{Target: "local", Bots: []orca.Bot{{ID: coachID, Name: "Wellness Coach"}}},
 	})
 	if len(table.Unreachable) != 1 || table.Unreachable[0].Target != "sbx" ||

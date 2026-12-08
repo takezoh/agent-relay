@@ -10,7 +10,10 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/relay/fake"
 )
 
-const toolURL = "http://127.0.0.1:8765/t/token/mcp"
+// toolURLFor is the endpoint the daemon builds for a host (token in the path).
+func toolURLFor(host string) string {
+	return "http://" + host + ":8765/t/token/mcp"
+}
 
 func registrarFor(o *fake.Orca, logs *[]string) *toolRegistrar {
 	logf := func(format string, args ...any) {
@@ -19,9 +22,9 @@ func registrarFor(o *fake.Orca, logs *[]string) *toolRegistrar {
 		}
 	}
 	cli := o.CLI()
-	return newToolRegistrar(func(ctx context.Context, bot orca.Bot, url string) error {
-		return cli.EnsureTool(ctx, bot.Name, url)
-	}, toolURL, "agent_relay", logf)
+	return newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
+		return cli.EnsureTool(ctx, bot.Name, urlFor("127.0.0.1"))
+	}, toolURLFor, "agent_relay", logf)
 }
 
 // Registration is the daemon's job and it is idempotent: the same bot arriving
@@ -124,11 +127,11 @@ func TestToolRegistrarOnlyAddsOnceDuringOverlappingSnapshots(t *testing.T) {
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	cli := o.CLI()
-	registrar := newToolRegistrar(func(ctx context.Context, bot orca.Bot, url string) error {
+	registrar := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
 		started <- struct{}{}
 		<-release
-		return cli.EnsureTool(ctx, bot.Name, url)
-	}, toolURL, "agent_relay", nil)
+		return cli.EnsureTool(ctx, bot.Name, urlFor("127.0.0.1"))
+	}, toolURLFor, "agent_relay", nil)
 	firstDone := make(chan struct{})
 	go func() {
 		defer close(firstDone)
@@ -151,5 +154,19 @@ func TestToolRegistrarOnlyAddsOnceDuringOverlappingSnapshots(t *testing.T) {
 	<-secondDone
 	if got := o.ToolAdds(); got != 1 {
 		t.Fatalf("tool adds = %d, want 1", got)
+	}
+}
+
+// Each executor registers the endpoint for its own host: the registrar asks for
+// the host per bot, so a bot in a sandbox VM never gets the loopback address.
+func TestToolRegistrarHandsEachBotItsOwnHost(t *testing.T) {
+	hosts := map[string]string{}
+	reg := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
+		hosts[bot.Name] = urlFor("host.docker.internal")
+		return nil
+	}, toolURLFor, "agent_relay", nil)
+	reg.Ensure(context.Background(), []orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}})
+	if got := hosts["Developer"]; got != "http://host.docker.internal:8765/t/token/mcp" {
+		t.Fatalf("endpoint = %q", got)
 	}
 }

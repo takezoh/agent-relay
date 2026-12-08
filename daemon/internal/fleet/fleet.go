@@ -15,6 +15,10 @@ import (
 type Target struct {
 	Name string
 	Cli  *orca.OrcaCliAdapter
+	// ToolHost is the host the bots of this executor use to reach the Local MCP
+	// server (loopback for this computer, the sandbox name for a VM). It is
+	// required, so a registration never falls back to a guessed address.
+	ToolHost string
 }
 
 // Fleet is the side-effect layer. It implements relay.OrcaPort, so the engine
@@ -51,6 +55,9 @@ func New(targets []Target, local *orca.OrcaCliAdapter, log func(string, ...any))
 		}
 		if t.Cli == nil {
 			return nil, fmt.Errorf("fleet: executor %q has no Orca adapter", name)
+		}
+		if strings.TrimSpace(t.ToolHost) == "" {
+			return nil, fmt.Errorf("fleet: executor %q has no tool host", name)
 		}
 		seen[name] = true
 	}
@@ -138,11 +145,11 @@ func (f *Fleet) SendDetailed(ctx context.Context, req orca.SendRequest) (orca.Se
 			Message: reason,
 		}
 	}
-	cli := f.cliOf(route.Target)
-	if cli == nil {
+	target := f.targetOf(route.Target)
+	if target == nil {
 		return orca.SendResult{}, fmt.Errorf("fleet: executor %s vanished", route.Target)
 	}
-	return cli.SendDetailed(ctx, req)
+	return target.Cli.SendDetailed(ctx, req)
 }
 
 // Check implements relay.OrcaPort. The mailbox belongs to this computer's Orca.
@@ -151,9 +158,11 @@ func (f *Fleet) Check(ctx context.Context, terminal string) ([]orca.Mail, error)
 }
 
 // EnsureTool registers the Local MCP tool with one bot through the executor that
-// holds it. The bot must be in the current table, which a Refresh (start-up,
-// hello, bots_refresh) always leaves behind.
-func (f *Fleet) EnsureTool(ctx context.Context, bot orca.Bot, toolURL string) error {
+// holds it. urlFor gives the endpoint for a host name, and the bot's executor
+// decides which host its bot uses (Target.ToolHost). The bot must be in the
+// current table, which a Refresh (start-up, hello, bots_refresh) always leaves
+// behind.
+func (f *Fleet) EnsureTool(ctx context.Context, bot orca.Bot, urlFor func(host string) string) error {
 	route, ok := f.route(bot.ID)
 	if !ok {
 		f.mu.Lock()
@@ -161,11 +170,11 @@ func (f *Fleet) EnsureTool(ctx context.Context, bot orca.Bot, toolURL string) er
 		f.mu.Unlock()
 		return fmt.Errorf("%s is not sendable, so the tool cannot be registered: %s", bot.Name, reason)
 	}
-	cli := f.cliOf(route.Target)
-	if cli == nil {
+	target := f.targetOf(route.Target)
+	if target == nil {
 		return fmt.Errorf("fleet: executor %s vanished", route.Target)
 	}
-	return cli.EnsureTool(ctx, bot.Name, toolURL)
+	return target.Cli.EnsureTool(ctx, bot.Name, urlFor(target.ToolHost))
 }
 
 // Table returns the last routing decision (empty before the first Refresh).
@@ -182,10 +191,10 @@ func (f *Fleet) route(botID string) (Route, bool) {
 	return r, ok
 }
 
-func (f *Fleet) cliOf(name string) *orca.OrcaCliAdapter {
-	for _, t := range f.targets {
-		if t.Name == name {
-			return t.Cli
+func (f *Fleet) targetOf(name string) *Target {
+	for i := range f.targets {
+		if f.targets[i].Name == name {
+			return &f.targets[i]
 		}
 	}
 	return nil

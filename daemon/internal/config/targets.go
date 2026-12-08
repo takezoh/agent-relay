@@ -11,14 +11,12 @@ import (
 )
 
 // Target is one executor: a place where the Orca CLI runs. Hops are written
-// outermost first; an empty list means this computer. Example:
+// outermost first; an empty list means this computer. Each computer runs its own
+// relayd, so a target never reaches across computers. Example:
 //
 //	{"targets": [
 //	  {"name": "local"},
-//	  {"name": "sbx", "hops": [{"kind": "sbx", "vm": "orca"}]},
-//	  {"name": "linux-sbx", "orca": "orca", "hops": [
-//	      {"kind": "ssh", "host": "dev@linux-host"},
-//	      {"kind": "sbx", "vm": "orca"}]}
+//	  {"name": "sbx", "hops": [{"kind": "sbx", "vm": "orca"}]}
 //	]}
 type Target struct {
 	// Name identifies the executor in logs and routes. Unique.
@@ -30,10 +28,10 @@ type Target struct {
 	Hops []Hop `json:"hops,omitempty"`
 }
 
-// Hop is one step of a chain. Kind "ssh" sets Host; kind "sbx" sets VM.
+// Hop is one step of a chain. Kind "sbx" sets VM. Unknown keys (such as a
+// leftover "host" from an earlier ssh hop) are rejected by ParseTargets.
 type Hop struct {
 	Kind string `json:"kind"`
-	Host string `json:"host,omitempty"`
 	VM   string `json:"vm,omitempty"`
 }
 
@@ -99,22 +97,12 @@ func ParseTargets(raw []byte) ([]Target, error) {
 
 func validateHop(h Hop) error {
 	switch h.Kind {
-	case "ssh":
-		if h.VM != "" {
-			return errors.New("an ssh hop takes host, not vm")
-		}
-		if !safeWord.MatchString(h.Host) {
-			return fmt.Errorf("ssh host %q must be a destination such as user@host (no leading '-', no spaces)", h.Host)
-		}
 	case "sbx":
-		if h.Host != "" {
-			return errors.New("an sbx hop takes vm, not host")
-		}
 		if !safeWord.MatchString(h.VM) {
 			return fmt.Errorf("sbx vm %q must be a sandbox name (no leading '-', no spaces)", h.VM)
 		}
 	default:
-		return fmt.Errorf("unknown hop kind %q (want \"ssh\" or \"sbx\")", h.Kind)
+		return fmt.Errorf("unknown hop kind %q (want \"sbx\")", h.Kind)
 	}
 	return nil
 }

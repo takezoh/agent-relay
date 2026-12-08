@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +18,7 @@ const (
 	coachID     = "4bc7ee8a-608c-4d60-b69e-3048705c27fa"
 )
 
-// fakeExecutor stands in for one executor (local, sbx, ssh). It answers the CLI
+// fakeExecutor stands in for one executor (local, sbx). It answers the CLI
 // calls the fleet makes and records them, so a test can see which executor got
 // which command.
 type fakeExecutor struct {
@@ -86,12 +87,26 @@ func cli(f *fakeExecutor) *orca.OrcaCliAdapter {
 	return c
 }
 
+// toolHostFor is the host an executor's bots use to reach the Local MCP server:
+// the sbx executor is a VM, the others run on this computer.
+func toolHostFor(name string) string {
+	if name == "sbx" {
+		return "host.docker.internal"
+	}
+	return "127.0.0.1"
+}
+
+// urlFor is the endpoint for a host, as the daemon builds it.
+func urlFor(host string) string {
+	return "http://" + host + ":8765/t/x/mcp"
+}
+
 func newFleet(t *testing.T, execs ...*fakeExecutor) (*Fleet, map[string]*fakeExecutor) {
 	t.Helper()
 	var targets []Target
 	byName := map[string]*fakeExecutor{}
 	for _, e := range execs {
-		targets = append(targets, Target{Name: e.name, Cli: cli(e)})
+		targets = append(targets, Target{Name: e.name, Cli: cli(e), ToolHost: toolHostFor(e.name)})
 		byName[e.name] = e
 	}
 	f, err := New(targets, cli(&fakeExecutor{name: "local-mailbox"}), nil)
@@ -215,7 +230,7 @@ func TestEnsureToolRunsOnTheHoldingExecutorOnly(t *testing.T) {
 		t.Fatalf("Refresh: %v", err)
 	}
 
-	if err := f.EnsureTool(context.Background(), orca.Bot{ID: developerID, Name: "Developer"}, "http://127.0.0.1:8765/t/x/mcp"); err != nil {
+	if err := f.EnsureTool(context.Background(), orca.Bot{ID: developerID, Name: "Developer"}, urlFor); err != nil {
 		t.Fatalf("EnsureTool: %v", err)
 	}
 	if len(local.all()) != 1 { // only the bot list of the refresh
@@ -232,12 +247,51 @@ func TestEnsureToolRunsOnTheHoldingExecutorOnly(t *testing.T) {
 	}
 }
 
+// Each executor's bots get the endpoint for their own host: a bot in the sbx VM
+// reaches the computer through host.docker.internal, a local bot through loopback.
+func TestEnsureToolUsesTheExecutorsOwnToolHost(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON(bot(developerID, "Developer", ""))}
+	f, execs := newFleet(t, local, sbx)
+	if _, err := f.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if err := f.EnsureTool(context.Background(), orca.Bot{ID: developerID, Name: "Developer"}, urlFor); err != nil {
+		t.Fatalf("EnsureTool Developer: %v", err)
+	}
+	if err := f.EnsureTool(context.Background(), orca.Bot{ID: coachID, Name: "Wellness Coach"}, urlFor); err != nil {
+		t.Fatalf("EnsureTool Coach: %v", err)
+	}
+	if !hasAddWith(execs["sbx"].all(), "http://host.docker.internal:8765/t/x/mcp") {
+		t.Fatalf("sbx bot must get the host.docker.internal endpoint: %q", execs["sbx"].all())
+	}
+	if !hasAddWith(local.all(), "http://127.0.0.1:8765/t/x/mcp") {
+		t.Fatalf("local bot must get the loopback endpoint: %q", local.all())
+	}
+}
+
+func hasAddWith(calls [][]string, url string) bool {
+	for _, c := range calls {
+		if len(c) >= 3 && c[1] == "tools" && c[2] == "add" && slices.Contains(c, url) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNewRejectsAnExecutorWithoutToolHost(t *testing.T) {
+	_, err := New([]Target{{Name: "local", Cli: cli(&fakeExecutor{name: "local"})}}, cli(&fakeExecutor{name: "m"}), nil)
+	if err == nil || !strings.Contains(err.Error(), "no tool host") {
+		t.Fatalf("want a tool host error, got %v", err)
+	}
+}
+
 func TestEnsureToolForUnroutableBotIsAnError(t *testing.T) {
 	f, _ := newFleet(t, &fakeExecutor{name: "local", bots: botsJSON()})
 	if _, err := f.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
-	err := f.EnsureTool(context.Background(), orca.Bot{ID: developerID, Name: "Developer"}, "http://127.0.0.1:8765/t/x/mcp")
+	err := f.EnsureTool(context.Background(), orca.Bot{ID: developerID, Name: "Developer"}, urlFor)
 	if err == nil {
 		t.Fatal("expected an error for a bot no executor holds")
 	}
@@ -247,7 +301,10 @@ func TestCheckUsesTheLocalMailboxNotAnExecutor(t *testing.T) {
 	local := &fakeExecutor{name: "local", bots: botsJSON()}
 	sbx := &fakeExecutor{name: "sbx", bots: botsJSON()}
 	mailbox := &fakeExecutor{name: "mailbox"}
-	targets := []Target{{Name: "local", Cli: cli(local)}, {Name: "sbx", Cli: cli(sbx)}}
+	targets := []Target{
+		{Name: "local", Cli: cli(local), ToolHost: "127.0.0.1"},
+		{Name: "sbx", Cli: cli(sbx), ToolHost: "host.docker.internal"},
+	}
 	f, err := New(targets, cli(mailbox), nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)

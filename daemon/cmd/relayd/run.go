@@ -40,7 +40,7 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.MCPAddr, "mcp-addr", "", "loopback address for the local MCP server (env "+config.EnvMCPAddr+")")
 	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
 	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
-	fs.StringVar(&cf.values.OrcaTargets, "orca-targets", "", "JSON file naming the Orca executors (local, sbx, ssh chains); empty = this computer only (env "+config.EnvOrcaTargets+")")
+	fs.StringVar(&cf.values.OrcaTargets, "orca-targets", "", "JSON file naming the Orca executors (local and sbx chains); empty = this computer only (env "+config.EnvOrcaTargets+")")
 	fs.DurationVar(&cf.values.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
 	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
 	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI send (default 120s)")
@@ -97,8 +97,8 @@ func runCommand(args []string) error {
 	// With one, each bot is sent through the executor whose Orca holds it
 	// directly (see internal/fleet), and this computer's Orca serves the mailbox.
 	var port relay.OrcaPort = cli
-	ensureOne := func(ctx context.Context, bot orca.Bot, toolURL string) error {
-		return cli.EnsureTool(ctx, bot.Name, toolURL)
+	ensureOne := func(ctx context.Context, bot orca.Bot, urlFor func(host string) string) error {
+		return cli.EnsureTool(ctx, bot.Name, urlFor(localmcp.LoopbackHost))
 	}
 	if cfg.OrcaTargetsPath != "" {
 		specs, err := config.LoadTargets(cfg.OrcaTargetsPath)
@@ -177,7 +177,7 @@ func runCommand(args []string) error {
 	// `toolNameTaken` counts as registered, and a bot already handled is skipped.
 	var ensureTools func(ctx context.Context, bots []orca.Bot)
 	if *registerTools && !*dryRun {
-		registrar := newToolRegistrar(ensureOne, mcpServer.URL(), cfg.ToolName, logf)
+		registrar := newToolRegistrar(ensureOne, mcpServer.URLFor, cfg.ToolName, logf)
 		if snap, err := resolver.Snapshot(ctx); err == nil {
 			registrar.Ensure(ctx, snap.Bots)
 		} else {
