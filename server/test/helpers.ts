@@ -42,6 +42,8 @@ export async function fetchAs(
 export interface DeviceOptions {
   clientId?: string;
   secret?: string;
+  /** Sent as `X-Relay-Host` on `/ws/device`, as a daemon does. */
+  host?: string;
   envOverrides?: Partial<RelayEnv>;
 }
 
@@ -119,7 +121,11 @@ export interface OpenedSocket {
  */
 export async function connectDevice(options: DeviceOptions = {}): Promise<OpenedSocket> {
   const init: RequestInit = {
-    headers: { upgrade: "websocket", ...authHeaders(options) },
+    headers: {
+      upgrade: "websocket",
+      ...authHeaders(options),
+      ...(options.host === undefined ? {} : { "x-relay-host": options.host }),
+    },
   };
   const response = options.envOverrides
     ? await fetchAs("/ws/device", init, options.envOverrides)

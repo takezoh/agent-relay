@@ -16,7 +16,11 @@
  * path is served until both are configured.
  *
  * The device id always comes from the verified credential, never from a tool
- * argument (design F10).
+ * argument (design F10). Several computers may share one Service Token, so the
+ * daemon also sends a host name in `X-Relay-Host` on `/ws/device`; it is folded
+ * into the id as `<prefix>:<client id>:<host>`. A daemon that sends no host keeps
+ * the id `<prefix>:<client id>`, as before. The host name is a label within one
+ * token, not a credential, so it is never read on `/mcp`.
  */
 
 import type { Principal } from "./authorization.js";
@@ -73,6 +77,11 @@ export type DeviceAuthDecision =
   | { ok: true; identity: Principal & Pick<VerifiedAccessIdentity, "email" | "subject"> }
   | { ok: false; status: number; code: string; message: string };
 
+/** Stable host name of the computer running the daemon (device route only). */
+export const HOST_HEADER = "x-relay-host";
+/** RFC 1123 label style: letters, digits, '.', '_' or '-'; 1-63 characters. */
+const HOST_NAME_PATTERN = /^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$/;
+
 export const CLIENT_ID_HEADER = "cf-access-client-id";
 export const CLIENT_SECRET_HEADER = "cf-access-client-secret";
 export const JWT_HEADER = "cf-access-jwt-assertion";
@@ -122,8 +131,24 @@ export function normaliseMode(value: unknown): DeviceAuthMode {
   return DEFAULT_MODE;
 }
 
+/**
+ * Lower-cases and checks a host name. Lower-casing keeps the id stable across
+ * `DESKTOP-X` and `desktop-x`, and the pattern keeps ':' and spaces out of the id.
+ */
+export function normaliseHostName(raw: string): { ok: true; value: string } | { ok: false } {
+  const value = raw.trim().toLowerCase();
+  return HOST_NAME_PATTERN.test(value) ? { ok: true, value } : { ok: false };
+}
+
+/** The device id for a verified client, with the host folded in when one was sent. */
+export function deviceIdFor(prefix: "stub" | "access", clientId: string, host?: string): string {
+  return host === undefined ? `${prefix}:${clientId}` : `${prefix}:${clientId}:${host}`;
+}
+
 export interface AuthenticateInput {
   headers: HeaderSource;
+  /** Raw `X-Relay-Host` value; pass it only for `/ws/device`. */
+  host?: string;
   mode?: unknown;
   config?: DeviceAuthConfig;
   verifyAccessJwt?: AccessJwtVerifier;
@@ -139,6 +164,20 @@ export async function authenticateDevice(input: AuthenticateInput): Promise<Devi
       "device_auth_unconfigured",
       "Device authentication is not configured. Set DEVICE_AUTH only after Cloudflare Access (Service Token) is in place.",
     );
+  }
+
+  let host: string | undefined;
+  const rawHost = (input.host ?? "").trim();
+  if (rawHost !== "") {
+    const parsed = normaliseHostName(rawHost);
+    if (!parsed.ok) {
+      return deny(
+        400,
+        "invalid_device_host",
+        `${HOST_HEADER} must be 1-63 letters, digits, '.', '_' or '-', starting and ending with a letter or digit.`,
+      );
+    }
+    host = parsed.value;
   }
 
   if (mode === "stub") {
@@ -164,7 +203,7 @@ export async function authenticateDevice(input: AuthenticateInput): Promise<Devi
     if (!idOk || !secretOk) {
       return deny(403, "invalid_device_credentials", "Unknown service token.");
     }
-    return { ok: true, identity: { deviceId: `stub:${clientId}`, clientId, via: "stub" } };
+    return { ok: true, identity: { deviceId: deviceIdFor("stub", clientId, host), clientId, via: "stub" } };
   }
 
   // mode === "access-jwt"
@@ -188,7 +227,7 @@ export async function authenticateDevice(input: AuthenticateInput): Promise<Devi
     return {
       ok: true,
       identity: {
-        deviceId: `access:${identity.clientId}`,
+        deviceId: deviceIdFor("access", identity.clientId, host),
         ...identity,
       },
     };

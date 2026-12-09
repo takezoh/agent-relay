@@ -31,6 +31,10 @@ protocol/
 
 Each fixture contains one frame as a JSON object. The `daemon-` and `worker-` prefixes identify the sender.
 
+## Connection
+
+The daemon opens `/ws/device` with the Service Token headers and `X-Relay-Host: <host name>`. The Worker folds the host name into the device id: `access:<client id>:<host name>` (or `stub:` in stub mode). Names are lower-cased before matching and must be 1-63 letters, digits, `.`, `_` or `-`, starting and ending with a letter or digit; anything else is refused with `400 invalid_device_host`. A daemon that sends no host name keeps the id `access:<client id>`, so older daemons still connect. The header is read only on `/ws/device`; `/mcp` ignores it. This is not a frame change, so `protocol/version` stays `1`.
+
 ## Frames
 
 | Frame | Sender | Fields | Meaning |

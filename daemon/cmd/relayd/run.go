@@ -30,6 +30,7 @@ type configFlags struct {
 func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.URL, "url", "", "Worker WebSocket URL (env "+config.EnvURL+")")
 	fs.StringVar(&cf.values.DeviceName, "device-name", "", "label shown in the Worker (env "+config.EnvDeviceName+")")
+	fs.StringVar(&cf.values.HostName, "host-name", "", "stable name of this computer, part of its device id; lower-cased (env "+config.EnvHostName+", default the OS host name)")
 	fs.StringVar(&cf.values.TokenFile, "token-file", "", "JSON Service Token file, mode 0600 (env "+config.EnvTokenFile+")")
 	fs.StringVar(&cf.values.StateDir, "state-dir", "", "state directory (env "+config.EnvStateDir+")")
 	fs.StringVar(&cf.values.OrcaBin, "orca", "", "Orca CLI executable (env "+config.EnvOrcaBin+")")
@@ -165,10 +166,8 @@ func runCommand(args []string) error {
 		}
 	}()
 
-	headers := http.Header{}
-	for name, value := range cfg.Token.Headers() {
-		headers.Set(name, value)
-	}
+	headers := dialHeaders(cfg)
+	logf("connecting as host %q (the Worker keys this daemon by it)", cfg.HostName)
 
 	// Registration is the daemon's responsibility (design 2.2): the Local MCP
 	// tool is how a bot answers without a mailbox. It runs once now and again
@@ -231,6 +230,19 @@ func mailboxPorts(cli relay.OrcaPort, terminal string, log func(string, ...any))
 		return nil
 	}
 	return []relay.ReplyPort{&relay.MailboxReplies{Orca: cli, Terminal: terminal, Log: log}}
+}
+
+// dialHeaders is what the WebSocket handshake carries: the Service Token, and the
+// host name, so that daemons sharing one token stay separate devices in the Worker.
+func dialHeaders(cfg config.Config) http.Header {
+	headers := http.Header{}
+	for name, value := range cfg.Token.Headers() {
+		headers.Set(name, value)
+	}
+	if cfg.HostName != "" {
+		headers.Set(config.HostHeader, cfg.HostName)
+	}
+	return headers
 }
 
 // executorNames lists the executor names for the start-up log line.

@@ -13,10 +13,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
+
+// HostHeader is the WebSocket handshake header that carries HostName. The Worker
+// folds it into the device id, so several computers may share one Service Token.
+const HostHeader = "X-Relay-Host"
 
 // Defaults used when neither a flag nor an environment variable says otherwise.
 const (
@@ -46,6 +51,7 @@ const (
 const (
 	EnvURL          = "AGENT_RELAY_WS_URL"
 	EnvDeviceName   = "AGENT_RELAY_DEVICE_NAME"
+	EnvHostName     = "AGENT_RELAY_HOST_NAME"
 	EnvClientID     = "AGENT_RELAY_CLIENT_ID"
 	EnvClientSecret = "AGENT_RELAY_CLIENT_SECRET"
 	EnvTokenFile    = "AGENT_RELAY_TOKEN_FILE"
@@ -118,6 +124,9 @@ type Config struct {
 	WorkerURL string
 	// DeviceName is a human label; the device id itself comes from the token.
 	DeviceName string
+	// HostName is the stable name of this computer, sent in HostHeader. It is
+	// part of the device id, so it must not change between runs. Lower-case.
+	HostName string
 	// Token authenticates the device. Empty means "not configured".
 	Token Token
 	// TokenSource records where the token came from ("environment", "file:...").
@@ -163,6 +172,7 @@ type Config struct {
 type Flags struct {
 	URL           string
 	DeviceName    string
+	HostName      string
 	TokenFile     string
 	StateDir      string
 	OrcaBin       string
@@ -199,6 +209,7 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 	cfg := Config{
 		WorkerURL:       pick(flags.URL, EnvURL),
 		DeviceName:      pick(flags.DeviceName, EnvDeviceName),
+		HostName:        strings.ToLower(pick(flags.HostName, EnvHostName)),
 		OrcaBin:         firstNonEmpty(flags.OrcaBin, getenv(EnvOrcaBin), "orca"),
 		OrcaOn:          pick(flags.OrcaOn, EnvOrcaOn),
 		SelfBotID:       pick(flags.SelfBotID, EnvSelfBotID),
@@ -228,6 +239,13 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 	if cfg.DeviceName == "" {
 		if host, err := os.Hostname(); err == nil {
 			cfg.DeviceName = host
+		}
+	}
+	// The host name falls back to the OS name. A name the Worker would refuse
+	// stays as it is, so Validate reports it and points at the variable to set.
+	if cfg.HostName == "" {
+		if host, err := os.Hostname(); err == nil {
+			cfg.HostName = strings.ToLower(strings.TrimSpace(host))
 		}
 	}
 
@@ -370,6 +388,10 @@ func (c Config) Validate() error {
 		add("Service Token needs both client id and client secret")
 	}
 
+	if !hostNamePattern.MatchString(c.HostName) {
+		add("host name %q must be 1-63 letters, digits, '.', '_' or '-', starting and ending with a letter or digit; set %s", c.HostName, EnvHostName)
+	}
+
 	if c.SelfBotID != "" && !IsUUID(c.SelfBotID) {
 		add("%s must be a bot UUID, not %q", EnvSelfBotID, c.SelfBotID)
 	}
@@ -413,6 +435,9 @@ func (c Config) Validate() error {
 	}
 	return errors.Join(problems...)
 }
+
+// hostNamePattern is the Worker's rule (server/src/core/auth.ts), kept in step with it.
+var hostNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$`)
 
 // IsUUID reports whether s looks like a lowercase or uppercase UUID.
 func IsUUID(s string) bool {

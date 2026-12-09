@@ -152,6 +152,7 @@ To inspect the daemon flow without a server, run a dry run.
 | `AGENT_RELAY_WS_URL` | The Worker's `/ws/device` endpoint. Required. |
 | `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Access Service Token. Sent in headers and excluded from logs. |
 | `AGENT_RELAY_TOKEN_FILE` | Read the Service Token from a JSON file with mode 0600. Use this in place of the token environment variables. |
+| `AGENT_RELAY_HOST_NAME` | Stable name of this computer (lower-cased; default: the OS host name). Sent as `X-Relay-Host`; the Worker keys the device by `<client id>:<host name>`, so daemons that share one Service Token stay separate. Changing it creates a new device. |
 | `AGENT_RELAY_STATE_DIR` | Location of the outbox and loopback token |
 | `AGENT_RELAY_SELF_BOT_ID` | UUID of the local Bot. The daemon adds `--chat new` only for a matching destination. See design finding F3. |
 | `AGENT_RELAY_ORCA_FROM` | Orca handle passed to `--from` at delivery |

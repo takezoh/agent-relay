@@ -13,7 +13,10 @@
 export type AuthVia = "stub" | "access-jwt";
 
 export interface Principal {
-  /** Stable id every stored row is scoped by: `stub:<client id>` / `access:<client id>`. */
+  /**
+   * Stable id every stored row is scoped by: `stub:<client id>` / `access:<client id>`,
+   * with `:<host>` appended for a daemon that sent a host name (core/auth.ts).
+   */
   deviceId: string;
   /** Access service token id (or user email when Access issued a user token). */
   clientId: string;

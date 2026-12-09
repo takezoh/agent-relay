@@ -5,6 +5,8 @@ import {
   authenticateDevice,
   authInputFromEnv,
   constantTimeEqual,
+  deviceIdFor,
+  normaliseHostName,
   normaliseMode,
   readDeviceCredentials,
   readHeader,
@@ -251,5 +253,65 @@ describe("header helpers", () => {
     expect(
       accessConfigFromEnv({ ...base, ACCESS_TEAM_DOMAIN: " team.cloudflareaccess.com " }),
     ).toEqual({ teamDomain: "team.cloudflareaccess.com", device: "aud-device", mcp: "aud-mcp" });
+  });
+});
+
+describe("host name in the device id", () => {
+  const stubHeaders = headers({ "cf-access-client-id": "client-1", "cf-access-client-secret": "secret-1" });
+
+  it("lower-cases and accepts DNS-style names", () => {
+    expect(normaliseHostName(" DESKTOP-PJNFA6R ")).toEqual({ ok: true, value: "<host-label>" });
+    expect(normaliseHostName("pc.local")).toEqual({ ok: true, value: "pc.local" });
+  });
+
+  it("refuses names that could blur the id, and empty or oversized ones", () => {
+    for (const bad of ["a:b", "a b", "-lead", "trail-", "a/b", "x".repeat(64), "ü"]) {
+      expect(normaliseHostName(bad).ok, bad).toBe(false);
+    }
+  });
+
+  it("keeps the old id when no host is sent (an old daemon)", () => {
+    expect(deviceIdFor("stub", "client-1")).toBe("stub:client-1");
+    expect(deviceIdFor("access", "client-1")).toBe("access:client-1");
+  });
+
+  it("folds a host into the id in stub mode", async () => {
+    const decision = await authenticateDevice({
+      headers: stubHeaders,
+      host: "Desktop-PJNFA6R",
+      mode: "stub",
+      config: stubConfig,
+    });
+    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "stub:client-1:<host-label>" } });
+  });
+
+  it("folds a host into the id for a verified Access identity", async () => {
+    const decision = await authenticateDevice({
+      headers: headers({ "cf-access-jwt-assertion": "jwt" }),
+      host: "linux-host",
+      mode: "access-jwt",
+      verifyAccessJwt: async () => ({ clientId: "svc.access", via: "access-jwt" }),
+    });
+    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "access:svc.access:linux-host" } });
+  });
+
+  it("keeps the old id for an empty host header", async () => {
+    const decision = await authenticateDevice({
+      headers: stubHeaders,
+      host: "   ",
+      mode: "stub",
+      config: stubConfig,
+    });
+    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "stub:client-1" } });
+  });
+
+  it("refuses a malformed host before any credential is checked", async () => {
+    const decision = await authenticateDevice({
+      headers: stubHeaders,
+      host: "bad:host",
+      mode: "stub",
+      config: stubConfig,
+    });
+    expect(decision).toMatchObject({ ok: false, status: 400, code: "invalid_device_host" });
   });
 });
