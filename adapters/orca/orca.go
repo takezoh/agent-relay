@@ -431,14 +431,72 @@ func New(bin string) *OrcaCliAdapter {
 	}
 }
 
-// BotList runs `orca bot list --json` and parses the snapshot.
+// ErrRuntimeUnavailable is the CLI's answer when no Orca app runs where the CLI
+// runs (its JSON error code `runtime_unavailable`). An executor that gives this
+// answer holds no Bots; it is not a fault in the executor.
+var ErrRuntimeUnavailable = errors.New("orca is not running where the CLI runs")
+
+// CLIError is a CLI call that exited non-zero. ExitCode is the process exit
+// status. Code and Message are the CLI's own JSON error when it printed one on
+// stdout; otherwise Message is the first line of what it printed on stderr or
+// stdout.
+type CLIError struct {
+	Command  string
+	ExitCode int
+	Code     string
+	Message  string
+}
+
+// Error renders the failure with its exit status and the CLI's own words.
+func (e *CLIError) Error() string {
+	text := fmt.Sprintf("orca %s exited %d", e.Command, e.ExitCode)
+	if e.Code != "" {
+		text += " (" + e.Code + ")"
+	}
+	return text + ": " + e.Message
+}
+
+// Is makes a `runtime_unavailable` failure match ErrRuntimeUnavailable.
+func (e *CLIError) Is(target error) bool {
+	return target == ErrRuntimeUnavailable && e.Code == "runtime_unavailable"
+}
+
+// failureOf reads a non-zero answer of the CLI. The JSON error on stdout is
+// preferred, then stderr, then stdout as text, so a process that exits 1 with
+// its reason only on stdout is not reported with an empty message.
+func failureOf(command string, exitCode int, stdout, stderr []byte) *CLIError {
+	failure := &CLIError{Command: command, ExitCode: exitCode}
+	var answer struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(stdout), &answer) == nil && answer.Error != nil {
+		failure.Code = answer.Error.Code
+		failure.Message = answer.Error.Message
+	}
+	for _, raw := range [][]byte{stderr, stdout} {
+		if failure.Message != "" {
+			break
+		}
+		failure.Message = firstLine(raw)
+	}
+	if failure.Message == "" {
+		failure.Message = "no output"
+	}
+	return failure
+}
+
+// BotList runs `orca bot list --json` and parses the snapshot. A non-zero exit
+// is a *CLIError, so the caller can log the exit status and the CLI's reason.
 func (c *OrcaCliAdapter) BotList(ctx context.Context) ([]Bot, error) {
 	res, err := c.run(ctx, c.timeout(), []string{"bot", "list", "--json"}, nil)
 	if err != nil {
 		return nil, err
 	}
 	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("orca bot list exited %d: %s", res.ExitCode, firstLine(res.Stderr))
+		return nil, failureOf("bot list", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	return ParseBotList(res.Stdout)
 }

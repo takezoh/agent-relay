@@ -68,9 +68,11 @@ Set `ORCA_BIN` or `--orca` to the Orca CLI executable. The desktop executable, s
 
 ### Executors
 
-Set `--orca-targets` to a JSON file that names where the Orca CLI runs on this computer. Each executor is a chain of hops: an empty chain is this computer's Orca, and `{"kind": "sbx", "vm": …}` runs `sbx exec -i --no-progress <vm> orca …` inside a sandbox VM on this computer. Every computer runs one relayd that connects to the relay directly; no executor crosses to another computer. See `docs/operations/orca-targets.example.json`.
+Set `--orca-targets` to a JSON file that names where the Orca CLI runs on this computer. Each executor is a chain of hops: an empty chain is this computer's Orca, and `{"kind": "sbx", "vm": …}` runs `sbx exec -i <vm> <orca> …` inside a sandbox VM on this computer. sbx v0.54.1 has no `--no-progress` flag, so none is passed. The VM's `PATH` does not hold the Orca CLI, so an sbx executor sets `"orca"` to the CLI's absolute path inside the VM (for example `/home/agent/.orca/cli/bin/orca`). Every computer runs one relayd that connects to the relay directly; no executor crosses to another computer. See `docs/operations/orca-targets.example.json`.
 
 The daemon lists every executor's bots with `orca bot list --json`, sends to each bot through the executor whose Orca holds it directly (never with `--on`), and registers the tool per executor: a local bot gets `http://127.0.0.1:<port>/t/<token>/mcp`, and a bot in a sandbox VM gets `http://host.docker.internal:<port>/t/<token>/mcp`. A bot that no executor holds directly is left out and is shown by `relayd inventory --targets …` with the reason.
+
+Each executor's read is independent. Bots of every executor that answers are published, even when another executor fails. An executor whose Orca is not running (`runtime_unavailable`) holds no Bots and is logged as `info: executor <name>: no Orca is running there …`. A failing executor is logged as `error: executor <name>: bot list failed: orca bot list exited <exit status>[ (<JSON error code>)]: <message>`, where the message is the CLI's own JSON error or its first stderr line. Only when no executor answers does `hello` fall back to the cached bot list, or to an empty one.
 
 ### Bots on another Orca server
 

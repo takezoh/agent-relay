@@ -26,8 +26,28 @@ func (r *recExec) RunEnv(_ context.Context, bin string, args []string, stdin []b
 
 func TestSbxHopWrapsWithStdinOpen(t *testing.T) {
 	bin, args := SbxHop{VM: "orca-vm"}.Wrap("orca", []string{"bot", "list", "--json"})
-	if bin != "sbx" || !reflect.DeepEqual(args, []string{"exec", "-i", "--no-progress", "orca-vm", "orca", "bot", "list", "--json"}) {
+	if bin != "sbx" || !reflect.DeepEqual(args, []string{"exec", "-i", "orca-vm", "orca", "bot", "list", "--json"}) {
 		t.Fatalf("sbx wrap = %s %q", bin, args)
+	}
+}
+
+// sbx v0.54.1 rejects --no-progress (exit 125, "unknown flag"), so no hop passes it.
+func TestSbxHopPassesNoFlagThatSbxRejects(t *testing.T) {
+	_, args := SbxHop{VM: "orca"}.Wrap("/home/agent/.orca/cli/bin/orca", []string{"bot", "list", "--json"})
+	for _, a := range args {
+		if a == "--no-progress" {
+			t.Fatalf("sbx exec must not get --no-progress: %q", args)
+		}
+	}
+}
+
+// The VM's PATH does not hold the CLI, so the absolute path the targets file
+// gives is the word sbx runs, unchanged.
+func TestSbxHopRunsTheAbsoluteCLIPathInsideTheVM(t *testing.T) {
+	_, args := SbxHop{VM: "orca"}.Wrap("/home/agent/.orca/cli/bin/orca", []string{"bot", "list", "--json"})
+	want := []string{"exec", "-i", "orca", "/home/agent/.orca/cli/bin/orca", "bot", "list", "--json"}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("args = %q, want %q", args, want)
 	}
 }
 
@@ -51,7 +71,7 @@ func TestHopRunnerStdinReachesTheSendThroughSbx(t *testing.T) {
 	if exec.bin != "sbx" || exec.stdin != "hello" {
 		t.Fatalf("sbx run = %s stdin=%q", exec.bin, exec.stdin)
 	}
-	want := []string{"exec", "-i", "--no-progress", "orca-vm", "orca", "orchestration", "send", "--body-file", "-"}
+	want := []string{"exec", "-i", "orca-vm", "orca", "orchestration", "send", "--body-file", "-"}
 	if !reflect.DeepEqual(exec.args, want) {
 		t.Fatalf("sbx args = %q, want %q", exec.args, want)
 	}

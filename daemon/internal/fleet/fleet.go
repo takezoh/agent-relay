@@ -77,6 +77,15 @@ func (f *Fleet) Refresh(ctx context.Context) (Table, error) {
 	}
 	wg.Wait()
 
+	// An executor whose Orca is not running holds no Bots. That is an answer, not a
+	// fault: it counts as answered and is logged as information, not as an error.
+	for i, l := range listings {
+		if errors.Is(l.Err, orca.ErrRuntimeUnavailable) {
+			f.log("info: executor %s: no Orca is running there, so it holds no Bots (%v)", l.Target, l.Err)
+			listings[i] = Listing{Target: l.Target}
+		}
+	}
+
 	table := Plan(listings)
 	f.mu.Lock()
 	f.table, f.hasTable = table, true
@@ -86,7 +95,7 @@ func (f *Fleet) Refresh(ctx context.Context) (Table, error) {
 		if u.BotID != "" {
 			f.log("bot %s (%s) cannot be sent to: %s", u.BotName, u.BotID, u.Reason)
 		} else {
-			f.log("executor %s: %s", u.Target, u.Reason)
+			f.log("error: executor %s: %s", u.Target, u.Reason)
 		}
 	}
 

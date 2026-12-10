@@ -20,20 +20,22 @@ type Hop interface {
 	Wrap(bin string, args []string) (string, []string)
 }
 
-// SbxHop runs the command inside a Docker sandbox VM: `sbx exec -i --no-progress
-// <VM> <bin> <args...>`. -i keeps STDIN open, which `--body-file -` needs.
-// --no-progress keeps sbx's progress lines out of the JSON answer. The argv is
-// passed as separate words, so no shell is involved on this side.
+// SbxHop runs the command inside a Docker sandbox VM: `sbx exec -i <VM> <bin>
+// <args...>`. -i keeps STDIN open, which `--body-file -` needs. The argv is passed
+// as separate words, so no shell is involved on this side.
 //
-// The exact `sbx exec` flags are not confirmed against the sbx CLI reference; see
-// the operations notes before relying on them on a new sbx version.
+// sbx v0.54.1 has no `--no-progress` flag (exec takes -e, --env, --env-file, -i,
+// -t, -u and -w), so none is passed. The VM's PATH does not hold the Orca CLI
+// either: bin must be the CLI's absolute path inside the VM (the targets file's
+// "orca" field). The exec flags are the ones sbx v0.54.1 lists; see the
+// operations notes before relying on them on another sbx version.
 type SbxHop struct {
 	VM string
 }
 
 // Wrap implements Hop.
 func (h SbxHop) Wrap(bin string, args []string) (string, []string) {
-	out := append([]string{"exec", "-i", "--no-progress", h.VM, bin}, args...)
+	out := append([]string{"exec", "-i", h.VM, bin}, args...)
 	return "sbx", out
 }
 
