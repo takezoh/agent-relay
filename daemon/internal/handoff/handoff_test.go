@@ -144,13 +144,22 @@ func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
 	if subject != "Agent Relay: msg_0123456789ab" {
 		t.Fatalf("subject = %q", subject)
 	}
+	boundary := Boundary("msg_0123456789ab", "please review\n")
 	for _, want := range []string{
-		"please review\n\n---\n[agent-relay] from=cf:remote-mcp/muse message_id=msg_0123456789ab kind=message",
+		"[agent-relay] from=cf:remote-mcp/muse message_id=msg_0123456789ab kind=message",
 		`mcp__agent_relay__send_message with to="cf:remote-mcp/muse" and reply_to="msg_0123456789ab"`,
+		"--- begin " + boundary + " ---\nplease review\n--- end " + boundary + " ---",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body %q lacks %q", body, want)
 		}
+	}
+	if !strings.HasPrefix(body, "[agent-relay] ") {
+		t.Fatalf("the relay's header must come before the sender's text: %q", body)
+	}
+	_, resent := Format(wire.InboxMessage{MessageID: "msg_0123456789ab", From: "cf:remote-mcp/muse", Body: "please review\n", Kind: "message", CreatedAt: "2026-12-06T12:00:00.000Z"}, "agent-relay")
+	if resent != body {
+		t.Fatal("a resend must carry exactly the same payload (the --retry-request replay)")
 	}
 	if IdempotencyKey("msg_1", "C915BFA1") != "msg_1/c915bfa1" {
 		t.Fatal("the key is stable per message and bot")
