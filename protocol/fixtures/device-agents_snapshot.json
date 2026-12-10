@@ -1,0 +1,15 @@
+{
+  "type": "agents_snapshot",
+  "observed_at": "2026-12-06T12:00:00Z",
+  "agents": [
+    {
+      "agent_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
+      "name": "Developer",
+      "description": "coding"
+    },
+    {
+      "agent_id": "5b1f0c2e-8a77-4a1e-9a3f-2f6f0c9b7d11",
+      "name": "Reviewer"
+    }
+  ]
+}

@@ -22,7 +22,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
-const protocolDir = "../../../protocol"
+const protocolDir = "../../../protocol/v1"
 
 const (
 	fixtureMessageID = "msg_0123456789ab"

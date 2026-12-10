@@ -72,7 +72,7 @@ func dispatchFrame(id string) wire.Inbound {
 // the contract, protocol/README).
 func dispatchFixture(t *testing.T) wire.Inbound {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "fixtures", "worker-dispatch.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "v1", "fixtures", "worker-dispatch.json"))
 	if err != nil {
 		t.Fatalf("read dispatch fixture: %v", err)
 	}

@@ -1,0 +1,72 @@
+[
+  {
+    "name": "list_agents",
+    "title": "List agents",
+    "description": "Every Agent you can message, on every reachable device, including yourself (self: true). Each Agent has an address in `agent` (\"<device_id>/<agent_id>\"): pass it as `to` to send_message. A device is reachable while it is connected or for a short grace period after it disconnects; its Agents disappear from this list after that. A connected device is asked to re-read its Agent list first, so this call may wait a few seconds. stale means a device's list may be outdated (offline, old, or the re-read failed).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "send_message",
+    "title": "Send a message",
+    "description": "Send a message to any Agent. It is delivered when this call returns: it is stored in the recipient's inbox, and the recipient's device is told that there is new mail. To answer a message, pass its message_id as reply_to (kind defaults to reply then). An unreachable device is refused with device_unreachable, an Agent its device does not declare with unknown_agent. Pass idempotency_key to make a retry safe: the same key with the same content returns the stored message instead of sending it again.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "to": { "type": "string", "description": "The recipient's address, \"<device_id>/<agent_id>\", as list_agents or a message's from returns it." },
+        "body": { "type": "string", "description": "The message text (at most 64 KiB)." },
+        "subject": { "type": "string", "description": "Optional short subject (at most 200 characters)." },
+        "kind": { "type": "string", "enum": ["message", "reply", "progress", "error"], "description": "message (default), reply (default when reply_to is set), progress or error." },
+        "reply_to": { "type": "string", "description": "The message_id this answers. Any message the relay still keeps; it is a thread reference, not a permission." },
+        "idempotency_key": { "type": "string", "description": "Optional key that makes retries safe." }
+      },
+      "required": ["to", "body"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_messages",
+    "title": "List messages",
+    "description": "Your inbox (messages sent to you, the default) or what you sent (box: \"sent\"), oldest first. unread_only limits the inbox to messages you have not acknowledged. conversation limits the list to one thread: pass any message_id of it. Messages are kept for a retention period after they were sent (7 days by default). next_cursor pages through the list: pass it as cursor, and null means the end.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "box": { "type": "string", "enum": ["inbox", "sent"], "description": "inbox (default) or sent." },
+        "unread_only": { "type": "boolean", "description": "Only messages not acknowledged yet (inbox only)." },
+        "conversation": { "type": "string", "description": "A message_id; lists that message's thread." },
+        "cursor": { "type": "string", "description": "next_cursor from the previous page. Opaque: do not build one." },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Page size (default 20)." }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_message",
+    "title": "Get a message",
+    "description": "One message you sent or received, by message_id. state is delivered (in the recipient's inbox) or read (the recipient acknowledged it).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": { "type": "string", "description": "msg_..." }
+      },
+      "required": ["message_id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "acknowledge",
+    "title": "Acknowledge a message",
+    "description": "Mark a message in your inbox as read once you have handled it, so unread_only stops returning it and its sender sees state read. Repeating it succeeds and changes nothing. Only the recipient can acknowledge a message.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": { "type": "string", "description": "msg_..." }
+      },
+      "required": ["message_id"],
+      "additionalProperties": false
+    }
+  }
+]

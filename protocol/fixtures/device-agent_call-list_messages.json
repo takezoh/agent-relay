@@ -1,0 +1,7 @@
+{
+  "type": "agent_call",
+  "call_id": "c_0002",
+  "agent_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
+  "op": "list_messages",
+  "args": { "box": "inbox", "unread_only": true }
+}

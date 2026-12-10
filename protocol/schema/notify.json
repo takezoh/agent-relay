@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "notify",
+  "description": "router -> device. One of the device's declared Agents has unread messages. It is a hint, not a delivery: the messages are in the Agent's inbox and the device reads them with agent_call (list_messages, acknowledge). The router does not record whether it was sent; after every hello it notifies each declared Agent that has unread messages again. What the device does with it is up to the device.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "agent_id"],
+  "properties": {
+    "type": { "const": "notify" },
+    "agent_id": { "type": "string" }
+  }
+}

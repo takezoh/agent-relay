@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agents_refresh_failed",
+  "description": "device -> router. The answer to agents_refresh when the device could not read its Agent list. The router keeps the list it has and reports it stale until the next observation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "code", "reason"],
+  "properties": {
+    "type": { "const": "agents_refresh_failed" },
+    "code": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "reason": { "type": "string" }
+  }
+}

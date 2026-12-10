@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agents_snapshot",
+  "description": "device -> router. Replaces the device's Agent list. It answers agents_refresh, and a device may also send it unsolicited whenever its Agents change. An Agent that is not in the list is no longer declared: the router refuses calls from it and messages to it. The agents items are the same as in hello.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "observed_at", "agents"],
+  "properties": {
+    "type": { "const": "agents_snapshot" },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the device read its Agent list, on its own clock (RFC 3339)."
+    },
+    "agents": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent_id", "name"],
+        "properties": {
+          "agent_id": { "type": "string", "pattern": "^[\\x21-\\x2e\\x30-\\x7e]{1,128}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "description": { "type": "string", "maxLength": 1000 },
+          "paused": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

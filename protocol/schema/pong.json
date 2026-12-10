@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "pong",
-  "description": "router -> daemon. Answer to a JSON `ping` frame. The daemon does not send `ping` today, so it only ever reads this frame defensively.",
+  "description": "router -> device. The answer to ping.",
   "type": "object",
   "additionalProperties": false,
   "required": ["type"],

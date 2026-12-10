@@ -1,0 +1,5 @@
+{
+  "type": "agents_refresh_failed",
+  "code": "cli_timeout",
+  "reason": "orca bot list did not answer within 20s"
+}

@@ -1,42 +1,49 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "hello",
-  "description": "daemon -> router. Sent once per connection, immediately after the socket opens. Carries the bot snapshot and the protocol revision.",
+  "description": "device -> router. Sent once per connection, immediately after the socket opens. Carries the protocol revision and the device's Agents. A hello whose protocol is not the router's is refused with error protocol_mismatch and the socket is closed.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["type", "protocol", "device", "bots"],
+  "required": ["type", "protocol", "device", "agents"],
   "properties": {
     "type": { "const": "hello" },
     "protocol": {
-      "const": 1,
+      "const": 2,
       "description": "Protocol revision. The single source of truth is protocol/version."
     },
     "observed_at": {
       "type": "string",
       "format": "date-time",
-      "description": "When `orca bot list --json` finished, on the daemon's clock (RFC 3339). Omitting it claims no observation: the router keeps the snapshot and observed_at it already has."
+      "description": "When the device read its Agent list, on its own clock (RFC 3339). Omitting it claims no observation: the router keeps the Agent list it already has."
     },
     "device": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["client_id", "name", "platform", "daemon_version"],
+      "required": ["name", "platform", "version"],
       "properties": {
-        "client_id": { "type": "string" },
         "name": { "type": "string" },
         "platform": { "type": "string" },
-        "daemon_version": { "type": "string" }
+        "version": { "type": "string" }
       }
     },
-    "bots": {
+    "agents": { "$ref": "#/$defs/agents" }
+  },
+  "$defs": {
+    "agents": {
       "type": "array",
+      "maxItems": 500,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["bot_id", "name"],
+        "required": ["agent_id", "name"],
         "properties": {
-          "bot_id": { "type": "string" },
-          "name": { "type": "string", "minLength": 1 },
-          "specialty": { "type": "string" },
+          "agent_id": {
+            "type": "string",
+            "pattern": "^[\\x21-\\x2e\\x30-\\x7e]{1,128}$",
+            "description": "Stable within the device; printable ASCII without '/'."
+          },
+          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "description": { "type": "string", "maxLength": 1000 },
           "paused": { "type": "boolean" }
         }
       }

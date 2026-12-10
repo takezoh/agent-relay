@@ -1,0 +1,18 @@
+{
+  "type": "hello",
+  "protocol": 2,
+  "observed_at": "2026-12-06T11:59:58Z",
+  "device": {
+    "name": "studio-mac",
+    "platform": "darwin/arm64",
+    "version": "0.3.0"
+  },
+  "agents": [
+    {
+      "agent_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
+      "name": "Developer",
+      "description": "coding",
+      "paused": true
+    }
+  ]
+}

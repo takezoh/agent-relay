@@ -1,21 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "error",
-  "description": "router -> daemon. The router could not use the last frame. `code` is one of bad_frame, unknown_frame, unknown_message, illegal_transition, router_error, unbound_socket.",
+  "description": "router -> device. The router could not use the last frame. A failed operation is not an error frame: it is agent_result with ok false. protocol_mismatch is followed by the router closing the socket.",
   "type": "object",
   "additionalProperties": false,
   "required": ["type", "code", "message"],
   "properties": {
     "type": { "const": "error" },
     "code": {
-      "enum": [
-        "bad_frame",
-        "unknown_frame",
-        "unknown_message",
-        "illegal_transition",
-        "router_error",
-        "unbound_socket"
-      ]
+      "enum": ["bad_frame", "unknown_frame", "protocol_mismatch", "hello_required", "router_error", "unbound_socket"]
     },
     "message": { "type": "string" }
   }

@@ -1,288 +1,116 @@
-# Worker–daemon wire protocol
+# Router–device protocol (v2)
 
-The Go daemon and the Worker's TypeScript Durable Object exchange these frames over one WebSocket. The JSON Schema and fixtures in this directory define the language-independent contract. Go types live in `daemon/internal/wire/`. TypeScript types and the parser live in `server/src/protocol.ts`.
+The router (the `MessageRouter` Durable Object) and every device exchange the frames below over one WebSocket per connection. A device is anything that hosts Agents: the Go daemon (Orca bots) and the Remote MCP device (MCP clients such as Muse) speak the same protocol. The JSON Schema and fixtures in this directory are the language-independent contract.
 
-This document lives with the contract because it governs the current implementation. Dated verification records and design decisions live in `docs/design/`.
+| Implementation | Location |
+|---|---|
+| Router (TypeScript) | `server/src/wire.ts`, `server/src/router/` |
+| Remote MCP device (TypeScript) | `server/src/wire.ts`, `server/src/remote-mcp/` |
+| Daemon (Go) | `daemon/internal/wire/` |
+| Embedded contract for Go | `protocol/protocol.go` (`version`, `tools.json`) |
+
+`v1/` holds the previous revision until the daemon moves to v2; it is deleted then.
+
+## Model
+
+- **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and reads its inbox with `agent_call`.
+- **Agent**: a sender and recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
+- **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. A stored message is `delivered`, and `read` once the recipient acknowledges it.
+- **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; the Remote MCP device does nothing, because its MCP client reads the inbox itself.
 
 ## Version
 
-`protocol/version` contains the single protocol version, currently `1`.
+`protocol/version` holds the revision, currently `2`. `hello.protocol` and `welcome.protocol` carry it. A `hello` with another revision is answered with `error` (`protocol_mismatch`) and the socket is closed: there is no compatibility layer.
 
-| Consumer | Version check |
+| Check | Where |
 |---|---|
-| Schema | Pins `hello.protocol` and `welcome.protocol` to `const: 1` |
-| Daemon | Sends `wire.Version` in `hello.protocol`. `TestVersionMatchesFile` checks it against `protocol/version`. |
-| Worker | `server/test/protocol.spec.ts` checks the `hello.protocol` fixture against `protocol/version`. |
-
-Update `protocol/version` and the schema's `const` values together. The Go or TypeScript tests fail if you update only one.
-
-The discovery frames `bots_refresh`, `bots_snapshot`, and `bots_refresh_failed` (C-3) have schemas and carry no version. `dispatch` carries its own version (C-8). The policy for rejecting incompatible versions is undecided.
+| Schema pins `protocol` with `const: 2` | `schema/hello.json`, `schema/welcome.json` |
+| Go reads the file | `protocol.Version()`, `protocol/protocol_test.go` |
+| TypeScript compares `PROTOCOL_VERSION` with the file | `server/test/wire.spec.ts` |
 
 ## Files
 
 ```text
 protocol/
-  version                 Protocol version as a single integer
-  schema/*.json           JSON Schema draft 2020-12. All frames use additionalProperties: false.
-  fixtures/daemon-*.json  Daemon → router examples. The Worker parses them and Go validates them against the schema.
-  fixtures/worker-*.json  Router → daemon examples. Go schema tests read them, and TypeScript compares the generated dispatch.
-  README.md               Version, frames, and ACK semantics
+  version                  Protocol revision as a single integer
+  tools.json               The tools every Agent sees; the tool names are the agent_call ops
+  schema/*.json            JSON Schema draft 2020-12, one file per frame type
+  fixtures/device-*.json   Device -> router examples
+  fixtures/router-*.json   Router -> device examples
+  protocol.go              Go package embedding version and tools.json
 ```
 
-Each fixture contains one frame as a JSON object. The `daemon-` and `worker-` prefixes identify the sender.
+A fixture is named `<sender>-<frame>[-<variant>].json` and must match `schema/<frame>.json` (`protocol/protocol_test.go`).
 
 ## Connection
 
-The daemon opens `/ws/device` with the Service Token headers and `X-Relay-Host: <host name>`. The Worker folds the host name into the device id: `access:<client id>:<host name>` (or `stub:` in stub mode). Names are lower-cased before matching and must be 1-63 letters, digits, `.`, `_` or `-`, starting and ending with a letter or digit; anything else is refused with `400 invalid_device_host`. A daemon that sends no host name keeps the id `access:<client id>`, so older daemons still connect. The header is read only on `/ws/device`; `/mcp` ignores it. This is not a frame change, so `protocol/version` stays `1`.
+- The daemon opens `/ws/device` through Cloudflare Access with its Service Token and sends `X-Relay-Host: <host name>`. The Worker derives `ws:<client id>[:<host>]`. The host name is lower-cased and must be 1-63 letters, digits, `.`, `_` or `-`, starting and ending with a letter or digit.
+- The Remote MCP device runs in the same Worker and connects to the router's internal endpoint through the Durable Object binding. Its device id is `cf:remote-mcp`, set by the Worker's own code.
+- The first frame on a socket must be `hello`. Any other frame is answered with `error` (`hello_required`).
 
 ## Frames
 
 | Frame | Sender | Fields | Meaning |
 |---|---|---|---|
-| `hello` | daemon → router | `type`, `protocol`, `device{client_id,name,platform,daemon_version}`, `bots[{bot_id,name}]` (optional `specialty` and `paused`), optional `observed_at` | Once per connection. Carries the version, Bot snapshot, and observation time. |
-| `ack` `stage=daemon` | daemon → router | `type`, `stage`, `message_id` | The daemon received the dispatch and has yet to run the CLI. |
-| `ack` `stage=orca` | daemon → router | `type`, `stage`, `message_id`, `orca_message_id` (optional duplicate value in `request_id`) | Orca CLI accepted the request and returned a `messageId`. The Bot has the message. |
-| `nack` | daemon → router | `type`, `message_id`, `reason`, `code` | The attempt did not confirm delivery. |
-| `reply` | daemon → router | `type`, `request_id`, `orca_message_id`, `body`, `from_handle`, optional `kind` (default `reply`) | A Bot reply. `request_id` identifies the original request, which can have multiple replies. |
-| `ping` | daemon → router | `type` | The router returns `pong`. The current daemon uses WebSocket control pings. |
-| `welcome` | router → daemon | `type`, `protocol`, `device_id`, `queued`, `bots` | Accepts `hello` and reports the number of waiting requests. |
-| `dispatch` | router → daemon | `type`, `protocol`, `expires_at`, `message{message_id,bot_id,bot_name,subject,body,reply_to,created_at}`, `attempt` | Delivers one message. `attempt` starts at 1. The daemon starts no new attempt after `expires_at`. |
-| `ack_recorded` | router → daemon | `type`, `stage`, `message_id`, `state` | State after applying an ACK or NACK. |
-| `pong` | router → daemon | `type` | Response to `ping`. |
-| `error` | router → daemon | `type`, `code`, `message` | The preceding frame could not be applied. |
-| `bots_refresh` | router → daemon | `type` | Requests a new Bot snapshot. The daemon answers with `bots_snapshot` or `bots_refresh_failed`. |
-| `bots_snapshot` | daemon → router | `type`, `observed_at`, `bots[{bot_id,name}]` (optional `specialty` and `paused`) | Replaces the device's snapshot. The router also accepts unsolicited snapshots. |
-| `bots_refresh_failed` | daemon → router | `type`, `code`, `reason` | Records a failed refresh and keeps the existing snapshot as stale. |
+| `hello` | device | `protocol`, `device{name,platform,version}`, `agents[]`, optional `observed_at` | Once per connection: the revision and the device's Agents. Without `observed_at` the router keeps the Agent list it has. |
+| `welcome` | router | `protocol`, `device_id`, `agents` | Accepts `hello`. `notify` frames for unread mail follow it. |
+| `agents_snapshot` | device | `observed_at`, `agents[]` | Replaces the Agent list: the answer to `agents_refresh`, or unsolicited when the Agents change. |
+| `agents_refresh` | router | — | Asks for a fresh Agent list. |
+| `agents_refresh_failed` | device | `code`, `reason` | The re-read failed; the router keeps the list and reports it stale. |
+| `agent_call` | device | `call_id`, `agent_id`, `op`, `args` | One operation for one declared Agent. `op` is a tool name from `tools.json`, `args` its arguments. |
+| `agent_result` | router | `call_id`, `ok`, `result` or `error{code,message,status}` | The answer to one `agent_call`, on the same socket. |
+| `notify` | router | `agent_id` | That Agent has unread messages. |
+| `ping` / `pong` | device / router | — | Application-level liveness. WebSocket control pings work as well. |
+| `error` | router | `code`, `message` | The last frame could not be used. A failed operation is an `agent_result` with `ok: false`, not an `error`. |
 
-`message_id` and `request_id` start with `msg_` followed by at least 12 hexadecimal characters. See `MESSAGE_ID_PATTERN` in `server/src/core/idempotency.ts`. The daemon echoes the value it receives.
+Agents: `{agent_id, name, description?, paused?}`, at most 500 per list. A malformed entry is skipped and counted; it does not drop the list. `paused` is informational.
 
-## Messages and replies
+## Operations (`agent_call.op`, `tools.json`)
 
-The `messages` table holds requests (`direction: "sent"`) and replies (`direction: "received"`). Each reply has its own `message_id` and row. See `reply_received (independent message)` in handoff §10 and C-5.
-
-```text
-Request msg_A (sent)                       Reply msg_B (received)   Reply msg_C (received)
-  bot_id, state, attempts                    reply_to = msg_A        reply_to = msg_A
-  reply_to = null (msg_X if replying)        kind = reply            kind = progress
-  state: queued → dispatching                read = false            read = false
-       → delivered → reply_received
-```
-
-| Column | Request (`sent`) | Reply (`received`) |
+| Op | Arguments | Result |
 |---|---|---|
-| `id` | `msg_` plus 12 hexadecimal characters | Same format. The router issues IDs independently of Orca's `messageId`. |
-| `direction` | `sent` | `received` |
-| `reply_to` | Optional ID of the message this request answers | Required ID of the request this reply answers |
-| `kind` | `null` | `reply`, `progress`, or `error`, taken from the `reply` frame. Defaults to `reply`. |
-| `body` | Request body | Reply body |
-| `state` / `attempts` / `acks` | Delivery state machine described below | Stored on the original request |
-| `read` | Absent. Requests have no unread state. | Starts at `false`. `acknowledge` sets it to `true`. |
-| `orca_message_id` | Request ID returned by the CLI | The reply's own Orca `messageId`, when available |
-| `created_at` / `updated_at` | Time of acceptance | Time of receipt |
+| `list_agents` | — | `agents[]`: `agent` (address), `agent_id`, `name`, `description`, `paused`, `self`, `device{device_id,name,platform,connected,last_seen,reachable_until,observed_at,stale,stale_reasons,last_refresh_error}` |
+| `send_message` | `to`, `body`, optional `subject`, `kind`, `reply_to`, `idempotency_key` | `message`, `idempotent_replay` |
+| `list_messages` | optional `box` (`inbox` default, `sent`), `unread_only`, `conversation`, `cursor`, `limit` | `messages[]`, `next_cursor` |
+| `get_message` | `message_id` | `message` |
+| `acknowledge` | `message_id` | `message_id`, `read: true` |
 
-- One request can have any number of replies with the same `reply_to`, including answers, progress updates, and errors. Later replies do not raise the old one-reply limit's `illegal_transition` error.
-- The first reply moves the request to `reply_received`. Later replies leave the state as is. Read reply bodies through `list_messages` or `get_message`.
-- A reply proves delivery, so `TRANSITIONS` allows requests in `unknown`, `failed`, or `expired` to move to `reply_received`. Requests in `accepted` or `queued` have not been dispatched and reject replies with `illegal_transition`.
-- A reply whose `request_id` is outside the caller's visibility is rejected with `unknown_message`. The router creates no row.
-- Replies must refer to existing requests. Bot-initiated notifications without `reply_to` are unsupported.
+A message is `{message_id, from, to, subject, body, kind, reply_to, thread_id, state, read, created_at}`. `kind` is `message`, `reply`, `progress` or `error`; it defaults to `reply` when `reply_to` is set and to `message` otherwise. `thread_id` is the first message of the conversation; `conversation` lists one thread.
 
-### ID resolution
+### Rules
 
-The router identifies messages by the `msg_…` IDs it issues. `dispatch.message.message_id`, `ack.message_id`, `nack.message_id`, and `reply.request_id` all use relay IDs. The daemon uses Orca's `messageId` internally for correlation, and the reply frame carries the Orca ID only in `reply.orca_message_id`.
+- The calling Agent must be declared by the calling device; otherwise `unknown_agent` (403).
+- `send_message` refuses a recipient whose device is not reachable with `device_unreachable` (404), and an Agent its device does not declare with `unknown_agent` (404). A device that is gone and one that never existed are not told apart. A connected recipient device is asked to re-read its Agents first.
+- `reply_to` must name a message the relay still keeps (`unknown_reply_to`, 404). Anyone may reply to any message: it is a thread reference, not a permission.
+- `idempotency_key` is unique per sending Agent. The same key with the same content replays the stored message (`idempotent_replay: true`); with different content it is `idempotency_conflict` (409). The key is checked before reachability. A key whose message is past the retention period is free again.
+- A message is visible to its sender and its recipient only. Anything else, and anything past the retention period, is `message_not_found` (404).
+- Only the recipient can `acknowledge` (`message_not_acknowledgeable`, 409 for the sender). Repeating it succeeds.
 
-Before sending a `reply`, the daemon resolves the Orca ID from mailbox `payload.requestId` or the Bot's `reply_to` to a relay ID in the outbox. It skips unresolved replies and logs only the count. When the daemon receives an `error` frame that identifies a delivery, it marks that delivery `unknown` and logs it. A rejected reply leaves an already answered request in `reply_received`.
+## Reachability
 
-### `list_messages` (Remote Inbox)
+A device is reachable while one of its sockets is open, or for `RELAY_DEVICE_GRACE_SECONDS` (600 by default) after it was last seen (`hello`, any frame, or socket close). The grace is inclusive. Past it, the device and its Agents are removed from the directory; its messages stay until the retention period ends. A device that comes back sends `hello` and is listed again under the same id.
 
-The default is the Remote Inbox, which receives Bot replies. Set `direction: "sent"` to retrieve requests the device sent, as in the previous default.
+## Retention
 
-| Argument | Default | Meaning |
-|---|---|---|
-| `direction` | `"received"` | `received` lists the Inbox. `sent` lists your requests. Other values return `invalid_direction`. |
-| `unread_only` | `false` | Limits results to replies with `read = false`. Combining it with `direction: "sent"` returns `invalid_unread_only`. |
-| `conversation` | None | Limits results to the thread containing the supplied message ID. A request ID and any of its reply IDs select the same thread. IDs outside the caller's visibility return `message_not_found`. |
-| `cursor` | None | Use `next_cursor` from the previous page. Invalid values return `invalid_cursor`. |
-| `bot_id` | None | Filters requests by Bot with `direction: "sent"`. Combining it with `received` returns `invalid_bot_id`. |
-| `limit` | 20, maximum 100 | Page size |
+Messages are deleted `RELAY_MESSAGE_RETENTION_SECONDS` (604800, 7 days, by default) after they were created. The period is inclusive: a message exactly that old is still kept. Every read path applies this rule, so when the lazy deletion runs does not change what anyone sees. List positions use an `AUTOINCREMENT` sequence, so deletions never shift a cursor.
 
-The tool returns `messages[]` with `message_id`, `direction`, `reply_to`, `kind`, `body`, `created_at`, and `read` for each entry, plus `next_cursor`. The cursor is `null` on the last page. Requests have `kind: null` and `read: null`. Use `get_message_status` for delivery state and `get_message` for the full message.
+The Remote MCP device stops declaring an MCP Agent `RELAY_MCP_AGENT_IDLE_SECONDS` (also 7 days) after its last call. The Worker refuses to run when the retention period is shorter than that idle period: with retention ≥ idle, an MCP client that reads its inbox at least once per idle period never loses an unread message.
 
-- Pass the opaque base64url cursor through unchanged.
-- Messages sort by ascending insertion order (SQLite `rowid`). Millisecond timestamps can be shared by a request and reply. Rows are never deleted, so insertion positions remain stable and page boundaries cannot skip or duplicate rows.
-- A cursor from another router, a modified cursor, or a nonnumeric position returns 400 `invalid_cursor`. The router does not restart pagination.
+## Read state
 
-### `acknowledge`
-
-`acknowledge(message_id)` marks a received message as processed by setting `read: true`. See handoff §5.
-
-- Repeating the call with the same ID succeeds and leaves the stored state as is. Both calls return `{message_id, read: true}`.
-- The principal can act only on visible rows, currently those for its own device. Missing and invisible IDs return 404 `message_not_found` so the caller cannot infer whether an invisible ID exists. A request ID returns 409 `message_not_acknowledgeable`.
-- `read` determines unread status independently of polling or wake-up notifications.
-
-### `get_message` and `get_message_status`
-
-- `get_message` returns the full message. For a reply it includes `read`, `reply_to`, `kind`, and `from_handle`. For a request it includes `state`, `attempts`, and `acks`. Replies are separate messages.
-- `get_message_status` returns request delivery status, including `state`, `terminal`, `attempts`, `acks`, and `has_reply`. `has_reply` is true when at least one reply exists. A received message ID returns 409 `message_not_a_request`.
-
-## Bot snapshot observation time
-
-The router stores the Bot snapshot and its observation time per device in `devices.bots_observed_at`. `observed_at` is the time on the daemon clock when it finished reading `orca bot list --json`, in RFC 3339. A snapshot from the daemon's TTL cache retains its original observation time.
-
-| Trigger | Exchange |
-|---|---|
-| Connection or reconnection | `hello.observed_at`. The daemon rereads `bot list` on each connection. |
-| Explicit refresh | `bots_refresh`, followed by `bots_snapshot` on success or `bots_refresh_failed` on failure |
-
-Periodic refresh is undecided. If needed, choose the refresh cadence and freshness threshold together.
-
-The daemon reports an Orca CLI failure or timeout with `bots_refresh_failed`. The `code` is `bot_list_failed` if the CLI cannot run or exits nonzero, or `cli_timeout` if it times out. `reason` is for logging. The router records the failed refresh on the device and keeps the old snapshot marked stale.
-
-- `observed_at` is optional. A `hello` without it leaves the stored Bot list and timestamp alone. If `bot list` fails, the daemon sends the cached snapshot with its actual observation time when available, or sends `hello` without `observed_at`. An empty list without an observation time does not erase the previous snapshot.
-- The router clamps future timestamps to its current time so a daemon with a fast clock cannot keep a snapshot fresh indefinitely.
-- Each observed snapshot replaces the list, removing Bots absent from the new snapshot. The daemon rereads `orca bot list` to resolve the target at delivery, so a stale snapshot cannot cause misdelivery.
-
-## `list_bots` staleness and refresh
-
-C-3 defines an optional `device_id` argument. `refresh` is accepted and ignored: connected devices are always re-read (see below).
-
-- Without `device_id`, return every visible device that is connected or has a snapshot. Visibility currently covers the calling device alone. With `device_id`, return only the selected device. Invisible devices return 403 `device_not_visible`.
-- Return `bots[]` entries with `device_id`, `bot_id`, `name`, `specialty`, `paused`, `observed_at`, and `stale`. Return `devices[]` entries with `device_id`, `name`, `platform`, `connected`, `connected_at`, `last_seen`, `observed_at`, `stale`, `stale_reasons`, and `last_refresh_error`. The same function builds `devices[]` for `list_devices`. Tests compare the shapes and keep `connected` and `stale` consistent.
-
-`stale` indicates that the snapshot may no longer reflect the current Bot list. It is true if any of the following conditions apply.
-
-| `stale_reasons` entry | Condition |
-|---|---|
-| `offline` | The device socket is closed. |
-| `ttl_exceeded` | `now - observed_at > RELAY_BOTS_STALE_SECONDS` (default 900 seconds, or 15 minutes). |
-| `refresh_failed` | The last refresh failed or the wait timed out during this call. |
-| `never_observed` | There is no `observed_at` timestamp. |
-
-- Offline devices are always stale. Connected devices can also be stale when their snapshot exceeds the TTL.
-- Bot membership changes when people add or remove Bots. Since the router observes devices only on connection and explicit refresh, a short TTL would make connected devices appear stale most of the time. A 15-minute window lets a working session pick up Bot changes and lets neglected snapshots become stale within that session.
-- Every `list_bots` and `list_devices` call first sends `bots_refresh` to each connected device it reports and waits up to `RELAY_BOTS_REFRESH_TIMEOUT_SECONDS` (default 5 seconds) for `bots_snapshot` or `bots_refresh_failed`. The answer replaces the stored list, so the stored list is the live one. `send_message` re-reads the target device the same way before it resolves the bot. Inventory changes in Orca are therefore visible to the next call, without a periodic refresh. `orca bot list --json` usually takes less than one second in a short-lived child process. Waiting for the daemon's full CLI timeout (`--send-timeout`, default 120 seconds) would make the MCP call unresponsive.
-- A wait timeout returns `stale: true`, `refresh_failed` in `stale_reasons`, and `refresh_timeout: ...` in `last_refresh_error`. Temporary response codes are `refresh_timeout` for the wait limit, `socket_send_failed` if the request could not be written, and `device_offline` if the socket closed just before sending. Timeouts and send failures are not persisted. A late `bots_snapshot` is stored and the next call returns the new `observed_at`.
-- The router persists `bots_refresh_failed` on the device and reports `stale: true` until the next successful observation.
-
-## Device presence (grace period)
-
-A device row is a device only while it is live. This one rule lives in `server/src/core/presence.ts` (`isDeviceLive`), and `list_devices`, `list_bots`, `send_message` and the sweep all call it.
-
-- A connected device is always live.
-- An offline device is live for `RELAY_DEVICE_GRACE_SECONDS` (default 600 seconds, 10 minutes) after `last_seen` (its last hello, socket close, or MCP call). The grace is inclusive.
-- Past the grace, the device row and its bot list are deleted. The sweep runs lazily at the start of each `/mcp` call, and never deletes a connected device.
-- Inside the grace, an offline device is listed with `stale: true` and `offline`, and its bots are listed and sendable. Past it, the device is not listed, `list_bots` returns no bots for it, and `send_message` is refused with `device_not_live` (404).
-- A device that reconnects inside the grace keeps its row and is listed again at once. One that reconnects after the grace is recorded anew from its hello.
-- There is no deregistration tool. Removal is the grace expiring.
-- Tests in `server/test/discovery.spec.ts` cover “never reports an offline device's snapshot as fresh (C-3)”, “reports stale when the re-read fails, and remembers the failure”, and “answers stale when the re-read does not arrive within the limit”. Go's `TestBotsRefreshAnswersWithASnapshotOrAFailure` checks that the daemon always answers.
-
-## ACK stages
-
-The protocol distinguishes three acknowledgments. The router acknowledges receipt in the `send_message` response after persisting the row. The daemon sends the other two as frames with a required `stage`.
-
-| `stage` | Meaning | Router state |
-|---|---|---|
-| `daemon` | The daemon received the dispatch and started the attempt. The CLI has yet to run. | Remains `dispatching` and records `acks.daemon_at`. |
-| `orca` | `orca orchestration send` returned a `messageId`. The Bot has the message and may still be processing it. | Moves to `delivered` and records `orca_message_id` and `acks.orca_at`. |
-
-- Send `stage=daemon` before launching the CLI and `stage=orca` after receiving its result, on the same socket. A second `daemon` ACK after either stage raises `error` with `illegal_transition`.
-- If a disconnect prevents sending `stage=daemon`, abort the attempt before running the CLI to avoid duplicate delivery. The Worker row stays `dispatching`.
-- If the CLI fails immediately, send `stage=daemon` followed by `nack`. Omit `stage=orca`.
-- The daemon persists the outbox at the end of the attempt. `stage=daemon` acknowledges earlier receipt.
-- The router rejects an ACK missing `stage` with `bad_frame`. An older daemon omitted `stage`, so every live ACK was rejected. It recorded `delivered` locally while the Worker remained `dispatching` until the TTL moved the request to `expired` (C-1).
-
-## Dispatch version and expiration
-
-C-8 puts `protocol` and `expires_at` at the top level of `dispatch`, alongside `attempt`.
-
-| Field | Value | Meaning |
-|---|---|---|
-| `protocol` | Same as `protocol/version` (currently `1`) | Version used to write the frame. The schema fixes it with `const`. |
-| `expires_at` | RFC 3339 | Message deadline, calculated as `created_at` + `RELAY_TTL_SECONDS`. |
-
-- The router includes both required fields when sending a `queued` row. It moves rows past the deadline to `expired` without dispatching them.
-- The daemon starts no new attempt after `expires_at`. It sends `nack` with `code: dispatch_expired`, without running the CLI or writing to the outbox.
-- If the outbox already holds `delivered` or `reply_received`, the daemon repeats the `stage=orca` ACK even after expiration. The deadline applies only to new attempts. A retransmission after ACK loss can take this path.
-- Missing or invalid `expires_at` yields an `invalid_frame` NACK. The relay is undeployed and has no older sender to support.
-- The daemon currently reads `protocol` without validating it. Rejection of incompatible versions is undecided. `hello` and `welcome` also exchange versions.
-
-## ACK loss and stuck dispatches
-
-C-7 uses the alarm to recover any `dispatch` that receives neither ACK nor NACK.
-
-- Recovery applies to rows still in `dispatching` whose `updated_at` is at least `RELAY_ACK_TIMEOUT_SECONDS` old (default 300 seconds). A `stage=daemon` ACK updates `updated_at` and restarts the timeout from daemon receipt.
-- If attempts remain, the alarm moves the row to `queued` and resends it in the same alarm, incrementing `attempt`. At `RELAY_MAX_ATTEMPTS`, it marks the outcome `unknown`.
-- Retransmissions carry the same `message_id`, which the daemon uses as its outbox key. If an ACK is lost after the CLI succeeds, the outbox has `delivered` and the daemon returns only the `stage=orca` ACK on retransmission. `TestRedispatchAfterLostAckSendsOnceAndAcksTwice` covers the daemon. `server/test/recovery.spec.ts` covers “re-queues and re-sends a dispatching message that never got an ack” and “stops at RELAY_MAX_ATTEMPTS and leaves the unacked message unknown”.
-- Set the ACK timeout longer than the daemon's `--send-timeout` (default 120 seconds). Otherwise the router can resend while the CLI is still running. The daemon rejects the overlapping attempt with an `in_flight` NACK, which avoids duplicate delivery but consumes an attempt.
-- The alarm expires rows first, recovers lost ACKs second, and dispatches `queued` rows last.
-
-## Failure states
-
-These states map the error paths from handoff §10 to the Worker.
-
-| Term | Worker representation | Meaning |
-|---|---|---|
-| `retryable` | `queued` with `last_error` | Delivery did not occur and another attempt may succeed. |
-| `unknown` | State `unknown` | Delivery might have occurred. The router stops automatic retries. |
-| `failed` | State `failed` | Delivery cannot succeed or reached the attempt limit. |
-| `expired` | State `expired` | The deadline (`expires_at` or TTL) passed. |
-
-`get_message_status` already returns `queued` and `last_error` together. A separate `retryable` state would duplicate the representation in `TRANSITIONS` and the SQL state list.
-
-`unknown` is a state because delivery uncertainty differs from definite failure or expiration and must be machine-readable. A reply proves delivery, so the only transition out of `unknown` is to `reply_received`.
-
-### Worker handling of `nack.code`
-
-A `nack` carries a human-readable `reason` and a stable `code`. The Worker decides the transition using `code` and stores `reason` in `last_error`.
-
-| `code` | Classification | Worker transition |
-|---|---|---|
-| `unknown_outcome` | `unknown` | `dispatching -> unknown`, with no retry |
-| `dispatch_expired` | `expired` | `dispatching -> expired`, with no retry |
-| Any other code, such as `in_flight`, `bot_not_found`, `bot_list_failed`, `busy`, `cli_start_failed`, `empty_body`, `invalid_frame`, `internal_error`, or an Orca error code | `retryable` | `queued` if `attempts < RELAY_MAX_ATTEMPTS`, otherwise `failed` |
-
-The schema requires `code`. The Worker rejects a NACK missing it with `bad_frame`.
-
-## Bot `paused` status
-
-The Worker stores optional `paused` values from `hello.bots[]` and returns them in `list_bots` (C-14). Orca wakes a paused Bot on delivery (design finding F8). Clients can use `paused` to display whether a Bot is active. Delivery eligibility is independent of this field.
-
-## Local MCP `send_message` reply kinds
-
-| `kind` | Meaning |
-|---|---|
-| `reply` | Answer to the request. This is the default. |
-| `progress` | Progress update |
-| `error` | Failure report |
-
-Local MCP accepts the pre-Step 8 spelling `answer` as an alias for `reply` and records `reply`. Other values return tool `isError` before reaching the dispatcher. The daemon sends only normalized values in the optional `kind` of the `reply` frame. The router stores the kind on the reply, defaults an omitted kind to `reply`, and rejects other values with `bad_frame` (C-12).
-
-## Orca CLI `--type`
-
-The daemon passes `AGENT_RELAY_SEND_TYPE` (`--send-type`, default `question`) through to `orca orchestration send --type` and includes the same value in dry-run arguments. Operators can choose `question` for a request or `handoff` for a handoff. Orca interprets the value.
+`acknowledge` records that the recipient handled a message. How the router records it (one read time per message today) is internal to the router's store; the frames and tools only carry `read` and `state`.
 
 ## Cross-implementation checks
 
-| Test suite | Location | Assertion |
-|---|---|---|
-| Go | `daemon/internal/wire/schema_test.go` | Generated `hello`, `ack` (both stages), `nack`, and `reply` match `protocol/schema`. `daemon-*.json` round-trips through the Go types without unknown fields. |
-| Go | `TestRouterFixturesMatchSchema` and `TestDispatchFixtureCarriesVersionAndExpiry` in `daemon/internal/wire/schema_test.go` | `worker-*.json` matches the schemas and `wire.Inbound` reads `protocol`, `expires_at`, and `attempt` from `dispatch`. |
-| Go | `TestExpiredDispatchStartsNoAttempt` and related tests in `daemon/internal/dispatch/dispatch_test.go` | Use `worker-dispatch.json` as a dispatch frame to check expiration rejection and idempotency. |
-| TypeScript | `server/test/protocol.spec.ts` | `daemon-*.json` passes `parseDaemonFrame`. ACK frames require `stage` and missing it returns `bad_frame`. |
-| TypeScript | “router frames from protocol/fixtures” in `server/test/protocol.spec.ts` | `buildDispatchFrame` matches `worker-dispatch.json`. |
-| TypeScript | “reads a nack and a reply” in `server/test/protocol.spec.ts` | `daemon-reply.json` and `daemon-reply-progress.json` parse with `kind`. Unknown kinds return `bad_frame`. |
-| TypeScript | `server/test/inbox.spec.ts` | Independent replies, multiple replies per request, cursor pagination, `unread_only`, and `acknowledge` idempotency and authorization. |
-| Go | `TestOneRequestTakesSeveralReplies` and `TestPollRepliesRecordsAndReports` in `daemon/internal/dispatch/dispatch_test.go` | Two or more replies to one `reply_to` become separate `reply` frames. The mailbox deduplicates by mail ID. |
-| Go | `TestAcceptedReplyBecomesItsOwnFrame` in `daemon/cmd/relayd/main_test.go` | A Local MCP `send_message` reply reaches the router in its own frame. Repeating the same call yields no extra frame. |
+| Suite | Assertion |
+|---|---|
+| `protocol/protocol_test.go` | Every fixture matches its schema; `tools.json` names equal the `agent_call` op enum; the version is 2. |
+| `daemon/internal/wire` | Frames the daemon produces match the schemas; fixtures round-trip through the Go types. |
+| `server/test/wire.spec.ts` | Fixtures parse with the Worker's parsers and encode back unchanged; the version matches. |
 
 ```sh
 go test -count=1 ./...
 cd server && npm test && npm run typecheck
 ```
 
-For contract changes, update the schema, fixtures, and both implementations in that order, then run both commands. The checks fail if only one implementation changes.
-
-## Follow-up work from Step 8
-
-Remote principal and device authorization separation (Phase 3, currently device principal only), rejection of incompatible protocol versions, and Bot-initiated messages without `reply_to` are separate changes. Update the schema first, then both implementations.
-
-Periodic refresh is undecided. Currently the daemon refreshes on connection and on explicit requests. If periodic refresh is added, define its relationship to the stale TTL first and reuse `bots_refresh` in place of recurring `sayHello`-style frames.
+For a contract change, update the schema and fixtures first, then both implementations.

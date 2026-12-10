@@ -1,0 +1,12 @@
+{
+  "type": "agent_call",
+  "call_id": "c_0001",
+  "agent_id": "c915bfa1-c423-4deb-96f3-3552d45f0222",
+  "op": "send_message",
+  "args": {
+    "to": "cf:remote-mcp/muse",
+    "body": "Done: the tests pass.",
+    "reply_to": "msg_0123456789ab",
+    "idempotency_key": "reply-1"
+  }
+}

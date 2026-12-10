@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "welcome",
+  "description": "router -> daemon. Sent after hello, once the device is attached. `queued` is how many messages were waiting for this device; those are dispatched right after this frame.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "protocol", "device_id", "queued", "bots"],
+  "properties": {
+    "type": { "const": "welcome" },
+    "protocol": { "const": 1 },
+    "device_id": { "type": "string" },
+    "queued": { "type": "integer", "minimum": 0 },
+    "bots": { "type": "integer", "minimum": 0 }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "type": "agent_result",
+  "call_id": "c_0001",
+  "ok": false,
+  "error": {
+    "code": "device_unreachable",
+    "message": "Device cf:remote-mcp is not reachable.",
+    "status": 404
+  }
+}

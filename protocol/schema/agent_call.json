@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agent_call",
+  "description": "device -> router. One operation on behalf of one of the device's declared Agents. The router answers with agent_result carrying the same call_id. The router does not know, and does not ask, whether the Agent itself made the call or the device made it for the Agent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "call_id", "agent_id", "op", "args"],
+  "properties": {
+    "type": { "const": "agent_call" },
+    "call_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "Chosen by the device; unique among its calls in flight."
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[\\x21-\\x2e\\x30-\\x7e]{1,128}$"
+    },
+    "op": {
+      "enum": ["list_agents", "send_message", "list_messages", "get_message", "acknowledge"],
+      "description": "The operation; the names and arguments are the tools in protocol/tools.json."
+    },
+    "args": { "type": "object" }
+  }
+}

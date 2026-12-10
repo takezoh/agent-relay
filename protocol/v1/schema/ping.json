@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ping",
+  "description": "daemon -> router. Accepted by the router (it answers `pong`), but the current daemon does not send it: it uses WebSocket control pings, which do not appear as JSON frames.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type"],
+  "properties": {
+    "type": { "const": "ping" }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hello",
+  "description": "daemon -> router. Sent once per connection, immediately after the socket opens. Carries the bot snapshot and the protocol revision.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "protocol", "device", "bots"],
+  "properties": {
+    "type": { "const": "hello" },
+    "protocol": {
+      "const": 1,
+      "description": "Protocol revision. The single source of truth is protocol/version."
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When `orca bot list --json` finished, on the daemon's clock (RFC 3339). Omitting it claims no observation: the router keeps the snapshot and observed_at it already has."
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["client_id", "name", "platform", "daemon_version"],
+      "properties": {
+        "client_id": { "type": "string" },
+        "name": { "type": "string" },
+        "platform": { "type": "string" },
+        "daemon_version": { "type": "string" }
+      }
+    },
+    "bots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bot_id", "name"],
+        "properties": {
+          "bot_id": { "type": "string" },
+          "name": { "type": "string", "minLength": 1 },
+          "specialty": { "type": "string" },
+          "paused": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

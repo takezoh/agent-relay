@@ -11,19 +11,19 @@
 
 import { describe, expect, it } from "vitest";
 
-import versionRaw from "../../protocol/version?raw";
-import ackDaemon from "../../protocol/fixtures/daemon-ack-daemon.json";
-import ackOrca from "../../protocol/fixtures/daemon-ack-orca.json";
-import hello from "../../protocol/fixtures/daemon-hello.json";
-import nack from "../../protocol/fixtures/daemon-nack.json";
-import nackUnknown from "../../protocol/fixtures/daemon-nack-unknown.json";
-import ping from "../../protocol/fixtures/daemon-ping.json";
-import reply from "../../protocol/fixtures/daemon-reply.json";
-import replyProgress from "../../protocol/fixtures/daemon-reply-progress.json";
-import botsRefreshFailed from "../../protocol/fixtures/daemon-bots_refresh_failed.json";
-import botsSnapshot from "../../protocol/fixtures/daemon-bots_snapshot.json";
-import dispatchFixture from "../../protocol/fixtures/worker-dispatch.json";
-import botsRefreshFixture from "../../protocol/fixtures/worker-bots_refresh.json";
+import versionRaw from "../../protocol/v1/version?raw";
+import ackDaemon from "../../protocol/v1/fixtures/daemon-ack-daemon.json";
+import ackOrca from "../../protocol/v1/fixtures/daemon-ack-orca.json";
+import hello from "../../protocol/v1/fixtures/daemon-hello.json";
+import nack from "../../protocol/v1/fixtures/daemon-nack.json";
+import nackUnknown from "../../protocol/v1/fixtures/daemon-nack-unknown.json";
+import ping from "../../protocol/v1/fixtures/daemon-ping.json";
+import reply from "../../protocol/v1/fixtures/daemon-reply.json";
+import replyProgress from "../../protocol/v1/fixtures/daemon-reply-progress.json";
+import botsRefreshFailed from "../../protocol/v1/fixtures/daemon-bots_refresh_failed.json";
+import botsSnapshot from "../../protocol/v1/fixtures/daemon-bots_snapshot.json";
+import dispatchFixture from "../../protocol/v1/fixtures/worker-dispatch.json";
+import botsRefreshFixture from "../../protocol/v1/fixtures/worker-bots_refresh.json";
 import {
   IllegalAckError,
   applyAck,

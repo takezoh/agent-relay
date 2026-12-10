@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agents_refresh",
+  "description": "router -> device. Asks for a fresh Agent list. The device answers with agents_snapshot or agents_refresh_failed. The router waits a bounded time for the answer; a late answer is still stored.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type"],
+  "properties": {
+    "type": { "const": "agents_refresh" }
+  }
+}
