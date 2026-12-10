@@ -74,6 +74,7 @@ func TestGeneratedFramesMatchSchema(t *testing.T) {
 	validate(t, "agent_call.json", NewAgentCall("d1_ab", agents[0].AgentID, "list_messages", json.RawMessage(`{"unread_only":true}`)))
 	validate(t, "agent_call.json", NewAgentCall("d2_ab", agents[0].AgentID, "list_agents", nil))
 	validate(t, "ping.json", Ping{Type: TypePing})
+	validate(t, "tool_result.json", NewToolResultError("tc_0123456789abcdef0123456789abcdef", "unknown_tool", "This device declares no tools."))
 }
 
 // The device fixtures decode into the Go types and encode back to the same JSON.
@@ -85,6 +86,10 @@ func TestDeviceFixturesRoundTrip(t *testing.T) {
 		"device-agent_call.json":               &AgentCall{},
 		"device-agent_call-list_messages.json": &AgentCall{},
 		"device-ping.json":                     &Ping{},
+		"device-hello-tools.json":              &Hello{},
+		"device-tools_snapshot.json":           &ToolsSnapshot{},
+		"device-tool_result.json":              &ToolResult{},
+		"device-tool_result-error.json":        &ToolResult{},
 	}
 	for name, target := range cases {
 		raw, err := os.ReadFile(filepath.Join(protocolDir, "fixtures", name))
@@ -136,6 +141,11 @@ func TestRouterFixturesDecode(t *testing.T) {
 	failed := read("router-agent_result-error.json")
 	if failed.OK || failed.Error == nil || failed.Error.Code != "device_unreachable" || failed.Error.Status != 404 {
 		t.Errorf("failed agent_result = %+v", failed)
+	}
+	call := read("router-tool_call.json")
+	if call.Type != TypeToolCall || call.CallID == "" || call.Tool != "build_status" || call.Caller == "" ||
+		call.TimeoutMS != 30000 || call.RequestID != "retry-1" || len(call.Arguments) == 0 {
+		t.Errorf("tool_call = %+v", call)
 	}
 	if f := read("router-error.json"); f.Type != TypeError || f.Code != "protocol_mismatch" || f.Message == "" {
 		t.Errorf("error = %+v", f)

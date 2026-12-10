@@ -156,6 +156,8 @@ func (l *loop) onFrame(ctx context.Context, frame wire.Inbound) (any, error) {
 		return AgentsRefresh(ctx, l.opts.Resolver, func(bots []orca.Bot) []wire.Agent {
 			return l.declare(ctx, bots)
 		}, l.logf), nil
+	case wire.TypeToolCall:
+		return ToolCallAnswer(frame), nil
 	case wire.TypeWelcome:
 		l.logf("welcome: device %s, %d agent(s) declared", frame.DeviceID, frame.Agents)
 		return nil, nil

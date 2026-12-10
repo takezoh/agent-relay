@@ -73,13 +73,14 @@ func (c *Caller) Call(ctx context.Context, agentID, op string, args any) (json.R
 	if err := c.send(wire.NewAgentCall(callID, agentID, op, raw)); err != nil {
 		return nil, fmt.Errorf("agent_call %s: %w", op, err)
 	}
-	timer := time.NewTimer(c.timeout)
+	wait := CallWait(op, raw, c.timeout)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, fmt.Errorf("agent_call %s: no answer within %s", op, c.timeout)
+		return nil, fmt.Errorf("agent_call %s: no answer within %s", op, wait)
 	case frame, ok := <-answer:
 		if !ok {
 			return nil, ErrLinkLost
