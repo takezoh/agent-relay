@@ -338,3 +338,40 @@ describe("worker boundary with Access JWT", () => {
     expect(((await response.json()) as { error: { code: string } }).error.code).toBe("device_auth_unconfigured");
   });
 });
+
+describe("Remote MCP route with Access JWT", () => {
+  const MCP_AUD = "aud-mcp";
+  const DEVICE_AUD = "aud-device";
+  const accessEnv = {
+    DEVICE_AUTH: "access-jwt" as const,
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCESS_AUD_DEVICE: DEVICE_AUD,
+    ACCESS_AUD_MCP: MCP_AUD,
+  };
+  const initialize = (headers: Record<string, string>) =>
+    ({
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    }) satisfies RequestInit;
+
+  it("accepts an owner JWT for the MCP application on /mcp/<agent_id>", async () => {
+    mockJwks([primary.jwk]);
+    const jwt = await signToken(primary, claimsAt({ aud: [MCP_AUD], common_name: undefined, email: "owner@example.test" }));
+    const response = await fetchAs("/mcp/muse", initialize({ "cf-access-jwt-assertion": jwt }), accessEnv);
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { result: { serverInfo: { name: string } } }).result.serverInfo.name).toBe(
+      "agent-relay",
+    );
+  });
+
+  it("refuses the device application's JWT and a missing one on /mcp/<agent_id>", async () => {
+    mockJwks([primary.jwk]);
+    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
+    const wrong = await fetchAs("/mcp/muse", initialize({ "cf-access-jwt-assertion": deviceJwt }), accessEnv);
+    expect(wrong.status).toBe(403);
+    expect(((await wrong.json()) as { error: { code: string } }).error.code).toBe("invalid_access_jwt");
+    const missing = await fetchAs("/mcp/muse", initialize({}), accessEnv);
+    expect(missing.status).toBe(401);
+  });
+});

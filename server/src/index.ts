@@ -5,6 +5,8 @@
  * caller -> hand the request to a Durable Object.
  *
  *   /ws/device       a daemon (Service Token) -> the MessageRouter, as a device
+ *   /mcp/<agent_id>  an MCP client (owner login) -> the RemoteMcpDevice, which is
+ *                    itself a device of the router (same Worker, own DO class)
  *
  * The Worker never reads a device identity from the caller: it derives it from
  * the verified credential and passes it in `x-relay-device` (design F10).
@@ -23,9 +25,11 @@ import {
 import { createAccessJwtVerifier } from "./access-jwt.js";
 import { readSettings, settingsProblems } from "./config.js";
 import { DEVICE_HEADER, ROUTER_NAME } from "./router/durable-object.js";
+import { MAX_MCP_BODY_BYTES, MCP_AGENT_HEADER, REMOTE_MCP_NAME } from "./remote-mcp/device-object.js";
 import { healthBody, matchRoute } from "./routing.js";
 
 export { MessageRouter } from "./router/durable-object.js";
+export { RemoteMcpDevice } from "./remote-mcp/device-object.js";
 
 // Not exported: the Workers runtime treats every named export of the entry
 // module as a handler and refuses to start when it finds a plain value.
@@ -96,7 +100,21 @@ export default {
       return stub.fetch(new Request(new URL("/ws", url.origin), { headers }));
     }
 
-    return json({ ok: false, error: { code: "not_found", message: "The Remote MCP device is not served yet." } }, 404);
+    // route.kind === "mcp": the identity only admitted the caller; the Agent is the path.
+    const body = await request.text();
+    if (new TextEncoder().encode(body).length > MAX_MCP_BODY_BYTES) {
+      return json({ ok: false, error: { code: "body_too_large", message: "Max 1 MiB." } }, 413);
+    }
+    const devices = env.REMOTE_MCP;
+    if (!devices || typeof devices.idFromName !== "function") return unbound("REMOTE_MCP");
+    const device = devices.get(devices.idFromName(REMOTE_MCP_NAME));
+    return device.fetch(
+      new Request(new URL(`/mcp/${route.agentId}`, url.origin), {
+        method: "POST",
+        headers: { "content-type": "application/json", [MCP_AGENT_HEADER]: route.agentId },
+        body,
+      }),
+    );
   },
 };
 

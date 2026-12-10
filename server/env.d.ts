@@ -6,6 +6,8 @@
 interface RelayEnv {
   /** The MessageRouter Durable Object (one instance, "router"). */
   readonly RELAY_ROUTER: DurableObjectNamespace;
+  /** The RemoteMcpDevice Durable Object (one instance, "remote-mcp"). */
+  readonly REMOTE_MCP: DurableObjectNamespace;
   /** "access-jwt" | "stub" | anything else = reject. */
   readonly DEVICE_AUTH?: string;
   readonly DEVICE_AUTH_STUB_CLIENT_ID?: string;

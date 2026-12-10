@@ -25,15 +25,26 @@ routes = [
   { pattern = "<relay-host>", custom_domain = true },
 ]
 
-# One MessageRouter instance (DO name "router") owns every device, message and
-# bot snapshot. It is SQLite-backed so state survives eviction and restarts.
+# One MessageRouter instance (DO name "router") owns every device, Agent list and
+# message. It is SQLite-backed so state survives eviction and restarts.
 [[durable_objects.bindings]]
 name = "RELAY_ROUTER"
 class_name = "MessageRouter"
 
+# One RemoteMcpDevice instance (DO name "remote-mcp") carries MCP clients such as
+# Muse as Agents. It is a device of the router like the daemon, in the same
+# Worker; it keeps only its Agent registry.
+[[durable_objects.bindings]]
+name = "REMOTE_MCP"
+class_name = "RemoteMcpDevice"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["MessageRouter"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["RemoteMcpDevice"]
 
 [vars]
 # Fails closed. Allowed values: "access-jwt" (Cloudflare Access JWT) or "stub"
