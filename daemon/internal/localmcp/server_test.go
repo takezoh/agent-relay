@@ -190,6 +190,48 @@ func TestOnlyADeclaredBotsTokenIsAccepted(t *testing.T) {
 	}
 }
 
+// A bot of the snapshot whose registration is in progress is admitted: its
+// token completes the MCP handshake (Orca's `bot tools add` probes with an
+// initialize and refuses the tool on a 401), but it may not call a tool until
+// it is declared. A bot outside the snapshot gets nothing.
+func TestAnAdmittedBotHandshakesButCannotCallUntilDeclared(t *testing.T) {
+	var calls []string
+	_, tokens, ts := newTestServer(t, func(_ context.Context, agentID, op string, _ json.RawMessage) (json.RawMessage, error) {
+		calls = append(calls, agentID+" "+op)
+		return json.RawMessage(`{}`), nil
+	})
+	tokens.SetActive(nil)
+	tokens.Admit([]string{botA})
+
+	session := connect(t, endpointFor(t, ts, tokens, botA))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_agents", Arguments: map[string]any{}})
+	if err != nil || !result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "agent_not_declared") {
+		t.Fatalf("an admitted bot's call must be refused: %+v %v", result, err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("nothing may reach the router: %v", calls)
+	}
+
+	tokens.SetActive([]string{botA})
+	result, err = session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_agents", Arguments: map[string]any{}})
+	if err != nil || result.IsError || len(calls) != 1 {
+		t.Fatalf("a declared bot's call must be relayed: %+v %v %v", result, err, calls)
+	}
+
+	tokenB, _ := tokens.Token(botB)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/t/"+tokenB+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Orca","version":"1"}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("a bot neither admitted nor declared must get 401, got %d", resp.StatusCode)
+	}
+}
+
 func TestURLForChangesOnlyTheHostAndCarriesTheBotsToken(t *testing.T) {
 	tokens, _ := OpenTokens("")
 	_ = tokens.Ensure([]string{botA})

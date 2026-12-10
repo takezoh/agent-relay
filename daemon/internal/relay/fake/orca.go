@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +62,12 @@ type Orca struct {
 	TimeoutAfterDelivery int
 	// RefuseTools makes `bot tools add` fail.
 	RefuseTools bool
+	// ProbeTools makes `bot tools add <url>` check the URL first, like orcad's
+	// sign-in probe: http only to localhost/127.0.0.1/[::1], then a POST of an
+	// MCP initialize that must be answered 2xx with a result. A refusal is
+	// "This app isn't supported yet." (401, or a host it does not allow) or
+	// "Can't reach this app." (anything else), as orcad words them.
+	ProbeTools bool
 	// ToolCheckStuck makes `bot tools --bot <name> --json` fail the way Orca does
 	// when its live Claude Code tool check does not stop in time; add and rm
 	// still work, as they run no check.
@@ -262,6 +271,14 @@ func (o *Orca) toolsAdd(args []string) orca.Result {
 		url = args[3]
 	}
 	o.mu.Lock()
+	probe := o.ProbeTools
+	o.mu.Unlock()
+	if probe {
+		if refusal := probeTool(url); refusal != "" {
+			return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", refusal)}
+		}
+	}
+	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.RefuseTools {
 		return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", "Can't reach this app.")}
@@ -361,4 +378,43 @@ func okJSON(result map[string]any) orca.Result {
 func errorJSON(code, message string) []byte {
 	raw, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]any{"code": code, "message": message}})
 	return raw
+}
+
+// probeTool is the fake of orcad's probe before `bot tools add` saves a URL
+// tool (hJe / Zzh in orcad 0.1.0+ccfb97c13fb4). It returns "" when the tool
+// would be accepted without a sign-in, or orcad's refusal text.
+func probeTool(raw string) string {
+	const unsupported = "This app isn\u2019t supported yet."
+	const unavailable = "Can\u2019t reach this app. Check the address, then try again."
+	u, err := url.Parse(raw)
+	if err != nil {
+		return unavailable
+	}
+	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	if !(u.Scheme == "https" || u.Scheme == "http" && local) {
+		return unsupported
+	}
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Orca","version":"1"}}}`
+	req, err := http.NewRequest(http.MethodPost, raw, strings.NewReader(body))
+	if err != nil {
+		return unavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Protocol-Version", "2025-06-18")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return unavailable
+	}
+	defer resp.Body.Close()
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		// orcad then looks for OAuth metadata; the Local MCP has none.
+		return unsupported
+	case resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(string(answer), `"result"`):
+		return ""
+	default:
+		return unavailable
+	}
 }

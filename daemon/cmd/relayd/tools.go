@@ -79,9 +79,14 @@ func (r *toolRegistrar) Declare(ctx context.Context, bots []orca.Bot) []wire.Age
 	}
 	if err := r.tokens.Ensure(ids); err != nil {
 		r.logf("warning: agent tokens could not be saved: %v; no bot is declared until they can", err)
+		r.tokens.Admit(nil)
 		r.tokens.SetActive(nil)
 		return []wire.Agent{}
 	}
+	// The registration probes the URL (Orca's `bot tools add` sends an MCP
+	// initialize first), so every bot of the snapshot must answer the handshake
+	// before it is declared; tool calls stay refused until it is.
+	r.tokens.Admit(ids)
 
 	var declared []orca.Bot
 	if !r.register {

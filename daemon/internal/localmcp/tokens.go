@@ -17,13 +17,24 @@ import (
 // bot. It is a label between bots on one computer, not isolation between them.
 //
 // Tokens are kept in a file (mode 0600) so a restart keeps every bot's URL, and
-// with it the registration in Orca. Only the Agents declared now resolve: a bot
-// that left the snapshot cannot call until it is declared again.
+// with it the registration in Orca.
+//
+// A token is in one of three states:
+//   - unknown: not a bot of the current snapshot; it does not resolve at all;
+//   - admitted: a bot of the current snapshot whose registration is not done
+//     yet; it resolves for the MCP handshake, because Orca's `bot tools add`
+//     probes the URL with an `initialize` before it saves the tool, and an
+//     answer of 401 there makes Orca refuse the tool as "This app isn't
+//     supported yet";
+//   - declared: an Agent declared to the router; only these may call a tool.
+//
+// A bot that left the snapshot is unknown again until it comes back.
 type Tokens struct {
-	mu      sync.Mutex
-	path    string
-	byAgent map[string]string
-	active  map[string]bool
+	mu       sync.Mutex
+	path     string
+	byAgent  map[string]string
+	admitted map[string]bool
+	active   map[string]bool
 }
 
 type tokenFile struct {
@@ -34,7 +45,7 @@ type tokenFile struct {
 // OpenTokens loads the token file at path (created on first write). An empty
 // path keeps the tokens in memory only.
 func OpenTokens(path string) (*Tokens, error) {
-	t := &Tokens{path: path, byAgent: map[string]string{}, active: map[string]bool{}}
+	t := &Tokens{path: path, byAgent: map[string]string{}, admitted: map[string]bool{}, active: map[string]bool{}}
 	if path == "" {
 		return t, nil
 	}
@@ -89,7 +100,25 @@ func (t *Tokens) Ensure(agentIDs []string) error {
 	return t.saveLocked()
 }
 
-// SetActive makes exactly these agents resolvable.
+// Admit makes exactly these agents (the bots of the current snapshot) able to
+// complete the MCP handshake, declared or not. Declared agents always can.
+func (t *Tokens) Admit(agentIDs []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.admitted = make(map[string]bool, len(agentIDs))
+	for _, agentID := range agentIDs {
+		t.admitted[agentID] = true
+	}
+}
+
+// Declared reports whether the agent is declared now, so it may call a tool.
+func (t *Tokens) Declared(agentID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.active[agentID]
+}
+
+// SetActive makes exactly these agents declared.
 func (t *Tokens) SetActive(agentIDs []string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -107,24 +136,34 @@ func (t *Tokens) Token(agentID string) (string, bool) {
 	return token, ok
 }
 
-// Lookup resolves a presented token to an active agent. Every stored token is
-// compared in constant time, so a wrong token leaks no timing hint.
+// Lookup resolves a presented token to a declared agent.
 func (t *Tokens) Lookup(candidate string) (string, bool) {
-	if candidate == "" {
+	agentID, declared, ok := t.Resolve(candidate)
+	if !ok || !declared {
 		return "", false
+	}
+	return agentID, true
+}
+
+// Resolve resolves a presented token to an admitted or declared agent, and says
+// whether it is declared. Every stored token is compared in constant time, so a
+// wrong token leaks no timing hint.
+func (t *Tokens) Resolve(candidate string) (agentID string, declared bool, ok bool) {
+	if candidate == "" {
+		return "", false, false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	found := ""
-	for agentID, token := range t.byAgent {
+	for id, token := range t.byAgent {
 		if len(token) == len(candidate) && subtle.ConstantTimeCompare([]byte(token), []byte(candidate)) == 1 {
-			found = agentID
+			found = id
 		}
 	}
-	if found == "" || !t.active[found] {
-		return "", false
+	if found == "" || (!t.active[found] && !t.admitted[found]) {
+		return "", false, false
 	}
-	return found, true
+	return found, t.active[found], true
 }
 
 func (t *Tokens) saveLocked() error {

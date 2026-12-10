@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -128,6 +129,58 @@ func TestDeclareRegistersABotWhoseToolCheckDoesNotClose(t *testing.T) {
 	}
 	if o.ToolRemoves() != 1 {
 		t.Fatalf("only the restart replaces the registration, got %d removals", o.ToolRemoves())
+	}
+}
+
+// Orca's `bot tools add <url>` probes the URL with an MCP initialize before it
+// saves the tool, and a 401 there is refused as "This app isn't supported
+// yet." The bot's token must therefore answer the handshake before the bot is
+// declared, and refuse tool calls until it is. Measured with the real Local MCP
+// handler and a fake Orca that probes like orcad.
+func TestDeclareRegistersABotThroughOrcasURLProbe(t *testing.T) {
+	o := fake.NewOrca("")
+	o.ProbeTools = true
+	tokens, _ := localmcp.OpenTokens("")
+	server, err := localmcp.New(localmcp.Options{Addr: "127.0.0.1:0", Tokens: tokens})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(server.Handler())
+	defer ts.Close()
+	var logs []string
+	cli := o.CLI()
+	reg := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
+		return cli.EnsureTool(ctx, bot.Name, urlFor("127.0.0.1"))
+	}, func(_, agentID string) (string, bool) {
+		token, ok := tokens.Token(agentID)
+		return ts.URL + "/t/" + token + "/mcp", ok
+	}, tokens, "agent_relay", true, func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
+
+	got := agentIDs(reg.Declare(context.Background(), []orca.Bot{{ID: fake.DeveloperBotID, Name: "ToolSmith"}}))
+	if len(got) != 1 {
+		t.Fatalf("the probed bot must be registered and declared: %v (logs %v)", got, logs)
+	}
+	if !tokens.Declared(fake.DeveloperBotID) {
+		t.Fatal("the declared bot's token must allow tool calls")
+	}
+}
+
+// A URL that orcad's probe refuses outright (http to a host other than
+// localhost) leaves the bot undeclared with orcad's words in the warning.
+func TestDeclareLeavesOutABotWhoseURLOrcaDoesNotAccept(t *testing.T) {
+	o := fake.NewOrca("")
+	o.ProbeTools = true
+	var logs []string
+	tokens, _ := localmcp.OpenTokens("")
+	cli := o.CLI()
+	reg := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
+		return cli.EnsureTool(ctx, bot.Name, urlFor("host.docker.internal"))
+	}, toolURLFor(tokens), tokens, "agent_relay", true, func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
+	if got := reg.Declare(context.Background(), []orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}}); len(got) != 0 {
+		t.Fatalf("declared = %v", got)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "supported yet") {
+		t.Fatalf("the warning must carry orcad's refusal: %v", logs)
 	}
 }
 

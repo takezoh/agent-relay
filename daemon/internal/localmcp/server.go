@@ -10,7 +10,10 @@
 //   - the listener is loopback only (127.0.0.1 / ::1);
 //   - every request carries one bot's token, in the `/t/<token>/` path prefix
 //     registered with that bot (Orca's `bot tools add <url>` cannot set
-//     headers) or as a Bearer token; the token names the calling Agent.
+//     headers) or as a Bearer token; the token names the calling Agent;
+//   - a token of a bot that is only admitted (registration in progress) gets
+//     the handshake and the tool list, and every tool call is refused until the
+//     bot is declared (see Tokens).
 package localmcp
 
 import (
@@ -151,6 +154,13 @@ func (s *Server) serverFor(agentID string) *mcp.Server {
 			Description: tool.Description,
 			InputSchema: tool.InputSchema,
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			// Checked per call: an admitted bot completes the handshake (Orca's
+			// registration probe), but only a declared Agent acts on the router.
+			if !s.opts.Tokens.Declared(agentID) {
+				return errorResult(&wire.CallError{Code: "agent_not_declared",
+					Message: "This bot is not declared to the relay yet (its tool registration has not finished); try again shortly.",
+					Status:  403}), nil
+			}
 			return s.relay(ctx, agentID, op, req.Params.Arguments), nil
 		})
 	}
@@ -202,7 +212,7 @@ func (s *Server) Handler() http.Handler {
 		Logger:         slog.New(slog.DiscardHandler),
 	})
 	serveAs := func(w http.ResponseWriter, r *http.Request, token string) {
-		agentID, ok := s.opts.Tokens.Lookup(token)
+		agentID, _, ok := s.opts.Tokens.Resolve(token)
 		if !ok {
 			unauthorized(w)
 			return
