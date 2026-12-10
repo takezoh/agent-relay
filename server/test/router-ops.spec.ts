@@ -195,6 +195,21 @@ describe("inbox, read state and retention", () => {
     expect(sent.message).toMatchObject({ state: "read", read: true });
   });
 
+  it("keeps one read position per recipient: acknowledging a message reads everything up to it", async () => {
+    const first = await sendToBot("one");
+    await sendToBot("two");
+    const third = await sendToBot("three");
+    await sendToBot("four");
+    result(await h.call(DEV_BOT, "acknowledge", { message_id: third }));
+    const unread = result(await h.call(DEV_BOT, "list_messages", { unread_only: true }));
+    expect((unread.messages as Record<string, unknown>[]).map((message) => message.body)).toEqual(["four"]);
+    // The position never moves back.
+    result(await h.call(DEV_BOT, "acknowledge", { message_id: first }));
+    expect((result(await h.call(DEV_BOT, "list_messages", { unread_only: true })).messages as unknown[]).length).toBe(1);
+    // The sender sees "read" from the recipient's position.
+    expect(result(await h.call(MUSE, "get_message", { message_id: first })).message).toMatchObject({ state: "read" });
+  });
+
   it("hides a message from third parties and after retention, inclusive at the boundary", async () => {
     const id = await sendToBot("secret");
     h.store.upsertDevice({ device_id: "ws:other", connected_at: T0, last_seen: T0 });

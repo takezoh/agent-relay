@@ -15,7 +15,7 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 
 - **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and reads its inbox with `agent_call`.
 - **Agent**: a sender and recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
-- **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. A stored message is `delivered`, and `read` once the recipient acknowledges it.
+- **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. A stored message is `delivered`, and `read` once the recipient's read position reaches it.
 - **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; the Remote MCP device does nothing, because its MCP client reads the inbox itself.
 
 ## Version
@@ -73,7 +73,7 @@ Agents: `{agent_id, name, description?, paused?}`, at most 500 per list. A malfo
 | `send_message` | `to`, `body`, optional `subject`, `kind`, `reply_to`, `idempotency_key` | `message`, `idempotent_replay` |
 | `list_messages` | optional `box` (`inbox` default, `sent`), `unread_only`, `conversation`, `cursor`, `limit` | `messages[]`, `next_cursor` |
 | `get_message` | `message_id` | `message` |
-| `acknowledge` | `message_id` | `message_id`, `read: true` |
+| `acknowledge` | `message_id` | `message_id`, `read: true`; moves the read position up to that message |
 
 A message is `{message_id, from, to, subject, body, kind, reply_to, thread_id, state, read, created_at}`. `kind` is `message`, `reply`, `progress` or `error`; it defaults to `reply` when `reply_to` is set and to `message` otherwise. `thread_id` is the first message of the conversation; `conversation` lists one thread.
 
@@ -84,7 +84,7 @@ A message is `{message_id, from, to, subject, body, kind, reply_to, thread_id, s
 - `reply_to` must name a message the relay still keeps (`unknown_reply_to`, 404). Anyone may reply to any message: it is a thread reference, not a permission.
 - `idempotency_key` is unique per sending Agent. The same key with the same content replays the stored message (`idempotent_replay: true`); with different content it is `idempotency_conflict` (409). The key is checked before reachability. A key whose message is past the retention period is free again.
 - A message is visible to its sender and its recipient only. Anything else, and anything past the retention period, is `message_not_found` (404).
-- Only the recipient can `acknowledge` (`message_not_acknowledgeable`, 409 for the sender). Repeating it succeeds.
+- Only the recipient can `acknowledge` (`message_not_acknowledgeable`, 409 for the sender). Repeating it, or acknowledging an older message, succeeds and changes nothing.
 
 ## Reachability
 
@@ -98,7 +98,7 @@ The Remote MCP device stops declaring an MCP Agent `RELAY_MCP_AGENT_IDLE_SECONDS
 
 ## Read state
 
-`acknowledge` records that the recipient handled a message. How the router records it (one read time per message today) is internal to the router's store; the frames and tools only carry `read` and `state`.
+Each recipient Agent has one read position: the highest `seq` it acknowledged. A message is read when its position in the inbox is at or below that, so `acknowledge(message_id)` marks that message and every earlier one read; the position never moves back. There is no per-message read flag. `unread_only` and the resync after `hello` use the same rule, and a sender sees `state: read` once the recipient's position reaches its message. A device that hands messages over in inbox order (the daemon) acknowledges each one after handing it over and stops at the first one it cannot hand over, so the position never passes a message the Agent has not received.
 
 ## Cross-implementation checks
 

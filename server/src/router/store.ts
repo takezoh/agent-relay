@@ -5,10 +5,11 @@
  * `bots`, `messages`) of an existing deployment are left untouched: deleting
  * their data is a separate, explicit decision, not a side effect of deploying.
  *
- * Read state is behind `ReadModel`. The model in use records one read time per
- * message. A per-Agent read position would be another `ReadModel` (a table of
- * positions, `read` meaning `seq <= position`); nothing outside this file reads
- * the read representation.
+ * Read state is one read position per recipient Agent: the highest `seq` it
+ * acknowledged. A message is read when its `seq` is at or below its recipient's
+ * position, so acknowledging a message also marks every earlier message of that
+ * inbox read. There is no per-message read flag. The representation stays in
+ * this file (`READ_POSITION`); the core and the operations only see `read`.
  */
 
 import type { AgentDecl } from "../wire.js";
@@ -75,8 +76,12 @@ export interface StorePort {
   listMessages(query: MessageQuery): MessagePage;
   /** Agents of one device that have unread, retained messages. */
   agentsWithUnread(deviceId: string, cutoff: string): string[];
-  /** Record that the recipient read the message; returns it as now stored. */
-  acknowledge(record: MessageRecord, now: string): MessageRecord;
+  /**
+   * Move the recipient's read position up to this message (never down), which
+   * marks it and every earlier message of that inbox read. Returns the message
+   * as now stored.
+   */
+  acknowledge(record: MessageRecord): MessageRecord;
   /** Delete up to `limit` messages created before `cutoff`; returns how many. */
   deleteExpired(cutoff: string, limit: number): number;
 }
@@ -84,25 +89,32 @@ export interface StorePort {
 export type SqlRow = Record<string, SqlStorageValue>;
 
 /**
- * How "read" is stored. `readExpr` is a SQL boolean over the message row
- * aliased `m`; `acknowledge` records a read.
+ * The read representation: one position per recipient Agent. `readExpr` is the
+ * SQL boolean "this message (aliased m) is read".
  */
-interface ReadModel {
-  schema: readonly string[];
-  readExpr: string;
-  acknowledge(sql: SqlStorage, record: MessageRecord, now: string): void;
-}
-
-/** One read time per message (`relay_messages.read_at`). */
-const perMessageReadTime: ReadModel = {
-  schema: [],
-  readExpr: "(m.read_at IS NOT NULL)",
-  acknowledge(sql, record, now) {
-    sql.exec(`UPDATE relay_messages SET read_at = ? WHERE id = ? AND read_at IS NULL`, now, record.id);
+const READ_POSITION = {
+  schema: [
+    `CREATE TABLE IF NOT EXISTS relay_read_positions (
+       device_id TEXT NOT NULL,
+       agent_id TEXT NOT NULL,
+       position INTEGER NOT NULL,
+       PRIMARY KEY (device_id, agent_id)
+     )`,
+  ],
+  readExpr: `(m.seq <= COALESCE((SELECT p.position FROM relay_read_positions p
+     WHERE p.device_id = m.to_device AND p.agent_id = m.to_agent), 0))`,
+  advance(sql: SqlStorage, record: MessageRecord): void {
+    sql.exec(
+      `INSERT INTO relay_read_positions (device_id, agent_id, position) VALUES (?, ?, ?)
+       ON CONFLICT(device_id, agent_id) DO UPDATE SET position = MAX(position, excluded.position)`,
+      record.to_device,
+      record.to_agent,
+      record.seq ?? 0,
+    );
   },
-};
+} as const;
 
-const READ_MODEL: ReadModel = perMessageReadTime;
+const READ_MODEL = READ_POSITION;
 
 export const SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS relay_devices (
@@ -138,7 +150,6 @@ export const SCHEMA: readonly string[] = [
      reply_to TEXT,
      thread_id TEXT NOT NULL,
      idempotency_key TEXT,
-     read_at TEXT,
      created_at TEXT NOT NULL
    )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS relay_messages_idem
@@ -375,8 +386,8 @@ export function createSqlStore(sql: SqlStorage): StorePort {
         .map((row) => String(row.agent_id));
     },
 
-    acknowledge(record, now) {
-      READ_MODEL.acknowledge(sql, record, now);
+    acknowledge(record) {
+      READ_MODEL.advance(sql, record);
       return getMessage(record.id) ?? { ...record, read: true };
     },
 

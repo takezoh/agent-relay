@@ -30,7 +30,7 @@
   {
     "name": "list_messages",
     "title": "List messages",
-    "description": "Your inbox (messages sent to you, the default) or what you sent (box: \"sent\"), oldest first. unread_only limits the inbox to messages you have not acknowledged. conversation limits the list to one thread: pass any message_id of it. Messages are kept for a retention period after they were sent (7 days by default). next_cursor pages through the list: pass it as cursor, and null means the end.",
+    "description": "Your inbox (messages sent to you, the default) or what you sent (box: \"sent\"), oldest first. unread_only limits the inbox to the messages after your read position (see acknowledge). conversation limits the list to one thread: pass any message_id of it. Messages are kept for a retention period after they were sent (7 days by default). next_cursor pages through the list: pass it as cursor, and null means the end.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -46,7 +46,7 @@
   {
     "name": "get_message",
     "title": "Get a message",
-    "description": "One message you sent or received, by message_id. state is delivered (in the recipient's inbox) or read (the recipient acknowledged it).",
+    "description": "One message you sent or received, by message_id. state is delivered (in the recipient's inbox) or read (the recipient's read position has reached it).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -59,7 +59,7 @@
   {
     "name": "acknowledge",
     "title": "Acknowledge a message",
-    "description": "Mark a message in your inbox as read once you have handled it, so unread_only stops returning it and its sender sees state read. Repeating it succeeds and changes nothing. Only the recipient can acknowledge a message.",
+    "description": "Move your read position up to this inbox message once you have handled it and everything before it: it and every earlier message in your inbox become read, unread_only stops returning them, and their senders see state read. The position never moves back, so repeating it or acknowledging an older message changes nothing. Only the recipient can acknowledge a message.",
     "inputSchema": {
       "type": "object",
       "properties": {

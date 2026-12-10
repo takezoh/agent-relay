@@ -1,7 +1,7 @@
 /**
  * An in-memory StorePort for tests of the router operations: the same contract
- * as the SQLite store (router/store.ts), without a Durable Object. The read
- * model is the one the SQL store uses today, one read time per message.
+ * as the SQLite store (router/store.ts), without a Durable Object, including its
+ * read model: one read position (highest acknowledged seq) per recipient Agent.
  */
 
 import type { AgentRef } from "../src/router/core/address.js";
@@ -13,7 +13,17 @@ export class MemoryStore implements StorePort {
   readonly devices = new Map<string, DeviceRow>();
   readonly agents = new Map<string, AgentRow[]>();
   readonly messages: MessageRecord[] = [];
+  /** `<device>/<agent>` -> highest acknowledged seq. */
+  readonly positions = new Map<string, number>();
   private seq = 0;
+
+  private isRead(message: MessageRecord): boolean {
+    return (message.seq ?? 0) <= (this.positions.get(`${message.to_device}/${message.to_agent}`) ?? 0);
+  }
+
+  private view(message: MessageRecord): MessageRecord {
+    return { ...message, read: this.isRead(message) };
+  }
 
   getDevice(deviceId: string): DeviceRow | null {
     return this.devices.get(deviceId) ?? null;
@@ -74,12 +84,12 @@ export class MemoryStore implements StorePort {
     if (clash) return { inserted: false };
     const stored = { ...record, seq: (this.seq += 1), read: false };
     this.messages.push(stored);
-    return { inserted: true, record: { ...stored } };
+    return { inserted: true, record: this.view(stored) };
   }
 
   getMessage(messageId: string): MessageRecord | null {
     const found = this.messages.find((message) => message.id === messageId);
-    return found ? { ...found } : null;
+    return found ? this.view(found) : null;
   }
 
   findByIdempotencyKey(from: AgentRef, key: string): MessageRecord | null {
@@ -89,7 +99,7 @@ export class MemoryStore implements StorePort {
         message.from_agent === from.agent_id &&
         message.idempotency_key === key,
     );
-    return found ? { ...found } : null;
+    return found ? this.view(found) : null;
   }
 
   deleteExpiredByKey(from: AgentRef, key: string, cutoff: string): void {
@@ -111,12 +121,12 @@ export class MemoryStore implements StorePort {
       return (
         own &&
         message.created_at >= query.cutoff &&
-        (!query.unreadOnly || !message.read) &&
+        (!query.unreadOnly || !this.isRead(message)) &&
         (query.threadId === undefined || message.thread_id === query.threadId) &&
         (query.afterSeq === undefined || (message.seq ?? 0) > query.afterSeq)
       );
     });
-    const records = matches.slice(0, query.limit).map((message) => ({ ...message }));
+    const records = matches.slice(0, query.limit).map((message) => this.view(message));
     const last = records[records.length - 1];
     return { records, nextSeq: matches.length > query.limit && last?.seq !== undefined ? last.seq : null };
   }
@@ -125,16 +135,16 @@ export class MemoryStore implements StorePort {
     return [
       ...new Set(
         this.messages
-          .filter((message) => message.to_device === deviceId && message.created_at >= cutoff && !message.read)
+          .filter((message) => message.to_device === deviceId && message.created_at >= cutoff && !this.isRead(message))
           .map((message) => message.to_agent),
       ),
     ];
   }
 
-  acknowledge(record: MessageRecord, _now: string): MessageRecord {
-    const stored = this.messages.find((message) => message.id === record.id);
-    if (stored) stored.read = true;
-    return { ...record, read: true };
+  acknowledge(record: MessageRecord): MessageRecord {
+    const key = `${record.to_device}/${record.to_agent}`;
+    this.positions.set(key, Math.max(this.positions.get(key) ?? 0, record.seq ?? 0));
+    return this.getMessage(record.id) ?? { ...record, read: true };
   }
 
   deleteExpired(cutoff: string, limit: number): number {

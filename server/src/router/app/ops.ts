@@ -297,6 +297,8 @@ function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
   if (!found.ok) return fail(found);
   const allowed = checkAcknowledge(found.record, ctx.caller);
   if (!allowed.ok) return fail(allowed);
-  const record = found.record.read ? found.record : ctx.store.acknowledge(found.record, ctx.now);
+  // The recipient's read position moves up to this message: it and every
+  // earlier message of the inbox are read. It never moves back.
+  const record = found.record.read ? found.record : ctx.store.acknowledge(found.record);
   return ok({ message_id: record.id, read: record.read });
 }
