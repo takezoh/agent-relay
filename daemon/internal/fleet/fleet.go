@@ -19,6 +19,10 @@ type Target struct {
 	// server (loopback for this computer, the sandbox name for a VM). It is
 	// required, so a registration never falls back to a guessed address.
 	ToolHost string
+	// ToolRelayd, when set, is relayd's path where this executor's bots run:
+	// they get the tool as `<ToolRelayd> mcp-stdio --url <endpoint>` instead of
+	// the endpoint itself (orca.StdioToolSource).
+	ToolRelayd string
 }
 
 // Fleet is the side-effect layer. It implements relay.OrcaPort, so the engine
@@ -172,7 +176,16 @@ func (f *Fleet) EnsureTool(ctx context.Context, bot orca.Bot, urlFor func(host s
 	if target == nil {
 		return fmt.Errorf("fleet: executor %s vanished", route.Target)
 	}
-	return target.Cli.EnsureTool(ctx, bot.Name, urlFor(target.ToolHost))
+	return target.Cli.EnsureTool(ctx, bot.Name, toolSource(*target, urlFor(target.ToolHost)))
+}
+
+// toolSource is what a bot of target is given: the endpoint, or the stdio relay
+// command around it. An empty endpoint stays empty, so EnsureTool refuses it.
+func toolSource(target Target, endpoint string) string {
+	if target.ToolRelayd == "" || endpoint == "" {
+		return endpoint
+	}
+	return orca.StdioToolSource(target.ToolRelayd, endpoint)
 }
 
 // Table returns the last routing decision (empty before the first Refresh).

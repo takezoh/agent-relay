@@ -26,6 +26,12 @@ type Target struct {
 	Orca string `json:"orca,omitempty"`
 	// Hops is the chain of executors, outermost first.
 	Hops []Hop `json:"hops,omitempty"`
+	// Relayd is relayd's absolute path where the command ends (inside the VM
+	// for an sbx chain). When set, this executor's bots get the tool as the
+	// command `<relayd> mcp-stdio --url <endpoint>` instead of the endpoint URL:
+	// Orca refuses a plain-http URL that is not on localhost, which is how a
+	// VM's bots reach this computer.
+	Relayd string `json:"relayd,omitempty"`
 }
 
 // Hop is one step of a chain. Kind "sbx" sets VM. Unknown keys (such as a
@@ -40,6 +46,10 @@ type Hop struct {
 var safeWord = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._@:-]*$`)
 
 var targetName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// relaydPath is an absolute POSIX path that Orca's command parser reads as one
+// word and shows back unchanged: no spaces, quotes, escapes or shell syntax.
+var relaydPath = regexp.MustCompile(`^/[A-Za-z0-9._+/-]+$`)
 
 // LoadTargets reads and validates the targets file.
 func LoadTargets(path string) ([]Target, error) {
@@ -82,6 +92,9 @@ func ParseTargets(raw []byte) ([]Target, error) {
 		seen[name] = true
 		if strings.TrimSpace(t.Orca) != t.Orca {
 			problems = append(problems, fmt.Errorf("target %q: orca has leading or trailing spaces", name))
+		}
+		if t.Relayd != "" && !relaydPath.MatchString(t.Relayd) {
+			problems = append(problems, fmt.Errorf("target %q: relayd %q must be an absolute path of letters, digits, '.', '_', '+', '-' and '/'", name, t.Relayd))
 		}
 		for j, h := range t.Hops {
 			if err := validateHop(h); err != nil {

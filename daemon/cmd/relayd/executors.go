@@ -39,6 +39,9 @@ func buildFleet(specs []config.Target, localBin string, tune func(*orca.OrcaCliA
 			Name:     spec.Name,
 			Cli:      newExecutorCLI(spec, localBin, tune),
 			ToolHost: toolHostOf(spec.Hops),
+			// The VM's relayd, when the targets file names it: its bots get the
+			// stdio relay command, which Orca accepts where the URL is refused.
+			ToolRelayd: spec.Relayd,
 		})
 	}
 	return fleet.New(targets, logf)

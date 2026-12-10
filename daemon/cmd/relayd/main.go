@@ -47,6 +47,8 @@ func run(args []string) error {
 		return inventoryCommand(args[1:])
 	case "doctor":
 		return doctorCommand(args[1:])
+	case "mcp-stdio":
+		return mcpStdioCommand(args[1:])
 	case "version", "--version", "-version":
 		fmt.Println(Version)
 		return nil
@@ -66,6 +68,7 @@ commands:
   run         connect to the Worker and serve the local MCP tool
   inventory   print the bots from "orca bot list --json"
   doctor      check configuration and Orca CLI connectivity
+  mcp-stdio   relay a bot's stdio MCP to the local MCP server (registered by run)
   version     print the daemon version
 
 run "relayd <command> -h" for the flags of a command.

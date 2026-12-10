@@ -7,10 +7,22 @@ import (
 )
 
 // OwnTool is one of a bot's own tools from `orca bot tools --bot <name> --json`.
-// Only the fields the decision needs are read.
+// Only the fields the decision needs are read. URL is what the tool was added
+// from: its URL, or for a command its program and arguments joined by spaces
+// (Orca's "detail").
 type OwnTool struct {
 	Name string
 	URL  string
+}
+
+// StdioToolSource is the command registered instead of toolURL when the bot is
+// given the tool through `relayd mcp-stdio` (see daemon/internal/mcpbridge):
+// relayd is the daemon's path where the bot runs. Orca stores a command as its
+// program and arguments and shows them joined by spaces, so a relayd path with
+// no spaces or quotes (config.ParseTargets checks it) reads back as this same
+// string and PlanTool can compare it.
+func StdioToolSource(relayd, toolURL string) string {
+	return relayd + " mcp-stdio --url " + toolURL
 }
 
 // ToolAction is what EnsureTool must do for one bot.
@@ -77,6 +89,7 @@ func ParseOwnTools(stdout []byte) ([]OwnTool, error) {
 			Name     string `json:"name"`
 			URL      string `json:"url"`
 			Endpoint string `json:"endpoint"`
+			Detail   string `json:"detail"`
 		} `json:"own"`
 	}
 	if err := envelope.ResultOf(&result); err != nil {
@@ -87,6 +100,11 @@ func ParseOwnTools(stdout []byte) ([]OwnTool, error) {
 		url := strings.TrimSpace(row.URL)
 		if url == "" {
 			url = strings.TrimSpace(row.Endpoint)
+		}
+		if url == "" {
+			// Orca 1.4.286 reports neither field: its "detail" is the URL, or the
+			// command and its arguments joined by spaces.
+			url = strings.TrimSpace(row.Detail)
 		}
 		own = append(own, OwnTool{Name: strings.TrimSpace(row.Name), URL: url})
 	}

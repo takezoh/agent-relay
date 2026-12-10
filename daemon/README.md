@@ -13,17 +13,19 @@ go.mod at repository root   github.com/takezoh/agent-relay, Go 1.26
 adapters/orca/              OrcaCliAdapter: environment cleanup, --from, --on resolution, --retry-request, failure classification
 protocol/                   The contract, embedded for Go (version, tools.json)
 daemon/
-  cmd/relayd/main.go        Subcommands: run / inventory / doctor / version
+  cmd/relayd/main.go        Subcommands: run / inventory / doctor / mcp-stdio / version
   cmd/relayd/run.go         Wiring: config → agent tokens → Local MCP → tool registrar → relay loop
   cmd/relayd/tools.go       Tool registration per bot; declares only the bots registered
   cmd/relayd/executors.go   Builds the Orca executors (this computer, sbx VMs)
   cmd/relayd/inventory.go   Displays the bots of every executor
   cmd/relayd/doctor.go      Checks configuration and CLI connectivity without sending
+  cmd/relayd/mcpstdio.go    mcp-stdio: a bot's stdio MCP relayed to its Local MCP endpoint
   internal/config/          Reads and validates configuration. Secret values stay out of output.
   internal/wss/             Long-running WebSocket client with reconnection and heartbeats
   internal/relay/           The loop: hello, notify, agent_call / agent_result, hand-over worker, ports
   internal/handoff/         Pure hand-over rules: the in-order pass, the notify queue, the Orca mail format
   internal/localmcp/        Streamable HTTP MCP server on loopback, one token per bot
+  internal/mcpbridge/       Pure JSON-RPC relay between two MCP connections (used by mcp-stdio)
   internal/device/          Bot snapshot with TTL, resolution at hand-over, Agent declaration
   internal/fleet/           Bots across several Orca executors
   internal/wire/            Frame types defined by the protocol/ contract
@@ -72,9 +74,21 @@ Set `--orca-targets` to a JSON file that names where the Orca CLI runs on this c
 
 List only the executors this computer has. The example has both kinds; on a computer where Orca runs only inside sandbox VMs (no `orca` command on the computer itself), leave out the `local` target, or every bot list through it fails. `relayd doctor` checks each executor's program first and says so: a missing `orca` for the `local` target, or a missing `sbx`. When no target is local, doctor does not require this computer's Orca CLI.
 
-The daemon lists every executor's bots with `orca bot list --json`, sends to each bot through the executor whose Orca holds it directly (never with `--on`), and registers the tool per executor: a local bot gets `http://127.0.0.1:<port>/t/<token>/mcp`, and a bot in a sandbox VM gets `http://host.docker.internal:<port>/t/<token>/mcp`. A bot that no executor holds directly is left out and is shown by `relayd inventory --targets …` with the reason.
+The daemon lists every executor's bots with `orca bot list --json`, sends to each bot through the executor whose Orca holds it directly (never with `--on`), and registers the tool per executor: a local bot gets `http://127.0.0.1:<port>/t/<token>/mcp`, and a bot in a sandbox VM gets `http://host.docker.internal:<port>/t/<token>/mcp`, or the command below when its executor sets `"relayd"`. A bot that no executor holds directly is left out and is shown by `relayd inventory --targets …` with the reason.
 
 Each executor's read is independent. Bots of every executor that answers are published, even when another executor fails. An executor whose Orca is not running (`runtime_unavailable`) holds no Bots and is logged as `info: executor <name>: no Orca is running there …`. A failing executor is logged as `error: executor <name>: bot list failed: orca bot list exited <exit status>[ (<JSON error code>)]: <message>`, where the message is the CLI's own JSON error or its first stderr line. Only when no executor answers does `hello` fall back to the cached bot list, or to an empty one.
+
+### Bots in a sandbox VM: the stdio relay
+
+Orca (measured with 1.4.286) refuses to register an MCP server URL that is plain `http` on a host other than `localhost`, `127.0.0.1` or `[::1]`: `orca bot tools add http://host.docker.internal:…` fails with "This app isn’t supported yet." before it connects. It runs no such check on a command. So an sbx executor names relayd's absolute path inside the VM as `"relayd"`, and each of its bots gets the command
+
+```
+<relayd> mcp-stdio --url http://host.docker.internal:<port>/t/<token>/mcp
+```
+
+`relayd mcp-stdio` is an MCP server on stdio that relays every JSON-RPC message, unchanged, to the bot's Local MCP endpoint over Streamable HTTP, and every answer back. It holds no state and needs no configuration besides `--url`. When the endpoint cannot take a request (the daemon is down, or the token is not declared), the bot gets a JSON-RPC error for that request and the relay ends. It never prints the token: errors show the endpoint as `/t/<token>/mcp`. The token is in the registered command, as it was in the registered URL.
+
+The VM needs its own relayd binary at that path (it runs only `mcp-stdio` there). `"relayd"` must be an absolute path of letters, digits, `.`, `_`, `+`, `-` and `/`, so Orca's command parser keeps it as one word and `orca bot tools --json` shows the command back unchanged (its `detail`); that lets relayd see that a registration is already right and leave it alone. Without `"relayd"`, the executor's bots get the URL as before.
 
 ### Bots on another Orca server
 

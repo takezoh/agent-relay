@@ -270,6 +270,35 @@ func TestEnsureToolUsesTheExecutorsOwnToolHost(t *testing.T) {
 	}
 }
 
+// An executor with a relayd path gives its bots the stdio relay command around
+// the endpoint (Orca refuses the plain-http URL there); the others keep the URL.
+func TestEnsureToolGivesTheStdioCommandWhereTheExecutorNamesRelayd(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON(bot(developerID, "Developer", ""))}
+	f, err := New([]Target{
+		{Name: "local", Cli: cli(local), ToolHost: toolHostFor("local")},
+		{Name: "sbx", Cli: cli(sbx), ToolHost: toolHostFor("sbx"), ToolRelayd: "/home/agent/.local/lib/agent-relay/relayd"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := f.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	for _, b := range []orca.Bot{{ID: developerID, Name: "Developer"}, {ID: coachID, Name: "Wellness Coach"}} {
+		if err := f.EnsureTool(context.Background(), b, urlFor); err != nil {
+			t.Fatalf("EnsureTool %s: %v", b.Name, err)
+		}
+	}
+	want := "/home/agent/.local/lib/agent-relay/relayd mcp-stdio --url http://host.docker.internal:8765/t/x/mcp"
+	if !hasAddWith(sbx.all(), want) {
+		t.Fatalf("sbx bot must get the stdio command %q: %q", want, sbx.all())
+	}
+	if !hasAddWith(local.all(), "http://127.0.0.1:8765/t/x/mcp") {
+		t.Fatalf("local bot must keep the loopback endpoint: %q", local.all())
+	}
+}
+
 func hasAddWith(calls [][]string, url string) bool {
 	for _, c := range calls {
 		if len(c) >= 3 && c[1] == "tools" && c[2] == "add" && slices.Contains(c, url) {

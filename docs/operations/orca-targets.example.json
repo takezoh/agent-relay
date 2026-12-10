@@ -1,8 +1,11 @@
 {
   "targets": [
     { "name": "local" },
-    { "name": "sbx", "hops": [
+    { "name": "sbx",
+      "orca": "/home/agent/.orca/cli/bin/orca",
+      "relayd": "/home/agent/.local/lib/agent-relay/relayd",
+      "hops": [
         { "kind": "sbx", "vm": "orca" }
-    ] }
+      ] }
   ]
 }

@@ -99,7 +99,7 @@ For daemon configuration, continuous operation and secret storage, see `daemon/R
 
 ### Sandbox VMs reaching the Local MCP server
 
-A bot inside a sandbox VM calls the Local MCP server through `host.docker.internal`. The sbx docs say the sandbox proxy forwards that name to the host's `localhost`, so the server stays on `127.0.0.1` and is not exposed to the network. Two requirements follow:
+A bot inside a sandbox VM calls the Local MCP server through `host.docker.internal`, through `relayd mcp-stdio` inside the VM when its executor names the VM's relayd (Orca refuses a plain-http URL that is not on localhost; see `daemon/README.md`, "the stdio relay"). The sbx docs say the sandbox proxy forwards that name to the host's `localhost`, so the server stays on `127.0.0.1` and is not exposed to the network. Two requirements follow:
 
 - The sbx network policy must allow the MCP port on the host, for example `sbx policy allow network localhost:8765`. The default policy blocks localhost.
 - Measured from inside the `orca.sbx` VM on the Linux host (read-only checks): `host.docker.internal` resolves to `fe80::1`, and `http://host.docker.internal:18653/` reaches a host service and returns its HTTP answer. The raw gateway address `172.17.0.0` is not routable (the proxy returns 502 "no route to host"), so the name must be used.

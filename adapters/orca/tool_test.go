@@ -72,6 +72,30 @@ func TestParseOwnToolsReadsOnlyOwnTools(t *testing.T) {
 	}
 }
 
+// Orca 1.4.286 reports a tool's source as "detail": the URL, or the command and
+// its arguments joined by spaces (measured with `orca bot tools --json`).
+func TestParseOwnToolsReadsOrcasDetail(t *testing.T) {
+	command := StdioToolSource("/home/agent/.local/lib/agent-relay/relayd", "http://host.docker.internal:8765/t/a/mcp")
+	raw := []byte(`{"ok":true,"result":{"own":[{"name":"agent_relay","detail":"` + command + `","remote":false}]}}`)
+	own, err := ParseOwnTools(raw)
+	if err != nil {
+		t.Fatalf("ParseOwnTools: %v", err)
+	}
+	if len(own) != 1 || own[0] != (OwnTool{Name: "agent_relay", URL: command}) {
+		t.Fatalf("own = %+v", own)
+	}
+	if PlanTool(own, "agent_relay", command) != ToolKeep {
+		t.Fatal("the registered command must read back as the same source, so it is kept")
+	}
+}
+
+func TestStdioToolSource(t *testing.T) {
+	got := StdioToolSource("/opt/relayd", "http://host.docker.internal:8765/t/a/mcp")
+	if got != "/opt/relayd mcp-stdio --url http://host.docker.internal:8765/t/a/mcp" {
+		t.Fatalf("StdioToolSource = %q", got)
+	}
+}
+
 func TestParseOwnToolsRefusalIsError(t *testing.T) {
 	_, err := ParseOwnTools([]byte(`{"ok":false,"error":{"code":"invalid_argument","message":"Name the bot with --bot"}}`))
 	if err == nil || !strings.Contains(err.Error(), "Name the bot") {
