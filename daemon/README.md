@@ -83,12 +83,14 @@ Each executor's read is independent. Bots of every executor that answers are pub
 Orca (measured with 1.4.286) refuses to register an MCP server URL that is plain `http` on a host other than `localhost`, `127.0.0.1` or `[::1]`: `orca bot tools add http://host.docker.internal:…` fails with "This app isn’t supported yet." before it connects. It runs no such check on a command. So an sbx executor names relayd's absolute path inside the VM as `"relayd"`, and each of its bots gets the command
 
 ```
-<relayd> mcp-stdio --url http://host.docker.internal:<port>/t/<token>/mcp
+AGENT_RELAY_MCP_TOKEN=<token> <relayd> mcp-stdio --url http://host.docker.internal:<port>/mcp --token-sha256 <fingerprint>
 ```
 
-`relayd mcp-stdio` is an MCP server on stdio that relays every JSON-RPC message, unchanged, to the bot's Local MCP endpoint over Streamable HTTP, and every answer back. It holds no state and needs no configuration besides `--url`. When the endpoint cannot take a request (the daemon is down, or the token is not declared), the bot gets a JSON-RPC error for that request and the relay ends. It never prints the token: errors show the endpoint as `/t/<token>/mcp`. The token is in the registered command, as it was in the registered URL.
+`relayd mcp-stdio` is an MCP server on stdio that relays every JSON-RPC message, unchanged, to the bot's Local MCP endpoint over Streamable HTTP, and every answer back. It holds no state. When the endpoint cannot take a request (the daemon is down, or the token is not declared), the bot gets a JSON-RPC error for that request and the relay ends. It never prints the token: errors show the endpoint as `/t/<token>/mcp`.
 
-The VM needs its own relayd binary at that path (it runs only `mcp-stdio` there). `"relayd"` must be an absolute path of letters, digits, `.`, `_`, `+`, `-` and `/`, so Orca's command parser keeps it as one word and `orca bot tools --json` shows the command back unchanged (its `detail`); that lets relayd see that a registration is already right and leave it alone. Without `"relayd"`, the executor's bots get the URL as before.
+The token is in the tool's environment, not in its arguments. Orca keeps a command source's leading `KEY=VALUE` words as the tool's environment and shows a command tool as its program and arguments only, so the token does not appear in `orca bot tools` lists or detail. The arguments carry the endpoint without the token and `--token-sha256`, the first 16 hex digits of the token's SHA-256. `mcp-stdio` refuses to start when the two disagree, and a new token changes what Orca shows, so relayd replaces the registration. A registration written before this, with `--url …/t/<token>/mcp`, still works, and relayd replaces it with the environment form at its next bot snapshot because Orca shows something else.
+
+The VM needs its own relayd binary at that path (it runs only `mcp-stdio` there). `"relayd"` must be an absolute path of letters, digits, `.`, `_`, `+`, `-` and `/`, so Orca's command parser keeps it as one word and `orca bot tools --json` shows the command back unchanged (its `detail`, without the environment); relayd compares that with the command it would register and leaves a registration that is already right alone. Without `"relayd"`, the executor's bots get the URL as before.
 
 ### Bots on another Orca server
 

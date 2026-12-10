@@ -73,26 +73,41 @@ func TestParseOwnToolsReadsOnlyOwnTools(t *testing.T) {
 }
 
 // Orca 1.4.286 reports a tool's source as "detail": the URL, or the command and
-// its arguments joined by spaces (measured with `orca bot tools --json`).
+// its arguments joined by spaces (measured with `orca bot tools --json`). The
+// leading environment assignment is not part of it.
 func TestParseOwnToolsReadsOrcasDetail(t *testing.T) {
 	command := StdioToolSource("/home/agent/.local/lib/agent-relay/relayd", "http://host.docker.internal:8765/t/a/mcp")
-	raw := []byte(`{"ok":true,"result":{"own":[{"name":"agent_relay","detail":"` + command + `","remote":false}]}}`)
+	shown := ShownSource(command)
+	raw := []byte(`{"ok":true,"result":{"own":[{"name":"agent_relay","detail":"` + shown + `","remote":false}]}}`)
 	own, err := ParseOwnTools(raw)
 	if err != nil {
 		t.Fatalf("ParseOwnTools: %v", err)
 	}
-	if len(own) != 1 || own[0] != (OwnTool{Name: "agent_relay", URL: command}) {
+	if len(own) != 1 || own[0] != (OwnTool{Name: "agent_relay", URL: shown}) {
 		t.Fatalf("own = %+v", own)
 	}
 	if PlanTool(own, "agent_relay", command) != ToolKeep {
-		t.Fatal("the registered command must read back as the same source, so it is kept")
+		t.Fatal("the registered command must read back as what Orca shows, so it is kept")
+	}
+	other := StdioToolSource("/home/agent/.local/lib/agent-relay/relayd", "http://host.docker.internal:8765/t/b/mcp")
+	if PlanTool(own, "agent_relay", other) != ToolReplace {
+		t.Fatal("a new token must change what Orca shows, so the registration is replaced")
 	}
 }
 
+// The token moves from the arguments into the environment; the arguments keep
+// the endpoint without it and the token's fingerprint.
 func TestStdioToolSource(t *testing.T) {
-	got := StdioToolSource("/opt/relayd", "http://host.docker.internal:8765/t/a/mcp")
-	if got != "/opt/relayd mcp-stdio --url http://host.docker.internal:8765/t/a/mcp" {
-		t.Fatalf("StdioToolSource = %q", got)
+	got := StdioToolSource("/opt/relayd", "http://host.docker.internal:8765/t/tok-1234/mcp")
+	want := "AGENT_RELAY_MCP_TOKEN=tok-1234 /opt/relayd mcp-stdio --url http://host.docker.internal:8765/mcp --token-sha256 " + TokenFingerprint("tok-1234")
+	if got != want {
+		t.Fatalf("StdioToolSource = %q, want %q", got, want)
+	}
+	if shown := ShownSource(got); strings.Contains(shown, "tok-1234") || !strings.HasPrefix(shown, "/opt/relayd mcp-stdio") {
+		t.Fatalf("Orca would show %q", shown)
+	}
+	if ShownSource("http://127.0.0.1:8765/t/a/mcp?x=1") != "http://127.0.0.1:8765/t/a/mcp?x=1" {
+		t.Fatal("a URL is shown as is")
 	}
 }
 

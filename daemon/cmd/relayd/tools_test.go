@@ -207,6 +207,40 @@ func TestDeclareReplacesAStaleRegistrationWhenTheListFails(t *testing.T) {
 	}
 }
 
+// A VM bot gets `relayd mcp-stdio` with its token in the environment. A restart
+// with the same token keeps the registration (Orca shows the same command and
+// arguments), and a new token replaces it.
+func TestDeclareRegistersAVMBotThroughMCPStdio(t *testing.T) {
+	const relaydInVM = "/home/agent/.local/lib/agent-relay/relayd"
+	o := fake.NewOrca("")
+	o.ProbeTools = true // orcad probes URL sources only
+	bots := []orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}}
+	register := func(tokens *localmcp.Tokens) []wire.Agent {
+		cli := o.CLI()
+		reg := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
+			return cli.EnsureTool(ctx, bot.Name, orca.StdioToolSource(relaydInVM, urlFor("host.docker.internal")))
+		}, toolURLFor(tokens), tokens, "agent_relay", true, nil)
+		return reg.Declare(context.Background(), bots)
+	}
+
+	tokens, _ := localmcp.OpenTokens("")
+	if got := register(tokens); len(got) != 1 {
+		t.Fatalf("the VM bot must be declared: %v", got)
+	}
+	token, _ := tokens.Token(fake.DeveloperBotID)
+	if got := o.ToolURL("Developer", "agent_relay"); !strings.HasPrefix(got, "AGENT_RELAY_MCP_TOKEN="+token+" "+relaydInVM+" mcp-stdio --url http://host.docker.internal:8765/mcp --token-sha256 ") {
+		t.Fatalf("registered source = %q", got)
+	}
+	adds := o.ToolAdds()
+	if got := register(tokens); len(got) != 1 || o.ToolAdds() != adds {
+		t.Fatalf("a restart with the same token must keep the registration: adds %d -> %d", adds, o.ToolAdds())
+	}
+	fresh, _ := localmcp.OpenTokens("") // the token file was lost: new tokens
+	if got := register(fresh); len(got) != 1 || o.ToolRemoves() != 1 {
+		t.Fatalf("a new token must replace the registration: removes %d", o.ToolRemoves())
+	}
+}
+
 // A bot that left the snapshot is no longer declared, and its token stops
 // resolving; it keeps the token for when it comes back.
 func TestDeclareWithdrawsABotThatLeftTheSnapshot(t *testing.T) {

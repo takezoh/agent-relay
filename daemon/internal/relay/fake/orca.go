@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -276,7 +277,7 @@ func (o *Orca) toolsAdd(args []string) orca.Result {
 	o.mu.Lock()
 	probe := o.ProbeTools
 	o.mu.Unlock()
-	if probe {
+	if probe && isURLSource(url) { // orcad probes URL sources only, not commands
 		if refusal := probeTool(url); refusal != "" {
 			return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", refusal)}
 		}
@@ -306,10 +307,12 @@ func (o *Orca) toolsList(bot string) orca.Result {
 		return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", "Claude Code tool check is still closing. Try again once it stops.")}
 	}
 	own := []map[string]any{}
-	for key, url := range o.tools {
+	for key, source := range o.tools {
 		b, name, ok := strings.Cut(key, "/")
 		if ok && b == bot {
-			own = append(own, map[string]any{"name": name, "url": url})
+			// orcad shows `detail`: the URL, or the command and its arguments
+			// without the leading KEY=VALUE words, which become the tool's env.
+			own = append(own, map[string]any{"name": name, "detail": orca.ShownSource(source)})
 		}
 	}
 	return okJSON(map[string]any{"own": own, "inherited": []any{}})
@@ -431,3 +434,9 @@ func (o *Orca) SetTool(bot, name, url string) {
 	defer o.mu.Unlock()
 	o.tools[bot+"/"+name] = url
 }
+
+// urlSource is how orcad (BYs) tells a URL source from a command: a scheme at
+// the start of the source.
+var urlSource = regexp.MustCompile(`(?i)^(https?:|[a-z][a-z0-9+.-]*://)`)
+
+func isURLSource(source string) bool { return urlSource.MatchString(strings.TrimSpace(source)) }

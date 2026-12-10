@@ -290,7 +290,10 @@ func TestEnsureToolGivesTheStdioCommandWhereTheExecutorNamesRelayd(t *testing.T)
 			t.Fatalf("EnsureTool %s: %v", b.Name, err)
 		}
 	}
-	want := "/home/agent/.local/lib/agent-relay/relayd mcp-stdio --url http://host.docker.internal:8765/t/x/mcp"
+	want := orca.StdioToolSource("/home/agent/.local/lib/agent-relay/relayd", "http://host.docker.internal:8765/t/x/mcp")
+	if !strings.HasPrefix(want, "AGENT_RELAY_MCP_TOKEN=x /home/agent/.local/lib/agent-relay/relayd mcp-stdio --url http://host.docker.internal:8765/mcp ") {
+		t.Fatalf("source = %q", want)
+	}
 	if !hasAddWith(sbx.all(), want) {
 		t.Fatalf("sbx bot must get the stdio command %q: %q", want, sbx.all())
 	}
