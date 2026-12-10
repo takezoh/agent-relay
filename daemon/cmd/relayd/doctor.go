@@ -112,7 +112,18 @@ func doctorCommand(args []string) error {
 	ctx, cancel := context.WithTimeout(base, doctorBudget)
 	defer cancel()
 
-	if path, err := exec.LookPath(bin); err != nil {
+	// With a targets file, this computer's Orca CLI is used only by a local
+	// executor. A computer where Orca runs only inside sandbox VMs has none, and
+	// its missing `orca` is not a problem.
+	var specs []config.Target
+	var specsErr error
+	if cfgErr == nil && cfg.OrcaTargetsPath != "" {
+		specs, specsErr = config.LoadTargets(cfg.OrcaTargetsPath)
+	}
+
+	if specsErr == nil && len(specs) > 0 && !hasLocalExecutor(specs) {
+		record("orca CLI", true, "not used here: the targets file has no local executor (each executor is checked below)")
+	} else if path, err := exec.LookPath(bin); err != nil {
 		record("orca CLI", false, fmt.Sprintf("%q is not executable: %v", bin, err))
 	} else {
 		cli := orca.New(path)
@@ -145,10 +156,10 @@ func doctorCommand(args []string) error {
 	}
 
 	if cfgErr == nil && cfg.OrcaTargetsPath != "" {
-		if specs, err := config.LoadTargets(cfg.OrcaTargetsPath); err != nil {
-			record("executors file", false, err.Error())
+		if specsErr != nil {
+			record("executors file", false, specsErr.Error())
 		} else {
-			doctorExecutors(ctx, specs, cfg.OrcaBin, cfg, record)
+			doctorExecutors(ctx, specs, cfg.OrcaBin, cfg, exec.LookPath, record)
 		}
 	}
 

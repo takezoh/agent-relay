@@ -87,19 +87,62 @@ func hopsOf(specs []config.Hop) []orca.Hop {
 }
 
 // doctorExecutors checks each executor with one bot list, through its hops.
+// First it looks for the program the executor starts on this computer, so a
+// missing one is reported as such and not as a failed bot list.
 func doctorExecutors(ctx context.Context, specs []config.Target, localBin string, cfg config.Config,
-	record func(name string, ok bool, detail string)) {
+	lookPath func(string) (string, error), record func(name string, ok bool, detail string)) {
 
 	for _, spec := range specs {
+		name := "executor " + spec.Name
+		program := executorProgram(spec, localBin)
+		if _, err := lookPath(program); err != nil {
+			record(name, false, missingProgram(spec, program, err))
+			continue
+		}
 		cli := newExecutorCLI(spec, localBin, func(c *orca.OrcaCliAdapter) { configureCLI(c, cfg, false) })
 		bots, err := cli.BotList(ctx)
-		name := "executor " + spec.Name
 		if err != nil {
 			record(name, false, fmt.Sprintf("bot list: %v", err))
 			continue
 		}
 		record(name, true, fmt.Sprintf("%d bots listed directly (%s)", len(bots), describeHops(spec.Hops)))
 	}
+}
+
+// executorProgram is the program an executor starts on this computer: sbx for a
+// chain through a sandbox VM, the Orca CLI itself for the local executor.
+func executorProgram(spec config.Target, localBin string) string {
+	if len(spec.Hops) > 0 {
+		return "sbx"
+	}
+	if bin := strings.TrimSpace(spec.Orca); bin != "" {
+		return bin
+	}
+	if bin := strings.TrimSpace(localBin); bin != "" {
+		return bin
+	}
+	return "orca"
+}
+
+// hasLocalExecutor reports whether an executor runs this computer's Orca CLI.
+func hasLocalExecutor(specs []config.Target) bool {
+	for _, spec := range specs {
+		if len(spec.Hops) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// missingProgram says what to do when an executor's program is not on this
+// computer. For the local executor that usually means Orca runs only inside
+// sandbox VMs here, so the local target does not belong in the file.
+func missingProgram(spec config.Target, program string, err error) string {
+	if len(spec.Hops) > 0 {
+		return fmt.Sprintf("%s is not on this computer (%v); this executor runs Orca through %s", program, err, describeHops(spec.Hops))
+	}
+	return fmt.Sprintf("%q is not on this computer (%v). If Orca runs only inside sandbox VMs here, remove the %q executor from the targets file; otherwise point --orca (%s) at the Orca CLI",
+		program, err, spec.Name, config.EnvOrcaBin)
 }
 
 // describeHops renders a chain for diagnostics, without any secret in it.

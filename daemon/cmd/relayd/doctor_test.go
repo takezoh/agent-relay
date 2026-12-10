@@ -142,3 +142,30 @@ sleep 30
 		t.Fatalf("doctor must show the fixed timeout sentence:\n%s", out)
 	}
 }
+
+// With a targets file that has no local executor, this computer's Orca CLI is
+// not used, so a computer without `orca` (Orca runs only in sandbox VMs) does not
+// fail that check. The sbx executor is still checked, and sbx is missing here.
+func TestDoctorSkipsTheLocalCLIWhenNoExecutorUsesIt(t *testing.T) {
+	doctorEnv(t, "orca-not-on-this-computer")
+	t.Setenv("PATH", t.TempDir())
+	targets := filepath.Join(t.TempDir(), "targets.json")
+	if err := os.WriteFile(targets, []byte(`{"targets":[{"name":"sbx","hops":[{"kind":"sbx","vm":"orca"}]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_RELAY_ORCA_TARGETS", targets)
+
+	out, err := captureStdout(t, func() error { return doctorCommand(nil) })
+	if err == nil {
+		t.Fatalf("the missing sbx must fail doctor:\n%s", out)
+	}
+	if !strings.Contains(out, "ok\torca CLI\tnot used here") {
+		t.Fatalf("the local CLI check must say it is not used:\n%s", out)
+	}
+	if !strings.Contains(out, "FAIL\texecutor sbx\tsbx is not on this computer") {
+		t.Fatalf("the sbx executor must be reported missing:\n%s", out)
+	}
+	if strings.Contains(out, "bot list") {
+		t.Fatalf("no bot list may run for the unused local CLI:\n%s", out)
+	}
+}

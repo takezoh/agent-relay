@@ -68,7 +68,9 @@ Set `ORCA_BIN` or `--orca` to the Orca CLI executable. The desktop executable, s
 
 ### Executors
 
-Set `--orca-targets` to a JSON file that names where the Orca CLI runs on this computer. Each executor is a chain of hops: an empty chain is this computer's Orca, and `{"kind": "sbx", "vm": …}` runs `sbx exec -i <vm> <orca> …` inside a sandbox VM on this computer. sbx v0.54.1 has no `--no-progress` flag, so none is passed. The VM's `PATH` does not hold the Orca CLI, so an sbx executor sets `"orca"` to the CLI's absolute path inside the VM (for example `/home/agent/.orca/cli/bin/orca`). Every computer runs one relayd that connects to the relay directly; no executor crosses to another computer. See `docs/operations/orca-targets.example.json`.
+Set `--orca-targets` to a JSON file that names where the Orca CLI runs on this computer. Each executor is a chain of hops: an empty chain is this computer's Orca, and `{"kind": "sbx", "vm": …}` runs `sbx exec -i <vm> <orca> …` inside a sandbox VM on this computer. sbx v0.54.1 has no `--no-progress` flag, so none is passed. The VM's `PATH` does not hold the Orca CLI, so an sbx executor sets `"orca"` to the CLI's absolute path inside the VM (for example `/home/agent/.orca/cli/bin/orca`). Every computer runs one relayd that connects to the relay directly; no executor crosses to another computer. See `docs/operations/orca-targets.example.json`. Nothing replaces `--no-progress`: relayd passes no `-t`, and it reads Orca's JSON from stdout between the first `{` and the last `}`, so a line printed around it does not break parsing.
+
+List only the executors this computer has. The example has both kinds; on a computer where Orca runs only inside sandbox VMs (no `orca` command on the computer itself), leave out the `local` target, or every bot list through it fails. `relayd doctor` checks each executor's program first and says so: a missing `orca` for the `local` target, or a missing `sbx`. When no target is local, doctor does not require this computer's Orca CLI.
 
 The daemon lists every executor's bots with `orca bot list --json`, sends to each bot through the executor whose Orca holds it directly (never with `--on`), and registers the tool per executor: a local bot gets `http://127.0.0.1:<port>/t/<token>/mcp`, and a bot in a sandbox VM gets `http://host.docker.internal:<port>/t/<token>/mcp`. A bot that no executor holds directly is left out and is shown by `relayd inventory --targets …` with the reason.
 
@@ -100,7 +102,7 @@ go build -o relayd ./daemon/cmd/relayd
 ./relayd run --url wss://relay.example.com/device/ws --token-file ~/.config/agent-relay/token.json
 ```
 
-`doctor` reports every item even if an earlier one fails: configuration, state directory, Service Token, agent token file mode, Local MCP address, Orca CLI (`--version`), bot list, executors file and tool registration.
+`doctor` reports every item even if an earlier one fails: configuration, state directory, Service Token, agent token file mode, Local MCP address, Orca CLI (`--version`, skipped when no executor is local), bot list, executors file, each executor (its program, then one bot list) and tool registration.
 
 ### Reconnection and startup failures
 
