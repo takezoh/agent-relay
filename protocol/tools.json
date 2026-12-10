@@ -68,5 +68,35 @@
       "required": ["message_id"],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "get_device_tools",
+    "title": "Get a device's tools",
+    "description": "The tools a device offers, as that device defined them (each has a name, usually a description and an inputSchema; anything else is the device's own). Pass a device_id from list_agents (an Agent's device.device_id). A device that is reachable but not connected still shows its last list, with device.connected false. Call one of these tools with call_device_tool.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "device": { "type": "string", "description": "The device_id, as list_agents returns it in device.device_id." }
+      },
+      "required": ["device"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "call_device_tool",
+    "title": "Call a device's tool",
+    "description": "Call one tool of a device (see get_device_tools) and wait for its result. The result is what the device returned (content, structuredContent, isError); a tool that failed by itself reports isError in it. The call waits at most timeout_seconds. tool_timeout and tool_outcome_unknown mean the tool may have run: retry with the same request_id, which the device can use to answer a repeat without running the tool again. device_offline means the device is not connected right now.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "device": { "type": "string", "description": "The device_id, as list_agents returns it in device.device_id." },
+        "tool": { "type": "string", "description": "The tool's name, as get_device_tools returns it." },
+        "arguments": { "type": "object", "description": "The tool's arguments, matching its inputSchema (at most 64 KiB as JSON)." },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 120, "description": "How long to wait for the result (default 30)." },
+        "request_id": { "type": "string", "description": "Optional id (1-128 characters) for retrying a call whose outcome is unknown." }
+      },
+      "required": ["device", "tool"],
+      "additionalProperties": false
+    }
   }
 ]

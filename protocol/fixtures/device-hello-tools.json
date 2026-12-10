@@ -1,0 +1,29 @@
+{
+  "type": "hello",
+  "protocol": 2,
+  "observed_at": "2026-12-11T09:00:00Z",
+  "device": {
+    "name": "build-box",
+    "platform": "linux/amd64",
+    "version": "0.4.0"
+  },
+  "agents": [],
+  "tools": [
+    {
+      "name": "build_status",
+      "title": "Build status",
+      "description": "The latest CI result of a repository on this host.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
+        ]
+      }
+    }
+  ]
+}

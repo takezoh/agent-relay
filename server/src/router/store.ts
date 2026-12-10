@@ -13,6 +13,7 @@
  */
 
 import type { AgentDecl } from "../wire.js";
+import type { ToolDefinition } from "./core/tools.js";
 import type { AgentRef } from "./core/address.js";
 import type { MessageKind, MessageRecord } from "./core/messaging.js";
 
@@ -33,6 +34,15 @@ export interface AgentRow {
   name: string;
   description?: string;
   paused?: boolean;
+}
+
+/** A device's declared tools, as the router keeps them. */
+export interface DeviceToolsRow {
+  tools: ToolDefinition[];
+  /** When the router stored this list (router clock). */
+  updated_at: string;
+  /** Entries the checks dropped from the declaration. */
+  skipped: number;
 }
 
 export interface MessageQuery {
@@ -59,13 +69,18 @@ export interface StorePort {
   /** Insert or update; absent optional fields keep their stored value. */
   upsertDevice(row: Omit<DeviceRow, "agents_observed_at" | "agents_refresh_error">): void;
   touchDevice(deviceId: string, now: string): void;
-  /** Remove a device and its Agents. Messages stay (they expire on their own). */
+  /** Remove a device, its Agents and its tools. Messages stay (they expire on their own). */
   deleteDevice(deviceId: string): void;
 
   listAgents(deviceId: string): AgentRow[];
   /** Replace the device's Agent list and clear its refresh error. */
   replaceAgents(deviceId: string, agents: readonly AgentDecl[], observedAt: string): void;
   setAgentsRefreshError(deviceId: string, error: string): void;
+
+  /** The device's last declared tool list, or null if it never declared one. */
+  getDeviceTools(deviceId: string): DeviceToolsRow | null;
+  /** Replace the device's tool list (hello, tools_snapshot). */
+  replaceDeviceTools(deviceId: string, tools: readonly ToolDefinition[], skipped: number, now: string): void;
 
   /** Store a message; `duplicate` when its idempotency key is already used. */
   insertMessage(record: MessageRecord): { inserted: true; record: MessageRecord } | { inserted: false };
@@ -126,6 +141,12 @@ export const SCHEMA: readonly string[] = [
      last_seen TEXT NOT NULL,
      agents_observed_at TEXT,
      agents_refresh_error TEXT
+   )`,
+  `CREATE TABLE IF NOT EXISTS relay_device_tools (
+     device_id TEXT PRIMARY KEY,
+     tools TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     skipped INTEGER NOT NULL DEFAULT 0
    )`,
   `CREATE TABLE IF NOT EXISTS relay_agents (
      device_id TEXT NOT NULL,
@@ -254,6 +275,7 @@ export function createSqlStore(sql: SqlStorage): StorePort {
 
     deleteDevice(deviceId) {
       sql.exec(`DELETE FROM relay_agents WHERE device_id = ?`, deviceId);
+      sql.exec(`DELETE FROM relay_device_tools WHERE device_id = ?`, deviceId);
       sql.exec(`DELETE FROM relay_devices WHERE device_id = ?`, deviceId);
     },
 
@@ -294,6 +316,33 @@ export function createSqlStore(sql: SqlStorage): StorePort {
 
     setAgentsRefreshError(deviceId, error) {
       sql.exec(`UPDATE relay_devices SET agents_refresh_error = ? WHERE device_id = ?`, error, deviceId);
+    },
+
+    getDeviceTools(deviceId) {
+      const row = sql
+        .exec<SqlRow>(`SELECT tools, updated_at, skipped FROM relay_device_tools WHERE device_id = ?`, deviceId)
+        .toArray()[0];
+      if (!row) return null;
+      let tools: ToolDefinition[] = [];
+      try {
+        const parsed: unknown = JSON.parse(String(row.tools));
+        if (Array.isArray(parsed)) tools = parsed as ToolDefinition[];
+      } catch {
+        // a row this code wrote always parses; an unreadable one reads as no tools
+      }
+      return { tools, updated_at: String(row.updated_at), skipped: Number(row.skipped) };
+    },
+
+    replaceDeviceTools(deviceId, tools, skipped, now) {
+      sql.exec(
+        `INSERT INTO relay_device_tools (device_id, tools, updated_at, skipped) VALUES (?, ?, ?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET tools = excluded.tools, updated_at = excluded.updated_at,
+           skipped = excluded.skipped`,
+        deviceId,
+        JSON.stringify(tools),
+        now,
+        skipped,
+      );
     },
 
     insertMessage(record) {

@@ -7,6 +7,7 @@
  */
 
 import { isAgentId } from "./router/core/address.js";
+import { parseToolList, TOOL_NAME_PATTERN, type ToolDefinition } from "./router/core/tools.js";
 
 /** The revision this implementation speaks; protocol/version is its source. */
 export const PROTOCOL_VERSION = 2 as const;
@@ -18,6 +19,8 @@ export const AGENT_OPS = [
   "list_messages",
   "get_message",
   "acknowledge",
+  "get_device_tools",
+  "call_device_tool",
 ] as const;
 export type AgentOp = (typeof AGENT_OPS)[number];
 
@@ -48,8 +51,15 @@ export type DeviceFrame =
       agents: AgentDecl[];
       /** Agents dropped because they did not parse. */
       skipped_agents: number;
+      /** The device's tools; absent in a hello means none. */
+      tools?: ToolDefinition[];
+      /** Tools dropped by the checks (router/core/tools.ts). */
+      skipped_tools?: number;
     }
   | { type: "agents_snapshot"; observed_at: string; agents: AgentDecl[]; skipped_agents: number }
+  | { type: "tools_snapshot"; tools: ToolDefinition[]; skipped_tools: number }
+  | { type: "tool_result"; call_id: string; ok: true; result: Record<string, unknown> }
+  | { type: "tool_result"; call_id: string; ok: false; error: { code: string; message: string } }
   | { type: "agents_refresh_failed"; code: string; reason: string }
   | {
       type: "agent_call";
@@ -80,6 +90,17 @@ export type RouterFrame =
   | { type: "agents_refresh" }
   | { type: "agent_result"; call_id: string; ok: true; result: Record<string, unknown> }
   | { type: "agent_result"; call_id: string; ok: false; error: CallError }
+  | {
+      type: "tool_call";
+      call_id: string;
+      tool: string;
+      arguments: Record<string, unknown>;
+      /** The calling Agent's address, as the router verified it. */
+      caller: string;
+      /** Time left for the call; relative, so the device's clock does not matter. */
+      timeout_ms: number;
+      request_id?: string;
+    }
   | { type: "pong" }
   | { type: "error"; code: RouterErrorCode; message: string };
 
@@ -91,6 +112,11 @@ const MAX_CODE_LENGTH = 100;
 const MAX_NAME_LENGTH = 200;
 const MAX_DESCRIPTION_LENGTH = 1000;
 const CALL_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_TOOL_ERROR_MESSAGE_LENGTH = 1000;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 function fail<T>(code: string, message: string): ParseResult<T> {
   return { ok: false, code, message };
@@ -172,6 +198,7 @@ export function parseDeviceFrame(raw: unknown): ParseResult<DeviceFrame> {
         if (typeof record.version === "string") device.version = record.version.slice(0, MAX_NAME_LENGTH);
       }
       const { agents, skipped } = parseAgents(frame.agents);
+      const declaredTools = parseToolList(frame.tools);
       return {
         ok: true,
         frame: {
@@ -181,6 +208,42 @@ export function parseDeviceFrame(raw: unknown): ParseResult<DeviceFrame> {
           device,
           agents,
           skipped_agents: skipped,
+          // Kept absent when the device sent none, so the frame encodes back unchanged.
+          ...(frame.tools !== undefined ? { tools: declaredTools.tools, skipped_tools: declaredTools.skipped } : {}),
+        },
+      };
+    }
+
+    case "tools_snapshot": {
+      if (!Array.isArray(frame.tools)) return fail("bad_frame", "tools_snapshot needs a tools array.");
+      const { tools, skipped } = parseToolList(frame.tools);
+      return { ok: true, frame: { type: "tools_snapshot", tools, skipped_tools: skipped } };
+    }
+
+    case "tool_result": {
+      if (typeof frame.call_id !== "string" || !CALL_ID_PATTERN.test(frame.call_id)) {
+        return fail("bad_frame", "tool_result.call_id must be the tool_call's call_id.");
+      }
+      if (frame.ok === true) {
+        if (!isPlainObject(frame.result)) return fail("bad_frame", "tool_result.result must be an object.");
+        return { ok: true, frame: { type: "tool_result", call_id: frame.call_id, ok: true, result: frame.result } };
+      }
+      if (frame.ok !== false || !isPlainObject(frame.error) || typeof frame.error.code !== "string" || frame.error.code === "") {
+        return fail("bad_frame", "tool_result needs ok: true with a result, or ok: false with an error code.");
+      }
+      return {
+        ok: true,
+        frame: {
+          type: "tool_result",
+          call_id: frame.call_id,
+          ok: false,
+          error: {
+            code: frame.error.code.slice(0, MAX_CODE_LENGTH),
+            message:
+              typeof frame.error.message === "string"
+                ? frame.error.message.slice(0, MAX_TOOL_ERROR_MESSAGE_LENGTH)
+                : "The device refused the call.",
+          },
         },
       };
     }
@@ -285,6 +348,32 @@ export function parseRouterFrame(raw: unknown): ParseResult<RouterFrame> {
         },
       };
     }
+    case "tool_call": {
+      if (typeof frame.call_id !== "string" || !CALL_ID_PATTERN.test(frame.call_id)) {
+        return fail("bad_frame", "tool_call needs a call_id.");
+      }
+      if (typeof frame.tool !== "string" || !TOOL_NAME_PATTERN.test(frame.tool)) {
+        return fail("bad_frame", "tool_call needs a tool name.");
+      }
+      if (!isPlainObject(frame.arguments) || typeof frame.caller !== "string") {
+        return fail("bad_frame", "tool_call needs arguments and a caller.");
+      }
+      if (typeof frame.timeout_ms !== "number" || !(frame.timeout_ms > 0)) {
+        return fail("bad_frame", "tool_call needs a positive timeout_ms.");
+      }
+      return {
+        ok: true,
+        frame: {
+          type: "tool_call",
+          call_id: frame.call_id,
+          tool: frame.tool,
+          arguments: frame.arguments,
+          caller: frame.caller,
+          timeout_ms: frame.timeout_ms,
+          ...(typeof frame.request_id === "string" ? { request_id: frame.request_id } : {}),
+        },
+      };
+    }
     case "pong":
       return { ok: true, frame: { type: "pong" } };
     case "error":
@@ -301,10 +390,18 @@ export function parseRouterFrame(raw: unknown): ParseResult<RouterFrame> {
   }
 }
 
-/** Encode a frame for the wire. The parse-only `skipped_agents` count is dropped. */
+/** Encode a frame for the wire. The parse-only `skipped_*` counts are dropped. */
 export function encodeFrame(frame: RouterFrame | DeviceFrame): string {
-  if (frame.type === "hello" || frame.type === "agents_snapshot") {
+  if (frame.type === "hello") {
+    const { skipped_agents: _agents, skipped_tools: _tools, ...rest } = frame;
+    return JSON.stringify(rest);
+  }
+  if (frame.type === "agents_snapshot") {
     const { skipped_agents: _skipped, ...rest } = frame;
+    return JSON.stringify(rest);
+  }
+  if (frame.type === "tools_snapshot") {
+    const { skipped_tools: _skipped, ...rest } = frame;
     return JSON.stringify(rest);
   }
   return JSON.stringify(frame);

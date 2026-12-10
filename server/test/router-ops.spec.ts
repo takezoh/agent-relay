@@ -54,6 +54,7 @@ function harness(): Harness {
         },
         notify: (deviceId, agentId) => h.notified.push(`${deviceId}/${agentId}`),
         newMessageId: () => `msg_${(h.ids += 1).toString(16).padStart(12, "0")}`,
+        callTool: async () => ({ kind: "offline" }),
       };
       return runOp(op, args, ctx);
     },

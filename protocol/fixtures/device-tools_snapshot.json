@@ -1,0 +1,21 @@
+{
+  "type": "tools_snapshot",
+  "tools": [
+    {
+      "name": "build_status",
+      "title": "Build status",
+      "description": "The latest CI result of a repository on this host.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
+        ]
+      }
+    }
+  ]
+}

@@ -6,12 +6,14 @@
 
 import type { AgentRef } from "../src/router/core/address.js";
 import type { MessageRecord } from "../src/router/core/messaging.js";
-import type { AgentRow, DeviceRow, MessagePage, MessageQuery, StorePort } from "../src/router/store.js";
+import type { ToolDefinition } from "../src/router/core/tools.js";
+import type { AgentRow, DeviceRow, DeviceToolsRow, MessagePage, MessageQuery, StorePort } from "../src/router/store.js";
 import type { AgentDecl } from "../src/wire.js";
 
 export class MemoryStore implements StorePort {
   readonly devices = new Map<string, DeviceRow>();
   readonly agents = new Map<string, AgentRow[]>();
+  readonly tools = new Map<string, DeviceToolsRow>();
   readonly messages: MessageRecord[] = [];
   /** `<device>/<agent>` -> highest acknowledged seq. */
   readonly positions = new Map<string, number>();
@@ -49,6 +51,7 @@ export class MemoryStore implements StorePort {
   deleteDevice(deviceId: string): void {
     this.devices.delete(deviceId);
     this.agents.delete(deviceId);
+    this.tools.delete(deviceId);
   }
 
   listAgents(deviceId: string): AgentRow[] {
@@ -65,6 +68,15 @@ export class MemoryStore implements StorePort {
       device.agents_observed_at = observedAt;
       delete device.agents_refresh_error;
     }
+  }
+
+  getDeviceTools(deviceId: string): DeviceToolsRow | null {
+    const row = this.tools.get(deviceId);
+    return row ? { ...row, tools: [...row.tools] } : null;
+  }
+
+  replaceDeviceTools(deviceId: string, tools: readonly ToolDefinition[], skipped: number, now: string): void {
+    this.tools.set(deviceId, { tools: [...tools], updated_at: now, skipped });
   }
 
   setAgentsRefreshError(deviceId: string, error: string): void {

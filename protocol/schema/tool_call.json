@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "tool_call",
+  "description": "router -> device. One call of one of the device's declared tools, made by an Agent with call_device_tool. The device answers with tool_result carrying the same call_id, once, and stops the work when timeout_ms has passed. The router sends it only for a tool the device declared.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "call_id",
+    "tool",
+    "arguments",
+    "caller",
+    "timeout_ms"
+  ],
+  "properties": {
+    "type": {
+      "const": "tool_call"
+    },
+    "call_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "Chosen by the router."
+    },
+    "tool": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+    },
+    "arguments": {
+      "type": "object",
+      "description": "As the caller passed them; the router does not check them against inputSchema."
+    },
+    "caller": {
+      "type": "string",
+      "description": "The calling Agent's address (\"<device_id>/<agent_id>\"), as the router verified it. A device may refuse a caller with forbidden."
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Time left for the call. Relative, so the device's clock does not matter."
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "The caller's retry id, passed through unchanged."
+    }
+  }
+}

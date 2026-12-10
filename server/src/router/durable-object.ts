@@ -12,6 +12,12 @@
  * The router keeps no delivery state. A message is delivered when it is stored
  * (router/app/ops.ts); `notify` frames are hints it does not track; nothing is
  * retried, so there is no alarm.
+ *
+ * Device tools: each device's declared tool list is stored (hello,
+ * tools_snapshot). A call_device_tool sends one `tool_call` to the target
+ * device and waits in memory for its `tool_result`, at most the call's timeout.
+ * Nothing about a call is persisted: if the socket closes or the object restarts,
+ * the caller is told the outcome is unknown (or loses its own socket too).
  */
 
 import { DurableObject } from "cloudflare:workers";
@@ -24,11 +30,12 @@ import {
   type DeviceFrame,
   type RouterFrame,
 } from "../wire.js";
-import { runOp } from "./app/ops.js";
+import { runOp, type ToolCallOutcome, type ToolCallRequest } from "./app/ops.js";
 import { isDeviceId } from "./core/address.js";
 import { clampObservedAt, unreachableDeviceIds, type RefreshOutcome } from "./core/directory.js";
 import { newMessageId, retentionCutoff } from "./core/messaging.js";
 import { resyncTargets } from "./core/notify.js";
+import { MAX_TOOL_CALLS_PER_DEVICE } from "./core/tools.js";
 import { createSqlStore, SCHEMA, type StorePort } from "./store.js";
 
 export const ROUTER_NAME = "router";
@@ -38,6 +45,14 @@ export const DEVICE_HEADER = "x-relay-device";
 export const RETENTION_SWEEP_LIMIT = 200;
 
 type RefreshWaiter = (outcome: RefreshOutcome) => void;
+
+interface PendingToolCall {
+  /** The device the call went to: only it may answer. */
+  deviceId: string;
+  /** The socket it went on: if that socket closes, the outcome is unknown. */
+  socket: WebSocket;
+  finish(outcome: ToolCallOutcome): void;
+}
 
 interface SocketAttachment {
   deviceId: string;
@@ -50,6 +65,8 @@ export class MessageRouter extends DurableObject<Env> {
   private readonly store: StorePort;
   /** In-flight `agents_refresh` waits, per device (they live one call). */
   private readonly pendingRefresh = new Map<string, Set<RefreshWaiter>>();
+  /** In-flight tool calls by call_id (memory only). */
+  private readonly pendingTools = new Map<string, PendingToolCall>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -154,6 +171,8 @@ export class MessageRouter extends DurableObject<Env> {
         if (frame.observed_at !== undefined) {
           this.store.replaceAgents(deviceId, frame.agents, clampObservedAt(frame.observed_at, now));
         }
+        // The device always knows its tools: a hello without them declares none.
+        this.store.replaceDeviceTools(deviceId, frame.tools ?? [], frame.skipped_tools ?? 0, now);
         ws.serializeAttachment({ ...attachment, greeted: true } satisfies SocketAttachment);
         const declared = this.store.listAgents(deviceId).map((agent) => agent.agent_id);
         send(ws, { type: "welcome", protocol: PROTOCOL_VERSION, device_id: deviceId, agents: declared.length });
@@ -172,6 +191,18 @@ export class MessageRouter extends DurableObject<Env> {
         this.resolveRefresh(deviceId, { ok: true });
         return;
 
+      case "tools_snapshot":
+        this.store.replaceDeviceTools(deviceId, frame.tools, frame.skipped_tools, now);
+        return;
+
+      case "tool_result": {
+        const pending = this.pendingTools.get(frame.call_id);
+        // Only the device the call went to can answer it; a late answer is dropped.
+        if (!pending || pending.deviceId !== deviceId) return;
+        pending.finish(frame.ok ? { kind: "result", result: frame.result } : { kind: "refused", error: frame.error });
+        return;
+      }
+
       case "agents_refresh_failed":
         this.store.setAgentsRefreshError(deviceId, `${frame.code}: ${frame.reason}`);
         this.resolveRefresh(deviceId, { ok: false, code: frame.code, reason: frame.reason });
@@ -187,6 +218,7 @@ export class MessageRouter extends DurableObject<Env> {
           refreshAgents: (id) => this.requestRefresh(id, settings),
           notify: (id, agentId) => this.notify(id, agentId),
           newMessageId,
+          callTool: (id, request) => this.callTool(id, request),
         });
         send(ws, { type: "agent_result", call_id: frame.call_id, ...result } as RouterFrame);
         return;
@@ -199,12 +231,14 @@ export class MessageRouter extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
+    this.abandonToolCalls(ws);
     const attachment = readAttachment(ws);
     if (attachment) this.store.touchDevice(attachment.deviceId, new Date().toISOString());
     closeQuietly(ws, 1000, "closed");
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
+    this.abandonToolCalls(ws);
     closeQuietly(ws, 1011, "socket error");
   }
 
@@ -268,6 +302,53 @@ export class MessageRouter extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Send one tool_call to the device's newest socket and wait for its answer.
+   * Bounded three ways: the call's own timeout, the socket closing, and at most
+   * MAX_TOOL_CALLS_PER_DEVICE calls waiting on one device.
+   */
+  private callTool(deviceId: string, request: ToolCallRequest): Promise<ToolCallOutcome> {
+    const socket = newestSocket(this.openSockets(deviceId));
+    if (!socket) return Promise.resolve({ kind: "offline" });
+    let waiting = 0;
+    for (const pending of this.pendingTools.values()) if (pending.deviceId === deviceId) waiting += 1;
+    if (waiting >= MAX_TOOL_CALLS_PER_DEVICE) return Promise.resolve({ kind: "busy" });
+
+    const callId = newToolCallId();
+    return new Promise<ToolCallOutcome>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (outcome: ToolCallOutcome) => {
+        if (!this.pendingTools.delete(callId)) return;
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(outcome);
+      };
+      this.pendingTools.set(callId, { deviceId, socket, finish });
+      timer = setTimeout(() => finish({ kind: "timeout" }), request.timeoutMs);
+      try {
+        socket.send(
+          encodeFrame({
+            type: "tool_call",
+            call_id: callId,
+            tool: request.tool,
+            arguments: request.arguments,
+            caller: request.caller,
+            timeout_ms: request.timeoutMs,
+            ...(request.requestId !== undefined ? { request_id: request.requestId } : {}),
+          }),
+        );
+      } catch {
+        finish({ kind: "offline" });
+      }
+    });
+  }
+
+  /** The socket a call went on is gone: its outcome is unknown. */
+  private abandonToolCalls(ws: WebSocket): void {
+    for (const pending of [...this.pendingTools.values()]) {
+      if (pending.socket === ws) pending.finish({ kind: "disconnected" });
+    }
+  }
+
   private resolveRefresh(deviceId: string, outcome: RefreshOutcome): void {
     const waiters = this.pendingRefresh.get(deviceId);
     if (!waiters) return;
@@ -305,6 +386,25 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
   } catch {
     return null;
   }
+}
+
+/** The most recently opened socket of a device (a reconnect can overlap the old one). */
+function newestSocket(sockets: readonly WebSocket[]): WebSocket | null {
+  let best: WebSocket | null = null;
+  let bestAt = "";
+  for (const socket of sockets) {
+    const connectedAt = readAttachment(socket)?.connectedAt ?? "";
+    if (best === null || connectedAt > bestAt) {
+      best = socket;
+      bestAt = connectedAt;
+    }
+  }
+  return best;
+}
+
+function newToolCallId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return `tc_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function send(ws: WebSocket, frame: RouterFrame): void {

@@ -8,7 +8,7 @@
  * hooks (test/router-ops.spec.ts), without a Durable Object.
  */
 
-import { formatAgentRef, type AgentRef } from "../core/address.js";
+import { formatAgentRef, isDeviceId, type AgentRef } from "../core/address.js";
 import {
   describeRefreshFailure,
   isReachable,
@@ -29,6 +29,7 @@ import {
   type Failure,
 } from "../core/messaging.js";
 import { notifyOnStore } from "../core/notify.js";
+import { deviceFailure, findTool, resultTooLarge, validateCallInput } from "../core/tools.js";
 import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../core/policy.js";
 import type { AgentOp, CallError } from "../../wire.js";
 import type { DeviceRow, StorePort } from "../store.js";
@@ -54,7 +55,35 @@ export interface OpContext {
   /** Fire-and-forget `notify` to a connected device. */
   notify(deviceId: string, agentId: string): void;
   newMessageId(): string;
+  /**
+   * Send `tool_call` to a connected device and wait for its `tool_result`, at
+   * most `timeoutMs`. The pending call lives in memory only.
+   */
+  callTool(deviceId: string, request: ToolCallRequest): Promise<ToolCallOutcome>;
 }
+
+export interface ToolCallRequest {
+  tool: string;
+  arguments: Record<string, unknown>;
+  /** The calling Agent's address, as the router verified it. */
+  caller: string;
+  timeoutMs: number;
+  requestId?: string;
+}
+
+/** What became of one tool_call. */
+export type ToolCallOutcome =
+  | { kind: "result"; result: Record<string, unknown> }
+  /** The device answered ok: false. */
+  | { kind: "refused"; error: { code: string; message: string } }
+  /** No tool_result within the timeout; the tool may have run. */
+  | { kind: "timeout" }
+  /** The device's socket closed after the call was sent; the tool may have run. */
+  | { kind: "disconnected" }
+  /** Too many calls are already waiting on this device. */
+  | { kind: "busy" }
+  /** No open socket to send the call on. */
+  | { kind: "offline" };
 
 export type OpResult = { ok: true; result: Record<string, unknown> } | { ok: false; error: CallError };
 
@@ -82,6 +111,10 @@ export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpC
       return getMessage(args, ctx);
     case "acknowledge":
       return acknowledge(args, ctx);
+    case "get_device_tools":
+      return getDeviceTools(args, ctx);
+    case "call_device_tool":
+      return await callDeviceTool(args, ctx);
   }
 }
 
@@ -301,4 +334,97 @@ function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
   // earlier message of the inbox are read. It never moves back.
   const record = found.record.read ? found.record : ctx.store.acknowledge(found.record);
   return ok({ message_id: record.id, read: record.read });
+}
+
+// ------------------------------------------------------------ device tools
+
+function deviceSummary(device: DeviceRow, ctx: OpContext): Record<string, unknown> {
+  const connected = ctx.isConnected(device.device_id);
+  return {
+    device_id: device.device_id,
+    name: device.name ?? null,
+    platform: device.platform ?? null,
+    connected,
+    last_seen: device.last_seen,
+    reachable_until: reachableUntil({
+      connected,
+      lastSeen: device.last_seen,
+      graceSeconds: ctx.settings.deviceGraceSeconds,
+    }),
+  };
+}
+
+function unreachableDevice(deviceId: string): OpResult {
+  // A device that is gone and one that never existed are not told apart.
+  return fail(failure("device_unreachable", `Device ${deviceId} is not reachable.`, 404));
+}
+
+function getDeviceTools(args: Record<string, unknown>, ctx: OpContext): OpResult {
+  if (!isDeviceId(args.device)) {
+    return fail(failure("invalid_device", "device must be a device_id, as list_agents returns it.", 400));
+  }
+  const device = ctx.store.getDevice(args.device);
+  if (!device || !reachable(device, ctx)) return unreachableDevice(args.device);
+  const declared = ctx.store.getDeviceTools(args.device);
+  return ok({
+    device: deviceSummary(device, ctx),
+    tools: declared?.tools ?? [],
+    updated_at: declared?.updated_at ?? null,
+    skipped_tools: declared?.skipped ?? 0,
+  });
+}
+
+async function callDeviceTool(args: Record<string, unknown>, ctx: OpContext): Promise<OpResult> {
+  const validation = validateCallInput(args);
+  if (!validation.ok) return fail(validation);
+  const input = validation.value;
+
+  const device = ctx.store.getDevice(input.device);
+  if (!device || !reachable(device, ctx)) return unreachableDevice(input.device);
+  // A call needs the device now: nothing is queued for later.
+  if (!ctx.isConnected(input.device)) return deviceOffline(input.device);
+  if (!findTool(ctx.store.getDeviceTools(input.device)?.tools ?? [], input.tool)) {
+    return fail(failure("unknown_tool", `Device ${input.device} declares no tool named ${input.tool}.`, 404));
+  }
+
+  const outcome = await ctx.callTool(input.device, {
+    tool: input.tool,
+    arguments: input.arguments,
+    caller: formatAgentRef(ctx.caller),
+    timeoutMs: input.timeoutSeconds * 1000,
+    ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+  });
+  switch (outcome.kind) {
+    case "result":
+      if (resultTooLarge(outcome.result)) {
+        return fail(failure("result_too_large", "The device's result is larger than 256 KiB.", 502));
+      }
+      return ok({ device_id: input.device, tool: input.tool, result: outcome.result });
+    case "refused":
+      return { ok: false, error: deviceFailure(outcome.error) };
+    case "timeout":
+      return fail(
+        failure(
+          "tool_timeout",
+          `No result within ${input.timeoutSeconds}s. The tool may have run; retry with the same request_id.`,
+          504,
+        ),
+      );
+    case "disconnected":
+      return fail(
+        failure(
+          "tool_outcome_unknown",
+          "The device disconnected before it answered. The tool may have run; retry with the same request_id.",
+          502,
+        ),
+      );
+    case "busy":
+      return fail(failure("device_busy", `Device ${input.device} has too many calls waiting; retry later.`, 503));
+    case "offline":
+      return deviceOffline(input.device);
+  }
+}
+
+function deviceOffline(deviceId: string): OpResult {
+  return fail(failure("device_offline", `Device ${deviceId} is not connected right now; retry later.`, 503));
 }

@@ -1,0 +1,11 @@
+{
+  "type": "tool_call",
+  "call_id": "tc_0123456789abcdef0123456789abcdef",
+  "tool": "build_status",
+  "arguments": {
+    "repo": "agent-relay"
+  },
+  "caller": "cf:remote-mcp/muse",
+  "timeout_ms": 30000,
+  "request_id": "retry-1"
+}

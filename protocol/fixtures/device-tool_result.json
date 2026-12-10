@@ -1,0 +1,17 @@
+{
+  "type": "tool_result",
+  "call_id": "tc_0123456789abcdef0123456789abcdef",
+  "ok": true,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "agent-relay: green"
+      }
+    ],
+    "structuredContent": {
+      "status": "green"
+    },
+    "isError": false
+  }
+}

@@ -20,6 +20,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import { readSettings, type RelaySettings } from "../config.js";
 import { DEVICE_HEADER, ROUTER_NAME } from "../router/durable-object.js";
+import { callerWaitSeconds } from "../router/core/tools.js";
 import { encodeFrame, parseRouterFrame, PROTOCOL_VERSION, type DeviceFrame, type RouterFrame } from "../wire.js";
 import { declarationChanged, declaredAgents, nextExpiryAt, type AgentEntry } from "./core/agents.js";
 import {
@@ -121,7 +122,7 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       const timer = setTimeout(() => {
         this.pending.delete(callId);
         resolve(null);
-      }, this.settings().mcpCallTimeoutSeconds * 1000);
+      }, callerWaitSeconds(op, args, this.settings().mcpCallTimeoutSeconds) * 1000);
       this.pending.set(callId, { resolve, timer });
     });
     sendFrame(ws, { type: "agent_call", call_id: callId, agent_id: agentId, op, args });
@@ -227,6 +228,16 @@ export class RemoteMcpDevice extends DurableObject<Env> {
         this.sentDeclaration = agents.map((agent) => agent.agent_id);
         return;
       }
+      case "tool_call":
+        // This device declares no tools, so the router should not send one; if it
+        // does (a declaration just changed), the answer is unknown_tool.
+        sendFrame(ws, {
+          type: "tool_result",
+          call_id: frame.call_id,
+          ok: false,
+          error: { code: "unknown_tool", message: "The Remote MCP device declares no tools." },
+        });
+        return;
       case "error":
         if (frame.code === "protocol_mismatch") this.onLinkClosed(ws);
         return;
