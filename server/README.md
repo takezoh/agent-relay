@@ -24,6 +24,7 @@ src/
       messaging.ts      Validation, idempotency, retention, cursors, the public message shape
       policy.ts         Who may call, send, see and acknowledge
       notify.ts         Which notify frames to send on store and on hello
+      tools.ts          Device tools: declared list checks, call_device_tool arguments, device answers
   remote-mcp/
     device-object.ts    RemoteMcpDevice: MCP over HTTP, the Agent registry, the link to the router
     core/agents.ts      Which MCP Agents are declared (idle rule)
@@ -57,12 +58,14 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 | `relay_agents` | The Agents each device declared |
 | `relay_messages` | Messages, with an `AUTOINCREMENT` `seq` that orders inboxes and cursors |
 | `relay_read_positions` | One read position (`seq`) per recipient Agent |
+| `relay_device_tools` | Each device's declared tool list, as JSON |
 
 - `send_message` stores the message and sends `notify` to the recipient's device if it is connected. That is delivery; nothing is queued or retried, and there is no alarm.
 - After every `hello`, the router sends `notify` for each of the device's Agents that has unread messages.
 - Before a send, the router asks a connected recipient device to re-read its Agents (`agents_refresh`) and waits up to `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`. `list_agents` does the same for every connected device.
 - Maintenance runs lazily on incoming frames: devices past the grace period are removed, and up to 200 messages past the retention period are deleted per frame. Every read path applies the retention rule itself, so when deletion runs does not change what anyone sees.
 - A `hello` with another protocol revision gets `error` (`protocol_mismatch`) and the socket is closed with 1002.
+- Device tools: `hello` and `tools_snapshot` replace a device's stored tool list. `call_device_tool` sends one `tool_call` to the target device's newest socket and waits in memory for its `tool_result`: at most the call's `timeout_seconds`, at most 16 calls per device, and the call ends as `tool_outcome_unknown` if that socket closes. Only the target device can answer its call. Nothing about a call is stored. See "Device tools" in `protocol/README.md`.
 
 ## The Remote MCP device
 
@@ -70,7 +73,8 @@ One `RemoteMcpDevice` named `remote-mcp`, device id `cf:remote-mcp`.
 
 - An MCP Agent is registered on its first call to `/mcp/<agent_id>` and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Its messages stay in the router until the retention period ends.
 - Each tool call becomes an `agent_call` on the device's one WebSocket to the router. `last_call_at` is recorded before any await, and the declaration is sent before the call, so the router always sees the Agent declared before its call.
-- A call waits `RELAY_MCP_CALL_TIMEOUT_SECONDS` for the router's answer.
+- A call waits `RELAY_MCP_CALL_TIMEOUT_SECONDS` for the router's answer; a `call_device_tool` waits its `timeout_seconds` plus 5 seconds instead.
+- It declares no device tools and answers a `tool_call` with `unknown_tool`.
 - An alarm every `RELAY_MCP_KEEPALIVE_SECONDS` keeps the link open while Agents are declared and withdraws idle Agents. When none is left, the link is closed.
 - `notify` frames are ignored: an MCP client reads its inbox itself with `list_messages` and `acknowledge`.
 
@@ -81,7 +85,7 @@ One `RemoteMcpDevice` named `remote-mcp`, device id `cf:remote-mcp`.
 ```sh
 cd server
 npm ci
-npm test              # = vitest run (111 tests / 9 files)
+npm test              # = vitest run
 npm run typecheck     # = tsc --noEmit
 npm run dev           # = wrangler dev --local (no deployment)
 ```
@@ -89,7 +93,9 @@ npm run dev           # = wrangler dev --local (no deployment)
 | Area | Tests |
 |---|---|
 | Pure router rules: addresses, reachability, validation, idempotency, retention, policy, notify | `test/router-core.spec.ts` |
-| The five operations against a fake store, including read positions | `test/router-ops.spec.ts` (`test/fake-store.ts`) |
+| The operations against a fake store, including read positions | `test/router-ops.spec.ts` (`test/fake-store.ts`) |
+| Device tools: list checks, call arguments and device answers (pure), and both ops against a fake store and a fake call hook | `test/device-tools-core.spec.ts`, `test/device-tools-ops.spec.ts` |
+| Device tools on workerd: a test device declares tools and answers `tool_call`; results, refusals, a foreign answer, timeouts, a disconnect, the per-device limit, and a call from an MCP client | `test/device-tools.spec.ts` |
 | The router Durable Object on workerd: hello, protocol mismatch, agent_call, notify and resync, refresh, grace, retention | `test/router.spec.ts` |
 | Remote MCP Agent rules and paths | `test/remote-mcp-core.spec.ts` |
 | The Remote MCP Durable Object end to end: MCP calls, registration on first call, the idle rule, messages between an MCP Agent and a daemon Agent | `test/remote-mcp.spec.ts` |

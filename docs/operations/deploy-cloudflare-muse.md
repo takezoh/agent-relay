@@ -120,7 +120,7 @@ Pass the Orca CLI executable to `--orca`. A daemon that runs outside a live Orca
 ## 6. Connect Muse
 
 1. Register `https://<relay-host>/mcp/muse` as the Muse Custom Connector and sign in through Access as the owner. The path names Muse's Agent: `muse` is registered on its first call.
-2. Try `initialize`, `tools/list` (five tools), `list_agents`, `send_message`, `list_messages`, and `acknowledge` in that order.
+2. Try `initialize`, `tools/list` (seven tools), `list_agents`, `send_message`, `list_messages`, and `acknowledge` in that order.
 3. Muse support for OAuth 2.1 dynamic client registration is unverified. Choose the Access OAuth client type after confirming what Muse supports.
 
 ## 7. Verify connectivity in order

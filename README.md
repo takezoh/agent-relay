@@ -1,6 +1,6 @@
 # Agent Relay
 
-Agent Relay carries messages between Agents on different devices. An Agent is anything that sends and receives messages: an Orca bot on a computer, or a remote MCP client such as Muse. Every Agent sees the same five tools and the same inbox model, whatever device it lives on.
+Agent Relay carries messages between Agents on different devices. An Agent is anything that sends and receives messages: an Orca bot on a computer, or a remote MCP client such as Muse. Every Agent sees the same seven tools and the same inbox model, whatever device it lives on. A device may also offer tools of its own, which any Agent can list and call.
 
 The relay runs as one Cloudflare Worker. Its state lives in a Durable Object; the daemon on each computer has no state of its own beyond its per-bot Local MCP tokens.
 
@@ -51,6 +51,8 @@ Every Agent sees the same tools (`protocol/tools.json`). On the Remote MCP devic
 | `list_messages` | optional `box` (`inbox`, `sent`), `unread_only`, `conversation`, `cursor`, `limit` | `messages[]`, `next_cursor` |
 | `get_message` | `message_id` | `message` |
 | `acknowledge` | `message_id` | `message_id`, `read: true` |
+| `get_device_tools` | `device` | The tools the device declared, as it wrote them, and its reachability |
+| `call_device_tool` | `device`, `tool`, optional `arguments`, `timeout_seconds`, `request_id` | The device's `result`, after at most `timeout_seconds` (default 30, at most 120) |
 
 ```json
 {
