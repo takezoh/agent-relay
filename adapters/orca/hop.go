@@ -29,6 +29,11 @@ type Hop interface {
 // either: bin must be the CLI's absolute path inside the VM (the targets file's
 // "orca" field). The exec flags are the ones sbx v0.54.1 lists; see the
 // operations notes before relying on them on another sbx version.
+//
+// --no-progress was meant to keep progress lines out of the JSON answer. Nothing
+// replaces it: -t is not passed, so sbx gets no terminal, and the Orca reply is
+// read from stdout from its first '{' to its last '}' (ParseEnvelope), so a line
+// printed around the document does not break it. stderr is only quoted in errors.
 type SbxHop struct {
 	VM string
 }
