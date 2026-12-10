@@ -14,7 +14,7 @@
  * Keys come from configuration only (team domain + AUD); nothing is committed.
  */
 
-import type { AccessJwtVerifier } from "./core/auth.js";
+import type { AccessJwtVerifier } from "./auth.js";
 
 export interface AccessJwtVerifierOptions {
   /** <team>.cloudflareaccess.com — a scheme and trailing slash are tolerated. */

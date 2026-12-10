@@ -1,44 +1,43 @@
 /**
  * Worker entry.
  *
- * Order is deliberate: route (pure) -> authenticate the caller -> hand the
- * request to the single MessageRouter Durable Object, which owns all state.
+ * Order is deliberate: route (pure) -> check the settings -> authenticate the
+ * caller -> hand the request to a Durable Object.
+ *
+ *   /ws/device       a daemon (Service Token) -> the MessageRouter, as a device
  *
  * The Worker never reads a device identity from the caller: it derives it from
- * the verified credential and passes it to the DO in `x-relay-device`
- * (design F10 — a sender handle is a self-declaration, not authentication).
+ * the verified credential and passes it in `x-relay-device` (design F10).
  */
 
-import type { AccessConfig, AccessAudienceKind, AccessJwtVerifier } from "./core/auth.js";
 import {
   accessConfigFromEnv,
   authenticateDevice,
   authInputFromEnv,
   HOST_HEADER,
   normaliseMode,
-} from "./core/auth.js";
-import { matchesAccessAllowlist } from "./core/authorization.js";
-import { healthBody, matchRoute } from "./core/routing.js";
+  type AccessAudienceKind,
+  type AccessConfig,
+  type AccessJwtVerifier,
+} from "./auth.js";
 import { createAccessJwtVerifier } from "./access-jwt.js";
-import { ROUTER_NAME } from "./durable-object.js";
+import { readSettings, settingsProblems } from "./config.js";
+import { DEVICE_HEADER, ROUTER_NAME } from "./router/durable-object.js";
+import { healthBody, matchRoute } from "./routing.js";
 
-export { MessageRouter } from "./durable-object.js";
+export { MessageRouter } from "./router/durable-object.js";
 
 // Not exported: the Workers runtime treats every named export of the entry
-// module as a handler (`function or ExportedHandler`) and refuses to start when
-// it finds a plain value. `wrangler dev` failed on MAX_MCP_BODY_BYTES until
-// these two became local constants; vitest never noticed because it imports the
-// default handler only.
-const VERSION = "0.2.0";
-const MAX_MCP_BODY_BYTES = 1024 * 1024;
+// module as a handler and refuses to start when it finds a plain value.
+const VERSION = "0.3.0";
 
 const verifiers = new Map<string, AccessJwtVerifier>();
 
 /**
  * Access verification is per route: `/ws/device` sits behind the Service Token
  * application and `/mcp` behind the owner-login one, so each trusts its own
- * AUD. Sharing one AUD would let a service token holder (or the reverse) cross
- * the boundary. `accessConfigFromEnv` returns nothing until both are set.
+ * AUD. Sharing one AUD would let a holder of one credential cross to the other
+ * route.
  */
 function accessVerifierFor(config: AccessConfig, kind: AccessAudienceKind): AccessJwtVerifier {
   const audience = kind === "device" ? config.device : config.mcp;
@@ -56,101 +55,65 @@ export default {
     const url = new URL(request.url);
     const route = matchRoute({ method: request.method, path: url.pathname });
 
-    if (route.kind === "error") {
-      return json(
-        { ok: false, error: { code: route.code, message: route.message } },
-        route.status,
-      );
-    }
-
+    if (route.kind === "error") return json({ ok: false, error: { code: route.code, message: route.message } }, route.status);
     if (route.kind === "health") {
       return json(
-        healthBody({
-          version: VERSION,
-          now: new Date().toISOString(),
-          deviceAuthMode: normaliseMode(env.DEVICE_AUTH),
-        }),
+        healthBody({ version: VERSION, now: new Date().toISOString(), deviceAuthMode: normaliseMode(env.DEVICE_AUTH) }),
         200,
       );
     }
 
+    // Fail closed on settings that break a guarantee (config.ts).
+    const problems = settingsProblems(readSettings(env));
+    if (problems.length > 0) {
+      return json({ ok: false, error: { code: "invalid_configuration", message: problems.join(" ") } }, 500);
+    }
+
+    const kind: AccessAudienceKind = route.kind === "device-ws" ? "device" : "mcp";
     const accessConfig = accessConfigFromEnv(env);
-    const verifyAccessJwt = accessConfig
-      ? accessVerifierFor(accessConfig, route.kind === "device-ws" ? "device" : "mcp")
-      : undefined;
+    const verifyAccessJwt = accessConfig ? accessVerifierFor(accessConfig, kind) : undefined;
     const decision = await authenticateDevice({
       headers: request.headers,
-      // The host name is a device-label, read only on the daemon's route.
+      // The host name is a device label, read only on the daemon's route.
       ...(route.kind === "device-ws" ? { host: request.headers.get(HOST_HEADER) ?? undefined } : {}),
       ...authInputFromEnv(env),
       ...(verifyAccessJwt ? { verifyAccessJwt } : {}),
     });
     if (!decision.ok) {
-      return json(
-        { ok: false, error: { code: decision.code, message: decision.message } },
-        decision.status,
-        { "www-authenticate": `Bearer realm="agent-relay", error="${decision.code}"` },
-      );
+      return json({ ok: false, error: { code: decision.code, message: decision.message } }, decision.status, {
+        "www-authenticate": `Bearer realm="agent-relay", error="${decision.code}"`,
+      });
     }
-
-    const namespace = env.RELAY_ROUTER;
-    if (!namespace || typeof namespace.idFromName !== "function") {
-      return json(
-        {
-          ok: false,
-          error: {
-            code: "router_unbound",
-            message: "RELAY_ROUTER is not bound. The deployment is incomplete; no request was served.",
-          },
-        },
-        501,
-      );
-    }
-    const stub = namespace.get(namespace.idFromName(ROUTER_NAME));
-
-    const headers = new Headers();
-    headers.set("x-relay-device", decision.identity.deviceId);
-    headers.set("x-relay-client", decision.identity.clientId);
-    headers.set("x-relay-via", decision.identity.via);
 
     if (route.kind === "device-ws") {
       if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {
-        return json(
-          {
-            ok: false,
-            error: { code: "upgrade_required", message: "Connect with a WebSocket upgrade." },
-          },
-          426,
-        );
+        return json({ ok: false, error: { code: "upgrade_required", message: "Connect with a WebSocket upgrade." } }, 426);
       }
-      headers.set("upgrade", "websocket");
+      const namespace = env.RELAY_ROUTER;
+      if (!namespace || typeof namespace.idFromName !== "function") return unbound("RELAY_ROUTER");
+      const stub = namespace.get(namespace.idFromName(ROUTER_NAME));
+      const headers = new Headers({ upgrade: "websocket", [DEVICE_HEADER]: decision.identity.deviceId });
       return stub.fetch(new Request(new URL("/ws", url.origin), { headers }));
     }
 
-    if (matchesAccessAllowlist(decision.identity, env.RELAY_MCP_ADMINS, {
-      legacyAdminClientIds: true,
-    })) {
-      headers.set("x-relay-admin", "1");
-    }
-    if (matchesAccessAllowlist(decision.identity, env.RELAY_MCP_LIST_DEVICES_CLIENT_ID)) {
-      headers.set("x-relay-list-all-devices", "1");
-    }
-    const body = await request.text();
-    if (new TextEncoder().encode(body).length > MAX_MCP_BODY_BYTES) {
-      return json({ ok: false, error: { code: "body_too_large", message: "Max 1 MiB." } }, 413);
-    }
-    headers.set("content-type", "application/json");
-    return stub.fetch(
-      new Request(new URL("/mcp", url.origin), { method: "POST", headers, body }),
-    );
+    return json({ ok: false, error: { code: "not_found", message: "The Remote MCP device is not served yet." } }, 404);
   },
 };
 
-function json(
-  body: Record<string, unknown>,
-  status: number,
-  extraHeaders: Record<string, string> = {},
-): Response {
+function unbound(binding: string): Response {
+  return json(
+    {
+      ok: false,
+      error: {
+        code: "binding_missing",
+        message: `${binding} is not bound. The deployment is incomplete; no request was served.`,
+      },
+    },
+    501,
+  );
+}
+
+function json(body: Record<string, unknown>, status: number, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json; charset=utf-8", ...extraHeaders },

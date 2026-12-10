@@ -28,9 +28,9 @@ export default defineConfig({
           ACCESS_AUD_MCP: "test-aud-mcp",
           // The Durable Object reads its own settings from these bindings (a
           // per-request env override does not reach `this.env`), so the
-          // bounded wait for a bot re-read is shortened here: one test has to
+          // bounded wait for an Agent re-read is shortened here: one test has to
           // let it expire, and the production default is 5s.
-          RELAY_BOTS_REFRESH_TIMEOUT_SECONDS: "1",
+          RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS: "1",
         },
       },
     }),

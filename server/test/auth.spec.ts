@@ -10,7 +10,7 @@ import {
   normaliseMode,
   readDeviceCredentials,
   readHeader,
-} from "../src/core/auth.js";
+} from "../src/auth.js";
 
 const headers = (init: Record<string, string>) => new Headers(init);
 
@@ -72,7 +72,7 @@ describe("stub mode", () => {
     expect(decision.ok).toBe(true);
     if (decision.ok) {
       expect(decision.identity).toEqual({
-        deviceId: "stub:client-1",
+        deviceId: "ws:client-1",
         clientId: "client-1",
         via: "stub",
       });
@@ -158,7 +158,7 @@ describe("access-jwt mode", () => {
     expect(decision.ok).toBe(true);
     if (decision.ok) {
       expect(decision.identity).toEqual({
-        deviceId: "access:service-token-1",
+        deviceId: "ws:service-token-1",
         clientId: "service-token-1",
         via: "access-jwt",
       });
@@ -270,9 +270,9 @@ describe("host name in the device id", () => {
     }
   });
 
-  it("keeps the old id when no host is sent (an old daemon)", () => {
-    expect(deviceIdFor("stub", "client-1")).toBe("stub:client-1");
-    expect(deviceIdFor("access", "client-1")).toBe("access:client-1");
+  it("prefixes the route and folds the host when one is sent", () => {
+    expect(deviceIdFor("client-1")).toBe("ws:client-1");
+    expect(deviceIdFor("client-1", "host-a")).toBe("ws:client-1:host-a");
   });
 
   it("folds a host into the id in stub mode", async () => {
@@ -282,7 +282,7 @@ describe("host name in the device id", () => {
       mode: "stub",
       config: stubConfig,
     });
-    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "stub:client-1:<host-label>" } });
+    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "ws:client-1:<host-label>" } });
   });
 
   it("folds a host into the id for a verified Access identity", async () => {
@@ -292,7 +292,7 @@ describe("host name in the device id", () => {
       mode: "access-jwt",
       verifyAccessJwt: async () => ({ clientId: "svc.access", via: "access-jwt" }),
     });
-    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "access:svc.access:linux-host" } });
+    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "ws:svc.access:linux-host" } });
   });
 
   it("keeps the old id for an empty host header", async () => {
@@ -302,7 +302,7 @@ describe("host name in the device id", () => {
       mode: "stub",
       config: stubConfig,
     });
-    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "stub:client-1" } });
+    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "ws:client-1" } });
   });
 
   it("refuses a malformed host before any credential is checked", async () => {

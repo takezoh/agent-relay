@@ -1,10 +1,10 @@
 /**
- * Device authentication for the relay Worker.
+ * Caller authentication for the relay Worker.
  *
- * A device is a computer running the Local Daemon; a remote MCP client is the
- * other caller. Both reach the Worker through Cloudflare Access, so the
- * credential is an Access JWT (`Cf-Access-Jwt-Assertion`). The mode is explicit
- * and the DEFAULT DENIES:
+ * Two kinds of caller reach the Worker through Cloudflare Access: a device
+ * daemon on `/ws/device` (Service Token) and an MCP client of the Remote MCP
+ * device on `/mcp/<agent_id>` (owner login). The credential is an Access JWT
+ * (`Cf-Access-Jwt-Assertion`). The mode is explicit and the DEFAULT DENIES:
  *
  *   DEVICE_AUTH unset / "reject" -> every device request is refused (401)
  *   DEVICE_AUTH=stub             -> compare headers with DEVICE_AUTH_STUB_*
@@ -15,15 +15,27 @@
  * so the Worker holds two AUDs (ACCESS_AUD_DEVICE / ACCESS_AUD_MCP) and neither
  * path is served until both are configured.
  *
- * The device id always comes from the verified credential, never from a tool
- * argument (design F10). Several computers may share one Service Token, so the
- * daemon also sends a host name in `X-Relay-Host` on `/ws/device`; it is folded
- * into the id as `<prefix>:<client id>:<host>`. A daemon that sends no host keeps
- * the id `<prefix>:<client id>`, as before. The host name is a label within one
- * token, not a credential, so it is never read on `/mcp`.
+ * The device id always comes from the verified credential, never from a frame
+ * (design F10): `ws:<client id>`. The authentication mode is a property of the
+ * whole deployment, so it is not part of the id. Several computers may share
+ * one Service Token, so the daemon also sends a host name in `X-Relay-Host` on
+ * `/ws/device`; it is folded into the id as `ws:<client id>:<host>`. The host
+ * name is a label within one token, not a credential, so it is never read on
+ * `/mcp`. On `/mcp` the identity only decides whether the caller may use the
+ * Remote MCP device; the Agent is the path.
  */
 
-import type { Principal } from "./authorization.js";
+/** A verified caller. */
+export interface Principal {
+  /** `ws:<client id>[:<host>]`; meaningful for `/ws/device` only. */
+  deviceId: string;
+  /** Access service token id (or user email / subject for a user token). */
+  clientId: string;
+  via: "stub" | "access-jwt";
+}
+
+/** Prefix of every device id derived from an Access credential on `/ws/device`. */
+export const DEVICE_ID_PREFIX = "ws";
 
 export type DeviceAuthMode = "reject" | "stub" | "access-jwt";
 
@@ -141,8 +153,9 @@ export function normaliseHostName(raw: string): { ok: true; value: string } | { 
 }
 
 /** The device id for a verified client, with the host folded in when one was sent. */
-export function deviceIdFor(prefix: "stub" | "access", clientId: string, host?: string): string {
-  return host === undefined ? `${prefix}:${clientId}` : `${prefix}:${clientId}:${host}`;
+export function deviceIdFor(clientId: string, host?: string): string {
+  const base = `${DEVICE_ID_PREFIX}:${clientId}`;
+  return host === undefined ? base : `${base}:${host}`;
 }
 
 export interface AuthenticateInput {
@@ -203,7 +216,7 @@ export async function authenticateDevice(input: AuthenticateInput): Promise<Devi
     if (!idOk || !secretOk) {
       return deny(403, "invalid_device_credentials", "Unknown service token.");
     }
-    return { ok: true, identity: { deviceId: deviceIdFor("stub", clientId, host), clientId, via: "stub" } };
+    return { ok: true, identity: { deviceId: deviceIdFor(clientId, host), clientId, via: "stub" } };
   }
 
   // mode === "access-jwt"
@@ -227,7 +240,7 @@ export async function authenticateDevice(input: AuthenticateInput): Promise<Devi
     return {
       ok: true,
       identity: {
-        deviceId: deviceIdFor("access", identity.clientId, host),
+        deviceId: deviceIdFor(identity.clientId, host),
         ...identity,
       },
     };

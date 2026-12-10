@@ -7,15 +7,7 @@ import {
   parseAccessJwt,
 } from "../src/access-jwt.js";
 import { reset } from "cloudflare:test";
-import {
-  BOT_DEVELOPER,
-  callTool,
-  connectDevice,
-  deviceIdFor,
-  fetchAs,
-  openDeviceSocket,
-  sayHello,
-} from "./helpers.js";
+import { fetchAs, openDeviceSocket, sayHello } from "./helpers.js";
 
 const TEAM = "jwt-test.cloudflareaccess.com";
 const AUD = "aud-jwt";
@@ -259,7 +251,7 @@ describe("worker boundary with Access JWT", () => {
   const MCP_AUD = "aud-mcp";
   const DEVICE_AUD = "aud-device";
   // Both AUDs are required: /ws/device trusts the Service Token application,
-  // /mcp the owner-login one.
+  // /mcp/<agent> the owner-login one.
   const accessEnv = {
     DEVICE_AUTH: "access-jwt" as const,
     ACCESS_TEAM_DOMAIN: TEAM,
@@ -267,346 +259,82 @@ describe("worker boundary with Access JWT", () => {
     ACCESS_AUD_MCP: MCP_AUD,
   };
 
-  function initializeRequest(headers: Record<string, string> = {}) {
-    return {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
-    } satisfies RequestInit;
-  }
-
   /** A GET without the upgrade header: past auth the Worker answers 426. */
   function deviceRequest(headers: Record<string, string> = {}) {
     return { method: "GET", headers } satisfies RequestInit;
   }
 
-  it("accepts a valid Access JWT on /mcp", async () => {
-    mockJwks([primary.jwk]);
-    const jwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
-    const response = await fetchAs("/mcp", initializeRequest({ "cf-access-jwt-assertion": jwt }), accessEnv);
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as { result: { serverInfo: { name: string } } };
-    expect(body.result.serverInfo.name).toBe("agent-relay");
-  });
-
-  it.each(["email", "sub"])("allows a DCR owner by %s to list all devices without granting admin access", async (claim) => {
+  it("opens a device socket for a valid device JWT and derives ws:<common_name>:<host>", async () => {
     await reset();
     mockJwks([primary.jwk]);
-    const owner = "owner@example.test";
-    const subject = "Owner-Access-User";
-    const allowlist = `email:${owner},sub:${subject}`;
-    const config = { RELAY_MCP_LIST_DEVICES_CLIENT_ID: allowlist };
-    const tokenFor = (identityClaims: Record<string, unknown>) =>
-      signToken(primary, claimsAt({
-        aud: [MCP_AUD], common_name: "different-dcr-client", ...identityClaims,
-      }));
-    const ownerJwt = await tokenFor(claim === "email"
-      ? { email: owner.toUpperCase(), sub: "other-subject" }
-      : { sub: subject });
-    const ownerStub = { clientId: owner, envOverrides: { DEVICE_AUTH_STUB_CLIENT_ID: owner } };
-    const a = await connectDevice();
-    const b = await connectDevice(ownerStub);
-
-    const tool = async (
-      name: string,
-      args: Record<string, unknown>,
-      jwt: string,
-      listClientId?: string,
-    ) => {
-      const response = await fetchAs("/mcp", {
-        method: "POST",
-        headers: {
-          "cf-access-jwt-assertion": jwt,
-          "x-relay-admin": "1",
-          "x-relay-list-all-devices": "1",
-          "x-relay-client": owner,
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
-        }),
-      }, { ...accessEnv, RELAY_MCP_LIST_DEVICES_CLIENT_ID: listClientId });
-      expect(response.status).toBe(200);
-      const body = await response.json<{ result: { structuredContent: Record<string, unknown> } }>();
-      return body.result.structuredContent;
-    };
-
-    try {
-      await sayHello(a);
-      await sayHello(b);
-      b.close();
-      await b.closed;
-
-      expect(await tool("list_devices", {}, ownerJwt, allowlist)).toMatchObject({
-        devices: [
-          { device_id: deviceIdFor(owner), connected: false },
-          { device_id: deviceIdFor(), connected: true },
-        ],
-      });
-      for (const configured of [undefined, "", "  ", `sub:${subject.toLowerCase()}`]) {
-        expect(await tool("list_devices", {}, ownerJwt, configured)).toMatchObject({ devices: [] });
-      }
-      const otherJwt = await tokenFor({ email: "other@example.test", sub: "other-subject" });
-      expect(await tool("list_devices", {}, otherJwt, allowlist)).toMatchObject({ devices: [] });
-      const serviceJwt = await tokenFor({ common_name: "service-token-1" });
-      expect(await tool("list_devices", {}, serviceJwt, allowlist)).toMatchObject({ devices: [] });
-      expect(await tool("list_devices", {}, serviceJwt, "service-token-1"))
-        .toMatchObject({ devices: [{ device_id: deviceIdFor(owner) }, { device_id: deviceIdFor() }] });
-      const stubOnly = await callTool("list_devices", {}, {
-        ...ownerStub, envOverrides: { ...ownerStub.envOverrides, ...config },
-      });
-      expect(stubOnly.devices).toMatchObject([{ device_id: deviceIdFor(owner) }]);
-
-      const target = { device_id: deviceIdFor() };
-      expect(await tool("list_bots", target, ownerJwt, allowlist)).toMatchObject({
-        error: { code: "device_not_visible" },
-      });
-      expect(await tool("send_message", {
-        ...target, bot_id: BOT_DEVELOPER, body: "out of scope",
-      }, ownerJwt, allowlist)).toMatchObject({ error: { code: "device_not_live" } });
-
-      const sent = await callTool("send_message", { bot_id: BOT_DEVELOPER, body: "local" });
-      expect(sent).toMatchObject({ accepted: true });
-      const message = sent.message;
-      if (!message || typeof message !== "object" || !("message_id" in message)) {
-        throw new Error("send_message did not return a message ID");
-      }
-      const query = { message_id: message.message_id };
-      expect(await tool("list_messages", {}, ownerJwt, allowlist)).toMatchObject({ messages: [] });
-      for (const name of ["get_message", "get_message_status", "acknowledge"]) {
-        expect(await tool(name, query, ownerJwt, allowlist)).toMatchObject({
-          error: { code: "message_not_found" },
-        });
-      }
-    } finally {
-      a.close();
-      b.close();
-      await Promise.all([a.closed, b.closed]);
-    }
-  });
-
-  it.each(["email", "sub"])("round-trips all tools as a DCR administrator matched by %s", async (claim) => {
-    await reset();
-    mockJwks([primary.jwk]);
-    const config = {
-      ...accessEnv,
-      RELAY_MCP_ADMINS: "email:owner@example.test, sub:Owner-Sub-ID",
-    };
-    const deviceClientId = "windows-service-token";
-    const target = { device_id: `access:${deviceClientId}` };
-    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], common_name: deviceClientId }));
-    const dcrToken = (identity: { email: string; sub: string }) =>
-      signToken(primary, claimsAt({ aud: [MCP_AUD], common_name: "dcr-oauth-client-id", ...identity }));
-    const owner = await dcrToken(claim === "email"
-      ? { email: "Owner@Example.test", sub: "owner-sub-id" }
-      : { email: "other@example.test", sub: "Owner-Sub-ID" });
-    const other = await dcrToken({ email: "other@example.test", sub: "owner-sub-id" });
-    const service = await signToken(primary, claimsAt({ aud: [MCP_AUD], common_name: "other-service-token" }));
-
-    async function tool(name: string, args: Record<string, unknown> = {}, jwt = owner) {
-      const response = await fetchAs("/mcp", {
-        method: "POST",
-        headers: { "cf-access-jwt-assertion": jwt, "x-relay-admin": "1" },
-        body: JSON.stringify({
-          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
-        }),
-      }, config);
-      expect(response.status).toBe(200);
-      const body = await response.json<{ result: { structuredContent: Record<string, unknown> } }>();
-      return body.result.structuredContent;
-    }
-
-    const windows = openDeviceSocket(await fetchAs("/ws/device", {
-      headers: { upgrade: "websocket", "cf-access-jwt-assertion": deviceJwt, "x-relay-admin": "1" },
-    }, config));
-    const laptop = await connectDevice();
-    try {
-      await sayHello(windows, undefined, { name: "Windows test device", platform: "windows" });
-      await sayHello(laptop);
-      const devices = await tool("list_devices");
-      expect(devices.devices).toMatchObject([target, { device_id: deviceIdFor() }]);
-      expect(await tool("list_bots", target)).toMatchObject({
-        bots: expect.arrayContaining([expect.objectContaining({ ...target, bot_id: BOT_DEVELOPER, name: "Developer" })]),
-      });
-
-      const pending = tool("list_bots", { ...target, refresh: true });
-      await windows.nextNewFrame((frame) => frame.type === "bots_refresh");
-      windows.send({
-        type: "bots_snapshot",
-        observed_at: new Date().toISOString(),
-        bots: [{ bot_id: BOT_DEVELOPER, name: "Refreshed Developer" }],
-      });
-      expect(await pending).toMatchObject({
-        bots: [{ ...target, bot_id: BOT_DEVELOPER, name: "Refreshed Developer" }],
-      });
-
-      const request = { ...target, bot_id: BOT_DEVELOPER, body: "DCR test request" };
-      for (const jwt of [other, service]) {
-        expect(await tool("list_bots", target, jwt)).toMatchObject({
-          error: { status: 403, code: "device_not_visible" },
-        });
-        expect(await tool("send_message", request, jwt)).toMatchObject({
-          error: { status: 404, code: "device_not_live" },
-        });
-      }
-      const sent = await tool("send_message", request);
-      expect(sent).toMatchObject({ accepted: true, message: { ...target, message_id: expect.any(String) } });
-      const dispatch = await windows.nextNewFrame((frame) => frame.type === "dispatch");
-      const message = sent.message;
-      if (!message || typeof message !== "object" || !("message_id" in message) ||
-          typeof message.message_id !== "string") throw new Error("Missing request message ID");
-      const requestId = message.message_id;
-      expect(dispatch.message).toMatchObject({ message_id: requestId, body: request.body });
-      windows.send({ type: "ack", stage: "daemon", message_id: requestId });
-      await windows.nextNewFrame((frame) => frame.type === "ack_recorded" && frame.message_id === requestId);
-      windows.send({
-        type: "reply",
-        request_id: requestId,
-        orca_message_id: "orca_dcr_reply",
-        kind: "reply",
-        body: "DCR test reply",
-        from_handle: "orca_session_id:test",
-      });
-      await windows.nextNewFrame((frame) => frame.type === "ack_recorded" && frame.state === "reply_received");
-
-      expect(await tool("get_message_status", { message_id: requestId })).toMatchObject({
-        state: "reply_received", has_reply: true, acks: { daemon_at: expect.any(String) },
-      });
-      const thread = { conversation: requestId, unread_only: true };
-      const { messages } = await tool("list_messages", thread);
-      expect(messages).toMatchObject([{ body: "DCR test reply", reply_to: requestId, read: false }]);
-      const reply = Array.isArray(messages) ? messages[0] : undefined;
-      if (!reply || typeof reply.message_id !== "string") throw new Error("Missing reply message ID");
-      const replyQuery = { message_id: reply.message_id };
-      expect(await tool("get_message", replyQuery)).toMatchObject({
-        message: { ...replyQuery, read: false },
-      });
-      expect(await tool("acknowledge", replyQuery)).toMatchObject({ ...replyQuery, read: true });
-      expect(await tool("list_messages", thread)).toMatchObject({ messages: [] });
-      expect(await tool("get_message", replyQuery)).toMatchObject({ message: { read: true } });
-    } finally {
-      windows.close();
-      laptop.close();
-      await Promise.all([windows.closed, laptop.closed]);
-    }
-  });
-
-  it("checks each path against its own application AUD", async () => {
-    mockJwks([primary.jwk]);
-    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], email: "owner@example.test" }));
-    const mcpJwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
-
-    // /ws/device: the Service Token application is the only one that opens it.
-    const deviceOk = await fetchAs(
+    const jwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], common_name: "svc-1.access" }));
+    const response = await fetchAs(
       "/ws/device",
-      deviceRequest({ "cf-access-jwt-assertion": deviceJwt }),
+      { headers: { upgrade: "websocket", "cf-access-jwt-assertion": jwt, "x-relay-host": "studio-mac" } },
       accessEnv,
     );
-    expect(deviceOk.status).toBe(426);
-    const deviceBody = (await deviceOk.json()) as { error: { code: string } };
-    expect(deviceBody.error.code).toBe("upgrade_required");
-
-    const deviceWrongAud = await fetchAs(
-      "/ws/device",
-      deviceRequest({ "cf-access-jwt-assertion": mcpJwt }),
-      accessEnv,
-    );
-    expect(deviceWrongAud.status).toBe(403);
-    const wrongBody = (await deviceWrongAud.json()) as { error: { code: string } };
-    expect(wrongBody.error.code).toBe("invalid_access_jwt");
-
-    // /mcp: the owner-login application, and not the device one.
-    const mcpWrongAud = await fetchAs(
-      "/mcp",
-      initializeRequest({ "cf-access-jwt-assertion": deviceJwt }),
-      { ...accessEnv, RELAY_MCP_ADMINS: "email:owner@example.test" },
-    );
-    expect(mcpWrongAud.status).toBe(403);
-    const mcpBody = (await mcpWrongAud.json()) as { error: { code: string; message: string } };
-    expect(mcpBody.error.code).toBe("invalid_access_jwt");
-    expect(mcpBody.error.message).toContain("aud");
+    const device = openDeviceSocket(response);
+    try {
+      const welcome = await sayHello(device, []);
+      expect(welcome.device_id).toBe("ws:svc-1.access:studio-mac");
+    } finally {
+      device.close();
+      await device.closed;
+    }
   });
 
-  it("refuses a missing, expired or unknown-audience JWT", async () => {
-    mockJwks([primary.jwk]);
-    const missing = await fetchAs("/mcp", initializeRequest(), accessEnv);
-    expect(missing.status).toBe(401);
-
-    const now = Math.floor(Date.now() / 1000);
-    const expired = await signToken(primary, claimsAt({ aud: [MCP_AUD], exp: now - 120 }));
-    const denied = await fetchAs(
-      "/mcp",
-      initializeRequest({ "cf-access-jwt-assertion": expired }),
-      accessEnv,
-    );
-    expect(denied.status).toBe(403);
-    const body = (await denied.json()) as { error: { code: string } };
-    expect(body.error.code).toBe("invalid_access_jwt");
-
-    const wrongAud = await signToken(primary, claimsAt({ aud: ["other"] }));
-    const deniedAud = await fetchAs(
-      "/mcp",
-      initializeRequest({ "cf-access-jwt-assertion": wrongAud }),
-      accessEnv,
-    );
-    expect(deniedAud.status).toBe(403);
-  });
-
-  it("refuses every path until both AUDs and the team domain are set", async () => {
+  it("checks the device route against its own application AUD", async () => {
     mockJwks([primary.jwk]);
     const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
     const mcpJwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
+
+    const deviceOk = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": deviceJwt }), accessEnv);
+    expect(deviceOk.status).toBe(426);
+    expect(((await deviceOk.json()) as { error: { code: string } }).error.code).toBe("upgrade_required");
+
+    const deviceWrongAud = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": mcpJwt }), accessEnv);
+    expect(deviceWrongAud.status).toBe(403);
+    expect(((await deviceWrongAud.json()) as { error: { code: string } }).error.code).toBe("invalid_access_jwt");
+  });
+
+  it("refuses a missing or expired JWT", async () => {
+    mockJwks([primary.jwk]);
+    const missing = await fetchAs("/ws/device", deviceRequest(), accessEnv);
+    expect(missing.status).toBe(401);
+
+    const now = Math.floor(Date.now() / 1000);
+    const expired = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], exp: now - 120 }));
+    const denied = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": expired }), accessEnv);
+    expect(denied.status).toBe(403);
+  });
+
+  it("refuses every request until both AUDs and the team domain are set", async () => {
+    mockJwks([primary.jwk]);
+    const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
     const envWithout = {
       DEVICE_AUTH: "access-jwt" as const,
       ACCESS_TEAM_DOMAIN: TEAM,
       ACCESS_AUD_DEVICE: undefined,
       ACCESS_AUD_MCP: undefined,
     };
-
-    const cases: Array<[string, RequestInit, Partial<RelayEnv>]> = [
-      ["/mcp", initializeRequest({ "cf-access-jwt-assertion": mcpJwt }), envWithout],
-      [
-        "/ws/device",
-        deviceRequest({ "cf-access-jwt-assertion": deviceJwt }),
-        envWithout,
-      ],
-      // Only one of the two applications configured is still incomplete.
-      [
-        "/mcp",
-        initializeRequest({ "cf-access-jwt-assertion": mcpJwt }),
-        { ...envWithout, ACCESS_AUD_MCP: MCP_AUD },
-      ],
-      [
-        "/ws/device",
-        deviceRequest({ "cf-access-jwt-assertion": deviceJwt }),
-        { ...envWithout, ACCESS_AUD_DEVICE: DEVICE_AUD },
-      ],
-      // The team domain is required too.
-      [
-        "/mcp",
-        initializeRequest({ "cf-access-jwt-assertion": mcpJwt }),
-        { ...accessEnv, ACCESS_TEAM_DOMAIN: "" },
-      ],
-    ];
-
-    for (const [path, init, overrides] of cases) {
-      const response = await fetchAs(path, init, overrides);
-      expect(response.status, `${path} ${JSON.stringify(overrides)}`).toBe(401);
-      const body = (await response.json()) as { error: { code: string } };
-      expect(body.error.code).toBe("device_auth_unconfigured");
+    for (const overrides of [
+      envWithout,
+      { ...envWithout, ACCESS_AUD_DEVICE: DEVICE_AUD },
+      { ...accessEnv, ACCESS_TEAM_DOMAIN: "" },
+    ]) {
+      const response = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": deviceJwt }), overrides);
+      expect(response.status, JSON.stringify(overrides)).toBe(401);
+      expect(((await response.json()) as { error: { code: string } }).error.code).toBe("device_auth_unconfigured");
     }
   });
 
   it("refuses stub credentials when DEVICE_AUTH is reject", async () => {
     const response = await fetchAs(
-      "/mcp",
-      initializeRequest({
-        "cf-access-client-id": "test-client-id",
-        "cf-access-client-secret": "test-client-secret",
-      }),
+      "/ws/device",
+      deviceRequest({ "cf-access-client-id": "test-client-id", "cf-access-client-secret": "test-client-secret" }),
       { DEVICE_AUTH: "reject" },
     );
     expect(response.status).toBe(401);
-    const body = (await response.json()) as { error: { code: string } };
-    expect(body.error.code).toBe("device_auth_unconfigured");
+    expect(((await response.json()) as { error: { code: string } }).error.code).toBe("device_auth_unconfigured");
   });
 });

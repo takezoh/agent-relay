@@ -47,29 +47,26 @@ new_sqlite_classes = ["MessageRouter"]
 # refuses every request rather than serving a half-configured deployment.
 DEVICE_AUTH = "access-jwt"
 
-RELAY_TTL_SECONDS = "86400"
-RELAY_MAX_ATTEMPTS = "5"
-# How long a `dispatching` row may go without any ack before the alarm re-queues
-# it. Keep it above the daemon send timeout (default 120s).
-RELAY_ACK_TIMEOUT_SECONDS = "300"
-RELAY_DISPATCH_BATCH = "20"
-# How old a bot snapshot may be before list_bots calls it stale. The router only
-# re-reads on connect and on an explicit refresh, so this is minutes, not
-# seconds.
-RELAY_BOTS_STALE_SECONDS = "900"
-# How long list_bots(refresh: true) waits for the daemon's re-read. Keep it well
-# under the daemon CLI timeout (--send-timeout, 120s): a late answer is still
-# stored, but the MCP call must not hang on it.
-RELAY_BOTS_REFRESH_TIMEOUT_SECONDS = "5"
-# How long an offline device keeps its row and bot list before it is deleted
-# (core/presence.ts). A daemon that reconnects within this window comes back
-# with its list; after it, the device must connect again to reappear.
+# How long a disconnected device stays reachable (router/core/directory.ts). A
+# device that reconnects within this window keeps its Agents; after it, the
+# device must connect again to reappear, and sends to it are refused.
 RELAY_DEVICE_GRACE_SECONDS = "600"
+# Messages are deleted this long after they were created (7 days). It must be at
+# least RELAY_MCP_AGENT_IDLE_SECONDS; the Worker refuses to serve otherwise.
+RELAY_MESSAGE_RETENTION_SECONDS = "604800"
+# How old a device's Agent list may be before list_agents calls it stale. The
+# router re-reads connected devices on every list_agents and send_message.
+RELAY_AGENTS_STALE_SECONDS = "900"
+# How long the router waits for a device's Agent re-read. Keep it well under the
+# daemon's CLI timeout: a late answer is still stored.
+RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS = "5"
+# Remote MCP device: an MCP Agent (for example /mcp/muse) stops being declared
+# this long after its last call (7 days); its next call declares it again.
+RELAY_MCP_AGENT_IDLE_SECONDS = "604800"
 
 # Secrets (set with `wrangler secret put`, never in this file):
 #   DEVICE_AUTH_STUB_CLIENT_ID       (only when DEVICE_AUTH=stub)
 #   DEVICE_AUTH_STUB_CLIENT_SECRET   (only when DEVICE_AUTH=stub)
-#   RELAY_MCP_ADMINS                Optional /mcp Access JWT allowlist
 #   ACCESS_TEAM_DOMAIN               <team>.cloudflareaccess.com
 #   ACCESS_AUD_DEVICE                AUD of the app in front of /ws/device
 #   ACCESS_AUD_MCP                   AUD of the app in front of /mcp

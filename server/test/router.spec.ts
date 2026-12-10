@@ -1,0 +1,227 @@
+/**
+ * The router through the real Worker and Durable Object: devices connect on
+ * /ws/device, speak protocol v2 by hand, and call operations for their Agents.
+ */
+
+import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+
+import {
+  BOT_DEVELOPER,
+  BOT_REVIEWER,
+  TEST_CLIENT_ID,
+  connectDevice,
+  deviceIdFor,
+  errorCode,
+  fetchAs,
+  okResult,
+  routerStub,
+  sayHello,
+  type Frame,
+  type OpenedSocket,
+} from "./helpers.js";
+
+beforeEach(async () => {
+  await reset();
+});
+
+const LAPTOP = deviceIdFor(TEST_CLIENT_ID, "laptop");
+const STUDIO = deviceIdFor(TEST_CLIENT_ID, "studio");
+const BOT_A = { agent_id: BOT_DEVELOPER, name: "Developer" };
+const BOT_B = { agent_id: BOT_REVIEWER, name: "Reviewer" };
+
+async function withDevices(run: (laptop: OpenedSocket, studio: OpenedSocket) => Promise<void>): Promise<void> {
+  const laptop = await connectDevice({ host: "laptop" });
+  const studio = await connectDevice({ host: "studio" });
+  try {
+    await sayHello(laptop, [BOT_A]);
+    await sayHello(studio, [BOT_B]);
+    await run(laptop, studio);
+  } finally {
+    for (const device of [laptop, studio]) {
+      device.close();
+      await device.closed;
+    }
+  }
+}
+
+/** Move a device's last_seen into the past, as if it had been away. */
+async function ageDevice(deviceId: string, seconds: number): Promise<void> {
+  await runInDurableObject(routerStub(), (_instance, state) => {
+    const past = new Date(Date.now() - seconds * 1000).toISOString();
+    state.storage.sql.exec(`UPDATE relay_devices SET last_seen = ? WHERE device_id = ?`, past, deviceId);
+  });
+}
+
+describe("connection", () => {
+  it("derives the device id from the credential and the host, and answers welcome", async () => {
+    const device = await connectDevice({ host: "Desktop-PJNFA6R" });
+    try {
+      const welcome = await sayHello(device, [BOT_A]);
+      expect(welcome).toEqual({ type: "welcome", protocol: 2, device_id: deviceIdFor(TEST_CLIENT_ID, "<host-label>"), agents: 1 });
+    } finally {
+      device.close();
+      await device.closed;
+    }
+    const bad = await fetchAs(
+      "/ws/device",
+      { headers: { upgrade: "websocket", "cf-access-client-id": TEST_CLIENT_ID, "cf-access-client-secret": "test-client-secret", "x-relay-host": "a b" } },
+      {},
+    );
+    expect(bad.status).toBe(400);
+  });
+
+  it("requires hello first and refuses another protocol revision", async () => {
+    const device = await connectDevice({ host: "laptop" });
+    try {
+      device.send({ type: "agent_call", call_id: "c1", agent_id: BOT_DEVELOPER, op: "list_agents", args: {} });
+      expect(await device.nextFrame((frame) => frame.type === "error")).toMatchObject({ code: "hello_required" });
+      device.send({ type: "hello", protocol: 1, device: {}, agents: [] });
+      expect(await device.nextFrame((frame) => frame.code === "protocol_mismatch")).toMatchObject({ type: "error" });
+      await device.closed;
+    } finally {
+      device.close();
+    }
+  });
+});
+
+describe("messages between devices", () => {
+  it("stores in the recipient inbox, notifies its device, and shows the read state to the sender", async () => {
+    await withDevices(async (laptop, studio) => {
+      const sent = okResult(
+        await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "please review" }),
+      );
+      const message = sent.message as Frame;
+      expect(message).toMatchObject({ from: `${LAPTOP}/${BOT_DEVELOPER}`, state: "delivered" });
+
+      expect(await studio.nextFrame((frame) => frame.type === "notify")).toEqual({ type: "notify", agent_id: BOT_REVIEWER });
+
+      const inbox = okResult(await studio.call(BOT_REVIEWER, "list_messages", { unread_only: true }));
+      expect((inbox.messages as Frame[]).map((m) => m.body)).toEqual(["please review"]);
+      okResult(await studio.call(BOT_REVIEWER, "acknowledge", { message_id: message.message_id }));
+
+      const seen = okResult(await laptop.call(BOT_DEVELOPER, "get_message", { message_id: message.message_id }));
+      expect(seen.message).toMatchObject({ state: "read", read: true });
+
+      const reply = okResult(
+        await studio.call(BOT_REVIEWER, "send_message", {
+          to: message.from,
+          body: "looks good",
+          reply_to: message.message_id,
+        }),
+      );
+      expect(reply.message).toMatchObject({ kind: "reply", thread_id: message.message_id });
+      expect(await laptop.nextFrame((frame) => frame.type === "notify")).toEqual({ type: "notify", agent_id: BOT_DEVELOPER });
+    });
+  });
+
+  it("lists every agent of every reachable device and re-reads connected devices first", async () => {
+    await withDevices(async (laptop, studio) => {
+      // The studio's next answer no longer has the Reviewer.
+      studio.answerRefreshWith([{ agent_id: "new-agent", name: "New" }]);
+      const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_agents"));
+      const agents = listed.agents as Frame[];
+      expect(agents.map((agent) => agent.agent).sort()).toEqual(
+        [`${LAPTOP}/${BOT_DEVELOPER}`, `${STUDIO}/new-agent`].sort(),
+      );
+      expect(agents.find((agent) => agent.self)?.agent_id).toBe(BOT_DEVELOPER);
+      expect(
+        errorCode(await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "gone" })),
+      ).toBe("unknown_agent");
+    });
+  });
+
+  it("refuses a caller its own device does not declare", async () => {
+    await withDevices(async (laptop) => {
+      expect(errorCode(await laptop.call(BOT_REVIEWER, "list_messages"))).toBe("unknown_agent");
+    });
+  });
+
+  it("reports a silent device as stale when its re-read times out", async () => {
+    await withDevices(async (laptop, studio) => {
+      studio.answerRefreshWith(null);
+      const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_agents"));
+      const studioAgent = (listed.agents as Frame[]).find((agent) => agent.agent_id === BOT_REVIEWER);
+      expect((studioAgent?.device as Frame).stale).toBe(true);
+    });
+  });
+});
+
+describe("reachability and resync", () => {
+  it("keeps mail for a device inside the grace and notifies it again on hello", async () => {
+    const laptop = await connectDevice({ host: "laptop" });
+    try {
+      await sayHello(laptop, [BOT_A]);
+      const studio = await connectDevice({ host: "studio" });
+      await sayHello(studio, [BOT_B]);
+      studio.close();
+      await studio.closed;
+
+      okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "while away" }));
+
+      const back = await connectDevice({ host: "studio" });
+      try {
+        await sayHello(back, [BOT_B]);
+        expect(await back.nextFrame((frame) => frame.type === "notify")).toEqual({ type: "notify", agent_id: BOT_REVIEWER });
+        const inbox = okResult(await back.call(BOT_REVIEWER, "list_messages", { unread_only: true }));
+        expect((inbox.messages as Frame[]).map((m) => m.body)).toEqual(["while away"]);
+      } finally {
+        back.close();
+        await back.closed;
+      }
+    } finally {
+      laptop.close();
+      await laptop.closed;
+    }
+  });
+
+  it("refuses a device past the grace (Q1) and drops it from list_agents", async () => {
+    const laptop = await connectDevice({ host: "laptop" });
+    try {
+      await sayHello(laptop, [BOT_A]);
+      const studio = await connectDevice({ host: "studio" });
+      await sayHello(studio, [BOT_B]);
+      studio.close();
+      await studio.closed;
+      await ageDevice(STUDIO, 601);
+
+      expect(
+        errorCode(await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "late" })),
+      ).toBe("device_unreachable");
+      const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_agents"));
+      expect((listed.agents as Frame[]).map((agent) => agent.agent_id)).toEqual([BOT_DEVELOPER]);
+    } finally {
+      laptop.close();
+      await laptop.closed;
+    }
+  });
+});
+
+describe("retention", () => {
+  it("hides and lazily deletes messages past the retention period", async () => {
+    await withDevices(async (laptop, studio) => {
+      const sent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "old" }));
+      const id = (sent.message as Frame).message_id as string;
+      await runInDurableObject(routerStub(), (_instance, state) => {
+        const past = new Date(Date.now() - (7 * 24 * 60 * 60 + 60) * 1000).toISOString();
+        state.storage.sql.exec(`UPDATE relay_messages SET created_at = ? WHERE id = ?`, past, id);
+      });
+      expect(errorCode(await studio.call(BOT_REVIEWER, "get_message", { message_id: id }))).toBe("message_not_found");
+      const left = await runInDurableObject(routerStub(), (_instance, state) =>
+        state.storage.sql.exec(`SELECT COUNT(*) AS n FROM relay_messages`).toArray()[0]?.n,
+      );
+      expect(left).toBe(0);
+    });
+  });
+});
+
+describe("hibernation", () => {
+  it("keeps the socket, its hello and the state across an eviction", async () => {
+    await withDevices(async (laptop, studio) => {
+      okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "before" }));
+      await evictDurableObject(routerStub(), { webSockets: "hibernate" });
+      const inbox = okResult(await studio.call(BOT_REVIEWER, "list_messages"));
+      expect((inbox.messages as Frame[]).map((m) => m.body)).toEqual(["before"]);
+    });
+  });
+});

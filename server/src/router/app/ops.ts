@@ -1,0 +1,302 @@
+/**
+ * The operations a device calls for one of its Agents (`agent_call`). They are
+ * the tools of protocol/tools.json: the Remote MCP device and the daemon's
+ * Local MCP only relay them.
+ *
+ * Decisions come from router/core (pure); side effects go through the ports in
+ * `OpContext`, so every operation is tested with a fake store and fake device
+ * hooks (test/router-ops.spec.ts), without a Durable Object.
+ */
+
+import { formatAgentRef, type AgentRef } from "../core/address.js";
+import {
+  describeRefreshFailure,
+  isReachable,
+  reachableUntil,
+  snapshotStaleness,
+  type RefreshOutcome,
+} from "../core/directory.js";
+import {
+  createMessage,
+  decideIdempotency,
+  decodeCursor,
+  encodeCursor,
+  failure,
+  isMessageId,
+  publicMessage,
+  retentionCutoff,
+  validateSendInput,
+  type Failure,
+} from "../core/messaging.js";
+import { notifyOnStore } from "../core/notify.js";
+import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../core/policy.js";
+import type { AgentOp, CallError } from "../../wire.js";
+import type { DeviceRow, StorePort } from "../store.js";
+
+export const DEFAULT_LIST_LIMIT = 20;
+export const MAX_LIST_LIMIT = 100;
+
+export interface OpSettings {
+  deviceGraceSeconds: number;
+  retentionSeconds: number;
+  agentsStaleSeconds: number;
+}
+
+export interface OpContext {
+  store: StorePort;
+  /** The calling Agent: the device comes from the socket, the agent from the frame. */
+  caller: AgentRef;
+  now: string;
+  settings: OpSettings;
+  isConnected(deviceId: string): boolean;
+  /** Ask a connected device for its Agent list and wait a bounded time. */
+  refreshAgents(deviceId: string): Promise<RefreshOutcome>;
+  /** Fire-and-forget `notify` to a connected device. */
+  notify(deviceId: string, agentId: string): void;
+  newMessageId(): string;
+}
+
+export type OpResult = { ok: true; result: Record<string, unknown> } | { ok: false; error: CallError };
+
+function fail(problem: Failure): OpResult {
+  return { ok: false, error: { code: problem.code, message: problem.message, status: problem.status } };
+}
+
+function ok(result: Record<string, unknown>): OpResult {
+  return { ok: true, result };
+}
+
+export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpContext): Promise<OpResult> {
+  const declared = ctx.store.listAgents(ctx.caller.device_id).map((agent) => agent.agent_id);
+  const caller = checkCaller(declared, ctx.caller.agent_id);
+  if (!caller.ok) return fail(caller);
+
+  switch (op) {
+    case "list_agents":
+      return await listAgents(ctx);
+    case "send_message":
+      return await sendMessage(args, ctx);
+    case "list_messages":
+      return listMessages(args, ctx);
+    case "get_message":
+      return getMessage(args, ctx);
+    case "acknowledge":
+      return acknowledge(args, ctx);
+  }
+}
+
+// ------------------------------------------------------------------ agents
+
+function reachable(device: DeviceRow, ctx: OpContext): boolean {
+  return isReachable({
+    connected: ctx.isConnected(device.device_id),
+    lastSeen: device.last_seen,
+    now: ctx.now,
+    graceSeconds: ctx.settings.deviceGraceSeconds,
+  });
+}
+
+/** Re-read every connected device in `deviceIds` at once, each bounded by the same wait. */
+async function refreshConnected(
+  deviceIds: readonly string[],
+  ctx: OpContext,
+): Promise<Map<string, RefreshOutcome>> {
+  const outcomes = new Map<string, RefreshOutcome>();
+  await Promise.all(
+    deviceIds.map(async (deviceId) => {
+      if (!ctx.isConnected(deviceId)) return;
+      outcomes.set(deviceId, await ctx.refreshAgents(deviceId));
+    }),
+  );
+  return outcomes;
+}
+
+function deviceView(device: DeviceRow, ctx: OpContext, refresh?: RefreshOutcome): Record<string, unknown> {
+  const connected = ctx.isConnected(device.device_id);
+  const observedAt = device.agents_observed_at ?? null;
+  const lastRefreshError = refresh ? describeRefreshFailure(refresh) : (device.agents_refresh_error ?? null);
+  const staleness = snapshotStaleness({
+    observedAt,
+    connected,
+    now: ctx.now,
+    staleSeconds: ctx.settings.agentsStaleSeconds,
+    lastRefreshError,
+  });
+  return {
+    device_id: device.device_id,
+    name: device.name ?? null,
+    platform: device.platform ?? null,
+    connected,
+    last_seen: device.last_seen,
+    reachable_until: reachableUntil({
+      connected,
+      lastSeen: device.last_seen,
+      graceSeconds: ctx.settings.deviceGraceSeconds,
+    }),
+    observed_at: observedAt,
+    stale: staleness.stale,
+    stale_reasons: staleness.reasons,
+    last_refresh_error: lastRefreshError,
+  };
+}
+
+async function listAgents(ctx: OpContext): Promise<OpResult> {
+  const devices = ctx.store.listDevices().filter((device) => reachable(device, ctx));
+  // A connected device is re-read first, so an Agent that was removed is not
+  // listed. A failed or slow re-read only marks the stored list stale.
+  const outcomes = await refreshConnected(
+    devices.map((device) => device.device_id),
+    ctx,
+  );
+  const agents: Record<string, unknown>[] = [];
+  for (const device of devices) {
+    const view = deviceView(device, ctx, outcomes.get(device.device_id));
+    for (const agent of ctx.store.listAgents(device.device_id)) {
+      agents.push({
+        agent: formatAgentRef(agent),
+        agent_id: agent.agent_id,
+        name: agent.name,
+        description: agent.description ?? null,
+        paused: agent.paused ?? false,
+        self: agent.device_id === ctx.caller.device_id && agent.agent_id === ctx.caller.agent_id,
+        device: view,
+      });
+    }
+  }
+  return ok({ agents });
+}
+
+// ---------------------------------------------------------------- messages
+
+async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promise<OpResult> {
+  const validation = validateSendInput(args);
+  if (!validation.ok) return fail(validation);
+  const input = validation.value;
+  const cutoff = retentionCutoff(ctx.now, ctx.settings.retentionSeconds);
+
+  // The key is checked before reachability: a retry of a message that was
+  // accepted gets the same answer even if its recipient has gone since. A key
+  // whose message is past retention is free again (design v6 §1.10, hole 3).
+  if (input.idempotency_key) {
+    ctx.store.deleteExpiredByKey(ctx.caller, input.idempotency_key, cutoff);
+    const existing = ctx.store.findByIdempotencyKey(ctx.caller, input.idempotency_key);
+    const decision = decideIdempotency(existing, input);
+    if (decision === "replay" && existing) {
+      return ok({ message: publicMessage(existing), idempotent_replay: true });
+    }
+    if (decision === "conflict") {
+      return fail(failure("idempotency_conflict", "This idempotency_key was already used with different content.", 409));
+    }
+  }
+
+  const device = ctx.store.getDevice(input.to.device_id);
+  const deviceReachable = device !== null && reachable(device, ctx);
+  // The recipient's current Agents: a connected device is asked first, so an
+  // Agent it no longer has is refused here instead of being stored.
+  if (deviceReachable && ctx.isConnected(input.to.device_id)) {
+    await ctx.refreshAgents(input.to.device_id);
+  }
+  const declared = deviceReachable ? ctx.store.listAgents(input.to.device_id).map((agent) => agent.agent_id) : [];
+  const target = resolveTo(input.to, { deviceReachable, declaredAgentIds: declared });
+  if (!target.ok) return fail(target);
+
+  let parentThreadId: string | undefined;
+  if (input.reply_to) {
+    const parent = checkReplyTo(ctx.store.getMessage(input.reply_to), ctx.now, ctx.settings.retentionSeconds);
+    if (!parent.ok) return fail(parent);
+    parentThreadId = parent.parent.thread_id;
+  }
+
+  const record = createMessage({
+    id: ctx.newMessageId(),
+    from: ctx.caller,
+    send: input,
+    ...(parentThreadId ? { parentThreadId } : {}),
+    now: ctx.now,
+  });
+  const stored = ctx.store.insertMessage(record);
+  if (!stored.inserted) {
+    // Lost a race with an identical concurrent send: answer like a replay.
+    const existing = input.idempotency_key ? ctx.store.findByIdempotencyKey(ctx.caller, input.idempotency_key) : null;
+    if (existing && decideIdempotency(existing, input) === "replay") {
+      return ok({ message: publicMessage(existing), idempotent_replay: true });
+    }
+    return fail(failure("idempotency_conflict", "This idempotency_key was already used with different content.", 409));
+  }
+
+  if (notifyOnStore({ recipientConnected: ctx.isConnected(input.to.device_id), recipientDeclared: true })) {
+    ctx.notify(input.to.device_id, input.to.agent_id);
+  }
+  return ok({ message: publicMessage(stored.record), idempotent_replay: false });
+}
+
+function clampLimit(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return DEFAULT_LIST_LIMIT;
+  return Math.min(Math.floor(raw), MAX_LIST_LIMIT);
+}
+
+function listMessages(args: Record<string, unknown>, ctx: OpContext): OpResult {
+  const box = args.box ?? "inbox";
+  if (box !== "inbox" && box !== "sent") {
+    return fail(failure("invalid_box", 'box must be "inbox" or "sent".', 400));
+  }
+  const unreadOnly = args.unread_only === true;
+  if (unreadOnly && box === "sent") {
+    return fail(failure("invalid_unread_only", "unread_only applies to the inbox.", 400));
+  }
+  let threadId: string | undefined;
+  if (args.conversation !== undefined) {
+    if (!isMessageId(args.conversation)) {
+      return fail(failure("invalid_message_id", "conversation must be a message id (msg_...).", 400));
+    }
+    const found = visibleMessage(
+      ctx.store.getMessage(args.conversation),
+      ctx.caller,
+      ctx.now,
+      ctx.settings.retentionSeconds,
+    );
+    if (!found.ok) return fail(found);
+    threadId = found.record.thread_id;
+  }
+  let afterSeq: number | undefined;
+  if (args.cursor !== undefined && args.cursor !== null) {
+    const decoded = decodeCursor(args.cursor);
+    if (!decoded.ok) return fail(decoded);
+    afterSeq = decoded.seq;
+  }
+  const page = ctx.store.listMessages({
+    agent: ctx.caller,
+    box,
+    unreadOnly,
+    ...(threadId ? { threadId } : {}),
+    ...(afterSeq !== undefined ? { afterSeq } : {}),
+    limit: clampLimit(args.limit),
+    cutoff: retentionCutoff(ctx.now, ctx.settings.retentionSeconds),
+  });
+  return ok({
+    messages: page.records.map(publicMessage),
+    next_cursor: page.nextSeq === null ? null : encodeCursor(page.nextSeq),
+  });
+}
+
+function loadVisible(args: Record<string, unknown>, ctx: OpContext) {
+  if (!isMessageId(args.message_id)) {
+    return failure("invalid_message_id", "message_id must look like msg_...", 400);
+  }
+  return visibleMessage(ctx.store.getMessage(args.message_id), ctx.caller, ctx.now, ctx.settings.retentionSeconds);
+}
+
+function getMessage(args: Record<string, unknown>, ctx: OpContext): OpResult {
+  const found = loadVisible(args, ctx);
+  if (!found.ok) return fail(found);
+  return ok({ message: publicMessage(found.record) });
+}
+
+function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
+  const found = loadVisible(args, ctx);
+  if (!found.ok) return fail(found);
+  const allowed = checkAcknowledge(found.record, ctx.caller);
+  if (!allowed.ok) return fail(allowed);
+  const record = found.record.read ? found.record : ctx.store.acknowledge(found.record, ctx.now);
+  return ok({ message_id: record.id, read: record.read });
+}
