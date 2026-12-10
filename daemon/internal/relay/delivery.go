@@ -5,19 +5,18 @@ import (
 	"errors"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 )
 
 // ErrNoDeliveryPort is a loop without a way to send.
 var ErrNoDeliveryPort = errors.New("relay: no delivery port configured")
 
-// OrcaDelivery is the DeliveryPort the daemon uses: it turns one Delivery into
-// one `orca orchestration send` and hands back Orca's messageId.
+// OrcaDelivery is the DeliveryPort the daemon uses: one Delivery becomes one
+// `orca orchestration send`, keyed by the delivery's idempotency key
+// (`--retry-request`), and Orca's messageId comes back as the receipt.
 //
 // It is deliberately thin. The Orca-specific work (environment sanitising, the
-// sender handle, `--on` resolution, refusal classification and its single
-// bounded retries) belongs to adapters/orca.OrcaCliAdapter, which is what Orca
-// points at.
+// sender handle, `--on` resolution, the request id, refusal classification)
+// belongs to adapters/orca.
 type OrcaDelivery struct {
 	Orca OrcaPort
 }
@@ -28,17 +27,13 @@ func (d OrcaDelivery) Deliver(ctx context.Context, in Delivery) (Receipt, error)
 		return Receipt{}, ErrNoDeliveryPort
 	}
 	result, err := d.Orca.SendDetailed(ctx, orca.SendRequest{
-		BotUUID: in.BotID,
-		Subject: in.Subject,
-		Body:    in.Body,
+		BotUUID:        in.BotID,
+		Subject:        in.Subject,
+		Body:           in.Body,
+		IdempotencyKey: in.IdempotencyKey,
 	})
 	if err != nil {
-		var sendErr *orca.SendError
-		failure := &dispatch.SendFailure{Uncertain: orca.OutcomeOf(err) == orca.OutcomeUnknown, Cause: err}
-		if errors.As(err, &sendErr) {
-			failure.Code = sendErr.Code
-		}
-		return Receipt{}, failure
+		return Receipt{}, err
 	}
 	return Receipt{Ref: result.MessageID}, nil
 }

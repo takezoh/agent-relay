@@ -1,36 +1,34 @@
 // Package localmcp serves the Local MCP server that Orca bots call.
 //
-// It is HTTP (Streamable HTTP), not stdio: the verification in
-// docs/design/verify-20261206-local-mcp.md showed that an stdio server started
-// by Orca outlived `bot tools rm`, and the daemon must own its own lifetime
-// (WSS client, heartbeat, reconnect).
+// It is HTTP (Streamable HTTP), not stdio: the daemon must own its lifetime
+// (docs/design/verify-20261206-local-mcp.md).
 //
-// Three boundaries are enforced before any tool runs:
+// The server has no tool logic of its own. It serves the tools of
+// protocol/tools.json and relays every call to the router as an `agent_call`
+// for the bot that made it; the router answers with the same result every
+// other Agent gets. Boundaries enforced before any tool runs:
 //   - the listener is loopback only (127.0.0.1 / ::1);
-//   - every request must carry the loopback token generated at start-up, in the
-//     Authorization header or in the `/t/<token>/` path prefix that is handed
-//     to Orca (Orca's `bot tools add <url>` cannot set headers);
-//   - `send_message(reply_to=...)` is accepted only for a message this daemon
-//     dispatched.
+//   - every request carries one bot's token, in the `/t/<token>/` path prefix
+//     registered with that bot (Orca's `bot tools add <url>` cannot set
+//     headers) or as a Bearer token; the token names the calling Agent.
 package localmcp
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
+	"github.com/takezoh/agent-relay/protocol"
 )
 
 // DefaultServerName is what the bot sees as the MCP namespace. It has no '-'
@@ -40,104 +38,41 @@ const DefaultServerName = "agent_relay"
 // LoopbackHost is the host a bot on this computer uses to reach the server.
 const LoopbackHost = "127.0.0.1"
 
-// DefaultToolName is the single tool the server exposes.
-const DefaultToolName = "send_message"
-
 // MaxBodyBytes bounds one MCP request body.
 const MaxBodyBytes = 1 << 20
 
-// Reply kinds the tool accepts. `answer` is the older spelling of `reply` and
-// stays accepted as an alias; the record always stores a value from this list
-// (contract: protocol/README).
-const (
-	ReplyKindReply    = "reply"
-	ReplyKindProgress = "progress"
-	ReplyKindError    = "error"
-	// DefaultReplyKind is what an omitted kind means, as before: an answer.
-	DefaultReplyKind = ReplyKindReply
-)
-
-var replyKinds = map[string]string{
-	ReplyKindReply:    ReplyKindReply,
-	ReplyKindProgress: ReplyKindProgress,
-	ReplyKindError:    ReplyKindError,
-	"answer":          ReplyKindReply, // alias for the pre-Step-8 value
-}
-
-// NormaliseKind maps an incoming `kind` to one of reply / progress / error. An
-// empty value is the default; anything else is refused so a Bot cannot invent a
-// label the Worker and the daemon do not agree on.
-func NormaliseKind(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return DefaultReplyKind, nil
-	}
-	if kind, ok := replyKinds[raw]; ok {
-		return kind, nil
-	}
-	return "", fmt.Errorf("kind %q is not one of reply, progress, error (answer is accepted as an alias of reply)", raw)
-}
-
-// ToolInput is the `send_message` arguments.
-type ToolInput struct {
-	// ReplyTo is the value the daemon put in the dispatched message. It is
-	// matched against the daemon's dispatch records; anything else is refused.
-	ReplyTo string `json:"reply_to" jsonschema:"the reply_to token from the message you received"`
-	// Content is the answer body.
-	Content string `json:"content" jsonschema:"the answer to send back"`
-	// Kind labels the reply: reply (default), progress, or error. `answer` is
-	// accepted as an alias of reply.
-	Kind string `json:"kind,omitempty" jsonschema:"optional label: reply (default), progress, or error; answer is an alias of reply"`
-}
-
-// ToolOutput is the `send_message` result.
-type ToolOutput struct {
-	Accepted  bool   `json:"accepted"`
-	MessageID string `json:"message_id,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	State     string `json:"state,omitempty"`
-	Duplicate bool   `json:"duplicate,omitempty"`
-}
-
-// Accepted is the daemon's answer to a reply.
-type Accepted struct {
-	MessageID string
-	RequestID string
-	State     string
-	Duplicate bool
-}
+// CallFunc runs one router operation for an Agent (relay.Caller.Call).
+type CallFunc func(ctx context.Context, agentID, op string, args json.RawMessage) (json.RawMessage, error)
 
 // Options configures the server.
 type Options struct {
 	// Addr must be a loopback host:port.
 	Addr string
-	// Token is the loopback token; empty generates one.
-	Token string
-	// TokenPath, when set, receives {"token":...} with mode 0600.
-	TokenPath string
+	// Tokens maps each bot to its token; required.
+	Tokens *Tokens
 	// ServerName is the MCP implementation name (default agent_relay).
 	ServerName string
 	// Version is reported in the MCP handshake.
 	Version string
-	// Accept records the reply; required.
-	Accept func(ctx context.Context, replyTo, content, kind string) (Accepted, error)
 	// Log receives lifecycle events.
 	Log func(format string, args ...any)
 }
 
 // Server is the loopback MCP server.
 type Server struct {
-	opts   Options
-	token  string
-	mcp    *mcp.Server
-	http   *http.Server
-	ln     net.Listener
-	addr   string
-	logf   func(string, ...any)
-	closed chan struct{}
+	opts  Options
+	tools []protocol.Tool
+	http  *http.Server
+	ln    net.Listener
+	addr  string
+	logf  func(string, ...any)
+
+	mu      sync.RWMutex
+	call    CallFunc
+	servers map[string]*mcp.Server // per agent, built on first use
 }
 
-// New validates the options and builds the MCP server and handler.
+// New validates the options and loads the tool definitions.
 func New(opts Options) (*Server, error) {
 	if strings.TrimSpace(opts.Addr) == "" {
 		opts.Addr = "127.0.0.1:8765"
@@ -149,8 +84,8 @@ func New(opts Options) (*Server, error) {
 	if !isLoopbackHost(host) {
 		return nil, fmt.Errorf("local MCP address %q is not loopback; the server must stay on 127.0.0.1", opts.Addr)
 	}
-	if opts.Accept == nil {
-		return nil, errors.New("local MCP server needs an Accept function")
+	if opts.Tokens == nil {
+		return nil, errors.New("local MCP server needs the agent tokens")
 	}
 	if opts.ServerName == "" {
 		opts.ServerName = DefaultServerName
@@ -162,37 +97,20 @@ func New(opts Options) (*Server, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	token := opts.Token
-	if token == "" {
-		token, err = NewToken()
-		if err != nil {
-			return nil, err
-		}
+	tools, err := protocol.Tools()
+	if err != nil {
+		return nil, err
 	}
-
-	s := &Server{opts: opts, token: token, logf: logf, closed: make(chan struct{})}
-	s.mcp = mcp.NewServer(&mcp.Implementation{Name: opts.ServerName, Version: opts.Version}, nil)
-	mcp.AddTool(s.mcp, &mcp.Tool{
-		Name: DefaultToolName,
-		Description: "Reply to a message that Agent Relay delivered to this bot. " +
-			"Use the exact reply_to token from the message; other values are refused. " +
-			"Each distinct reply is its own message, so call this again with the same " +
-			"reply_to for progress and for the final answer.",
-	}, s.handleSend)
-	return s, nil
+	return &Server{opts: opts, tools: tools, logf: logf, servers: map[string]*mcp.Server{}}, nil
 }
 
-// NewToken generates a 256-bit loopback token.
-func NewToken() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("loopback token: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+// SetCaller installs the router caller. Until it is set (the socket does not
+// exist yet) every tool call answers that the relay is not connected.
+func (s *Server) SetCaller(call CallFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.call = call
 }
-
-// Token is the loopback token in use.
-func (s *Server) Token() string { return s.token }
 
 // Addr is the listening address (after Listen) or the configured one.
 func (s *Server) Addr() string {
@@ -202,73 +120,111 @@ func (s *Server) Addr() string {
 	return s.opts.Addr
 }
 
-// URL is the endpoint for a bot on this computer. The token is in the path
-// because `orca bot tools add <url>` cannot add an Authorization header.
-func (s *Server) URL() string {
-	return s.URLFor(LoopbackHost)
-}
-
-// URLFor is the endpoint for a bot that reaches this server through host: the
-// loopback name for a bot on this computer, or the sandbox name for a bot in a
-// sandbox VM. The port and token are the same; only the host differs.
-func (s *Server) URLFor(host string) string {
+// URLFor is the endpoint one bot registers: its token in the path, and the
+// host its executor reaches this computer by (loopback, or the sandbox name).
+func (s *Server) URLFor(host, agentID string) (string, bool) {
+	token, ok := s.opts.Tokens.Token(agentID)
+	if !ok {
+		return "", false
+	}
 	_, port, err := net.SplitHostPort(s.Addr())
 	if err != nil {
 		port = ""
 	}
-	return fmt.Sprintf("http://%s/t/%s/mcp", net.JoinHostPort(host, port), s.token)
+	return fmt.Sprintf("http://%s/t/%s/mcp", net.JoinHostPort(host, port), token), true
 }
 
-// redactedURL is the endpoint with the token replaced, for logs.
-func (s *Server) redactedURL() string {
-	return strings.Replace(s.URL(), "/t/"+s.token+"/", "/t/<token>/", 1)
+// serverFor is the MCP server for one Agent: the tools of protocol/tools.json,
+// each relayed to the router for that Agent.
+func (s *Server) serverFor(agentID string) *mcp.Server {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if server, ok := s.servers[agentID]; ok {
+		return server
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: s.opts.ServerName, Version: s.opts.Version}, nil)
+	for _, tool := range s.tools {
+		op := tool.Name
+		server.AddTool(&mcp.Tool{
+			Name:        tool.Name,
+			Title:       tool.Title,
+			Description: tool.Description,
+			InputSchema: tool.InputSchema,
+		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return s.relay(ctx, agentID, op, req.Params.Arguments), nil
+		})
+	}
+	s.servers[agentID] = server
+	return server
 }
+
+func (s *Server) relay(ctx context.Context, agentID, op string, args json.RawMessage) *mcp.CallToolResult {
+	s.mu.RLock()
+	call := s.call
+	s.mu.RUnlock()
+	if call == nil {
+		return errorResult(&wire.CallError{Code: "relay_not_connected", Message: "The daemon is not connected to the relay yet; try again shortly.", Status: 503})
+	}
+	result, err := call(ctx, agentID, op, args)
+	if err != nil {
+		var refused *wire.CallError
+		if errors.As(err, &refused) {
+			return errorResult(refused)
+		}
+		return errorResult(&wire.CallError{Code: "relay_unavailable", Message: err.Error(), Status: 503})
+	}
+	return &mcp.CallToolResult{
+		Content:           []mcp.Content{&mcp.TextContent{Text: string(result)}},
+		StructuredContent: result,
+	}
+}
+
+func errorResult(err *wire.CallError) *mcp.CallToolResult {
+	raw, _ := json.Marshal(map[string]any{"error": err})
+	return &mcp.CallToolResult{
+		IsError:           true,
+		Content:           []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+		StructuredContent: json.RawMessage(raw),
+	}
+}
+
+type agentKey struct{}
 
 // Handler returns the authenticated HTTP handler. Tests use it directly.
 func (s *Server) Handler() http.Handler {
-	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp },
-		&mcp.StreamableHTTPOptions{
-			// Stateless keeps the server from holding per-bot sessions; SSE is
-			// the response mode the V1 verification exercised with Orca.
-			Stateless:      true,
-			SessionTimeout: 30 * time.Minute,
-			Logger:         slog.New(slog.DiscardHandler),
-		})
-
-	mux := http.NewServeMux()
-	// Token-in-path form, for the URL registered with Orca.
-	mux.Handle("/t/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rest := strings.TrimPrefix(r.URL.Path, "/t/")
-		token, tail, ok := strings.Cut(rest, "/")
-		if !ok || !s.validToken(token) {
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		agentID, _ := r.Context().Value(agentKey{}).(string)
+		return s.serverFor(agentID)
+	}, &mcp.StreamableHTTPOptions{
+		// Stateless keeps the server from holding per-bot sessions.
+		Stateless:      true,
+		SessionTimeout: 30 * time.Minute,
+		Logger:         slog.New(slog.DiscardHandler),
+	})
+	serveAs := func(w http.ResponseWriter, r *http.Request, token string) {
+		agentID, ok := s.opts.Tokens.Lookup(token)
+		if !ok {
 			unauthorized(w)
 			return
 		}
-		if tail != "mcp" {
+		r2 := r.WithContext(context.WithValue(r.Context(), agentKey{}, agentID))
+		r2.URL.Path = "/mcp"
+		mcpHandler.ServeHTTP(w, r2)
+	}
+	mux := http.NewServeMux()
+	// Token-in-path form, the URL registered with each bot.
+	mux.Handle("/t/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, tail, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/t/"), "/")
+		if !ok || tail != "mcp" {
 			http.NotFound(w, r)
 			return
 		}
-		r2 := r.Clone(r.Context())
-		r2.URL.Path = "/mcp"
-		mcpHandler.ServeHTTP(w, r2)
+		serveAs(w, r, token)
 	}))
 	// Header form, for clients that can set Authorization.
 	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.validToken(bearer(r)) {
-			unauthorized(w)
-			return
-		}
-		mcpHandler.ServeHTTP(w, r)
+		serveAs(w, r, bearer(r))
 	}))
-	mux.Handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.validToken(bearer(r)) {
-			unauthorized(w)
-			return
-		}
-		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackAddr(r.RemoteAddr) {
 			http.Error(w, "the local MCP server only accepts loopback clients", http.StatusForbidden)
@@ -281,7 +237,7 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-// Listen binds the loopback address and writes the token file.
+// Listen binds the loopback address.
 func (s *Server) Listen() error {
 	if s.ln != nil {
 		return nil
@@ -292,12 +248,7 @@ func (s *Server) Listen() error {
 	}
 	s.ln = ln
 	s.addr = ln.Addr().String()
-	if err := s.writeTokenFile(); err != nil {
-		ln.Close()
-		s.ln = nil
-		return err
-	}
-	s.logf("local MCP listening on %s (token in %s)", s.redactedURL(), s.opts.TokenPath)
+	s.logf("local MCP listening on http://%s/t/<agent token>/mcp", s.addr)
 	return nil
 }
 
@@ -306,10 +257,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Listen(); err != nil {
 		return err
 	}
-	s.http = &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	s.http = &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -319,7 +267,6 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.http.Serve(s.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	close(s.closed)
 	return nil
 }
 
@@ -334,79 +281,8 @@ func (s *Server) Close() error {
 	return nil
 }
 
-func (s *Server) handleSend(ctx context.Context, _ *mcp.CallToolRequest, in ToolInput) (*mcp.CallToolResult, ToolOutput, error) {
-	replyTo := strings.TrimSpace(in.ReplyTo)
-	content := strings.TrimSpace(in.Content)
-	if replyTo == "" {
-		return nil, ToolOutput{}, errors.New("reply_to is required; use the token from the message you received")
-	}
-	if content == "" {
-		return nil, ToolOutput{}, errors.New("content is required")
-	}
-	kind, err := NormaliseKind(in.Kind)
-	if err != nil {
-		return nil, ToolOutput{}, err
-	}
-	if len(content) > 64<<10 {
-		return nil, ToolOutput{}, fmt.Errorf("content is %d bytes; the limit is 65536", len(content))
-	}
-	accepted, err := s.opts.Accept(ctx, replyTo, content, kind)
-	if err != nil {
-		// Returning an error makes the SDK set isError and show the text to
-		// the bot, which is what a refused reply_to needs.
-		return nil, ToolOutput{}, fmt.Errorf("reply refused: %w", err)
-	}
-	out := ToolOutput{
-		Accepted:  true,
-		MessageID: accepted.MessageID,
-		RequestID: accepted.RequestID,
-		State:     accepted.State,
-		Duplicate: accepted.Duplicate,
-	}
-	s.logf("reply accepted for %s (state=%s)", accepted.MessageID, accepted.State)
-	return &mcp.CallToolResult{}, out, nil
-}
-
-func (s *Server) validToken(candidate string) bool {
-	candidate = strings.TrimSpace(candidate)
-	if candidate == "" || len(candidate) != len(s.token) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
-}
-
-func (s *Server) writeTokenFile() error {
-	if s.opts.TokenPath == "" {
-		return nil
-	}
-	dir := filepath.Dir(s.opts.TokenPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("token dir %s: %w", dir, err)
-	}
-	doc := struct {
-		Token     string    `json:"token"`
-		URL       string    `json:"url"`
-		CreatedAt time.Time `json:"created_at"`
-	}{Token: s.token, URL: s.URL(), CreatedAt: time.Now().UTC()}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("token encode: %w", err)
-	}
-	if err := os.WriteFile(s.opts.TokenPath, raw, 0o600); err != nil {
-		return fmt.Errorf("token file %s: %w", s.opts.TokenPath, err)
-	}
-	// WriteFile does not tighten an existing file's mode.
-	if err := os.Chmod(s.opts.TokenPath, 0o600); err != nil {
-		return fmt.Errorf("token file %s: %w", s.opts.TokenPath, err)
-	}
-	return nil
-}
-
 func bearer(r *http.Request) string {
 	header := r.Header.Get("Authorization")
-	if header == "" {
-		return ""
-	}
 	scheme, value, ok := strings.Cut(header, " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
 		return ""
@@ -416,7 +292,7 @@ func bearer(r *http.Request) string {
 
 func unauthorized(w http.ResponseWriter) {
 	w.Header().Set("www-authenticate", `Bearer realm="agent-relay"`)
-	http.Error(w, "loopback token missing or wrong", http.StatusUnauthorized)
+	http.Error(w, "agent token missing, wrong, or for a bot that is not declared", http.StatusUnauthorized)
 }
 
 func isLoopbackAddr(remoteAddr string) bool {

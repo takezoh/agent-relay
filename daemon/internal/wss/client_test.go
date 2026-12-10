@@ -15,7 +15,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
@@ -58,24 +57,13 @@ func (ts *testServer) wsURL() string {
 	return "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/device"
 }
 
-// dispatchFrameInbound builds the frame the Worker sends, including the
-// frame-level protocol and expires_at that C-8 made mandatory.
-func dispatchFrameInbound(messageID string, attempt int) wire.Inbound {
-	return wire.Inbound{
-		Type:      wire.TypeDispatch,
-		Protocol:  wire.Version,
-		ExpiresAt: time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
-		Attempt:   attempt,
-		Message: &wire.Message{
-			MessageID: messageID,
-			BotID:     "c915bfa1-c423-4deb-96f3-3552d45f0222",
-			Body:      "hello",
-		},
-	}
+// refreshFrameInbound is a router frame the device must answer: agents_refresh.
+func refreshFrameInbound() wire.Inbound {
+	return wire.Inbound{Type: wire.TypeAgentsRefresh}
 }
 
 func testHello() wire.Hello {
-	return wire.NewHello(wire.Device{ClientID: "id", Name: "test-device", Platform: "linux", DaemonVersion: "test"}, []wire.Bot{{BotID: "b-1", Name: "Developer"}}, "2026-12-06T11:59:58Z")
+	return wire.NewHello(wire.Device{Name: "test-device", Platform: "linux", Version: "test"}, []wire.Agent{{AgentID: "b-1", Name: "Developer"}}, "2026-12-06T11:59:58Z")
 }
 
 func readFrame(t *testing.T, conn *websocket.Conn) (map[string]any, error) {
@@ -108,8 +96,8 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, what string)
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func TestHelloAndAckRoundTrip(t *testing.T) {
-	acked := make(chan wire.Ack, 1)
+func TestHelloAndRefreshRoundTrip(t *testing.T) {
+	acked := make(chan wire.AgentsSnapshot, 1)
 	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
 		hello, err := readFrame(t, conn)
 		if err != nil {
@@ -127,26 +115,26 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 		if device["name"] != "test-device" {
 			t.Errorf("device = %v", device)
 		}
-		bots := hello["bots"].([]any)
-		if len(bots) != 1 {
-			t.Errorf("bots = %v", bots)
+		agents := hello["agents"].([]any)
+		if len(agents) != 1 {
+			t.Errorf("agents = %v", agents)
 		}
 
-		frame := dispatchFrameInbound("msg_1", 1)
+		frame := refreshFrameInbound()
 		raw, _ := json.Marshal(frame)
 		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
-			t.Errorf("write dispatch: %v", err)
+			t.Errorf("write agents_refresh: %v", err)
 			return
 		}
 		reply, err := readFrame(t, conn)
 		if err != nil {
-			t.Errorf("read ack: %v", err)
+			t.Errorf("read snapshot: %v", err)
 			return
 		}
-		var ack wire.Ack
+		var ack wire.AgentsSnapshot
 		raw, _ = json.Marshal(reply)
 		if err := json.Unmarshal(raw, &ack); err != nil {
-			t.Errorf("ack decode: %v", err)
+			t.Errorf("snapshot decode: %v", err)
 			return
 		}
 		acked <- ack
@@ -161,10 +149,10 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 		BaseDelay: 5 * time.Millisecond,
 		MaxDelay:  20 * time.Millisecond,
 		OnFrame: func(_ context.Context, frame wire.Inbound) (any, error) {
-			if frame.Type != wire.TypeDispatch || frame.Message == nil {
+			if frame.Type != wire.TypeAgentsRefresh {
 				t.Errorf("unexpected frame %+v", frame)
 			}
-			return wire.NewAck(frame.Message.MessageID, "msg_orca_1"), nil
+			return wire.NewAgentsSnapshot([]wire.Agent{{AgentID: "b-1", Name: "Developer"}}, "2026-12-06T12:00:00Z"), nil
 		},
 	})
 	if err != nil {
@@ -175,11 +163,11 @@ func TestHelloAndAckRoundTrip(t *testing.T) {
 
 	select {
 	case ack := <-acked:
-		if ack.MessageID != "msg_1" || ack.OrcaMessageID != "msg_orca_1" || ack.RequestID != "msg_orca_1" {
-			t.Fatalf("ack = %+v", ack)
+		if ack.Type != wire.TypeAgentsSnapshot || len(ack.Agents) != 1 || ack.Agents[0].AgentID != "b-1" {
+			t.Fatalf("snapshot = %+v", ack)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("no ack received")
+		t.Fatal("no snapshot received")
 	}
 	cancel()
 	if err := <-runErr; !errors.Is(err, context.Canceled) {
@@ -408,181 +396,8 @@ func TestSendWithoutConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Send(wire.NewAck("a", "b")); !errors.Is(err, ErrNotConnected) {
+	if err := client.Send(wire.Ping{Type: wire.TypePing}); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("Send = %v, want ErrNotConnected", err)
-	}
-}
-
-// TestDispatchDedupeOverSocket wires the real client to the real dispatch
-// engine and sends the same dispatch frame twice: one Orca send, two acks.
-func TestDispatchDedupeOverSocket(t *testing.T) {
-	acks := make(chan wire.Ack, 4)
-	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
-		if _, err := readFrame(t, conn); err != nil {
-			return
-		}
-		frame := dispatchFrameInbound("msg_dup", 1)
-		raw, _ := json.Marshal(frame)
-		for i := 0; i < 2; i++ {
-			if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
-				return
-			}
-			reply, err := readFrame(t, conn)
-			if err != nil {
-				return
-			}
-			var ack wire.Ack
-			body, _ := json.Marshal(reply)
-			if err := json.Unmarshal(body, &ack); err != nil {
-				return
-			}
-			acks <- ack
-		}
-	})
-
-	var sends atomic.Int32
-	engine := &dispatch.Engine{
-		Resolve: func(context.Context, string, string) (dispatch.Target, error) {
-			return dispatch.Target{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
-		},
-		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
-			sends.Add(1)
-			return dispatch.SendResult{Receipt: "msg_orca_9"}, nil
-		},
-		Store: dispatch.NewMemoryStore(10),
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	client, err := New(Options{
-		URL:       server.wsURL(),
-		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
-		Heartbeat: time.Hour,
-		BaseDelay: 5 * time.Millisecond,
-		MaxDelay:  20 * time.Millisecond,
-		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
-			out := engine.HandleDispatch(ctx, frame)
-			return out.Frame, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = client.Run(ctx) }()
-
-	var got []wire.Ack
-	for i := 0; i < 2; i++ {
-		select {
-		case ack := <-acks:
-			got = append(got, ack)
-		case <-time.After(5 * time.Second):
-			t.Fatalf("only %d acks received", len(got))
-		}
-	}
-	if got[0].OrcaMessageID != "msg_orca_9" || got[1].OrcaMessageID != "msg_orca_9" {
-		t.Fatalf("acks = %+v", got)
-	}
-	if sends.Load() != 1 {
-		t.Fatalf("the duplicate frame must not reach Orca twice, sends = %d", sends.Load())
-	}
-}
-
-// TestTwoStageAckOverSocket pins the order the Worker requires on one socket:
-// the receipt ack (stage=daemon) is written before the Orca CLI runs, the
-// orca-stage ack after it returns. run.go wires OnReceived the same way.
-func TestTwoStageAckOverSocket(t *testing.T) {
-	type staged struct {
-		Stage         string `json:"stage"`
-		MessageID     string `json:"message_id"`
-		OrcaMessageID string `json:"orca_message_id"`
-	}
-	const messageID = "msg_0123456789ab"
-	frames := make(chan staged, 4)
-	var cliRan atomic.Bool
-
-	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
-		if _, err := readFrame(t, conn); err != nil {
-			return
-		}
-		frame := dispatchFrameInbound(messageID, 1)
-		raw, _ := json.Marshal(frame)
-		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
-			return
-		}
-		for i := 0; i < 2; i++ {
-			reply, err := readFrame(t, conn)
-			if err != nil {
-				return
-			}
-			var ack staged
-			body, _ := json.Marshal(reply)
-			if err := json.Unmarshal(body, &ack); err != nil {
-				return
-			}
-			frames <- ack
-		}
-	})
-
-	var client *Client
-	engine := &dispatch.Engine{
-		Resolve: func(context.Context, string, string) (dispatch.Target, error) {
-			return dispatch.Target{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
-		},
-		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
-			cliRan.Store(true)
-			return dispatch.SendResult{Receipt: "msg_0219ae473770"}, nil
-		},
-		Store: dispatch.NewMemoryStore(10),
-		OnReceived: func(rec *dispatch.Record) error {
-			if cliRan.Load() {
-				t.Errorf("the daemon ack must be written before the CLI runs")
-			}
-			return client.Send(wire.NewDaemonAck(rec.MessageID))
-		},
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var err error
-	client, err = New(Options{
-		URL:       server.wsURL(),
-		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
-		Heartbeat: time.Hour,
-		BaseDelay: 5 * time.Millisecond,
-		MaxDelay:  20 * time.Millisecond,
-		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
-			out := engine.HandleDispatch(ctx, frame)
-			if out.Abort != nil {
-				return nil, out.Abort
-			}
-			return out.Frame, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = client.Run(ctx) }()
-
-	var got []staged
-	for i := 0; i < 2; i++ {
-		select {
-		case ack := <-frames:
-			got = append(got, ack)
-		case <-time.After(5 * time.Second):
-			t.Fatalf("only %d frames received", len(got))
-		}
-	}
-	if got[0].Stage != wire.StageDaemon || got[0].MessageID != messageID {
-		t.Fatalf("first frame = %+v, want the daemon-stage ack", got[0])
-	}
-	if got[0].OrcaMessageID != "" {
-		t.Fatalf("a daemon-stage ack must not carry an Orca id: %+v", got[0])
-	}
-	if got[1].Stage != wire.StageOrca || got[1].MessageID != messageID || got[1].OrcaMessageID != "msg_0219ae473770" {
-		t.Fatalf("second frame = %+v, want the orca-stage ack", got[1])
-	}
-	if !cliRan.Load() {
-		t.Fatal("the CLI was never run")
 	}
 }
 
@@ -630,72 +445,5 @@ func TestHeadersAreSentToTheServer(t *testing.T) {
 	defer mu.Unlock()
 	if seen.Get("CF-Access-Client-Id") != "the-id" || seen.Get("CF-Access-Client-Secret") != "the-secret" {
 		t.Fatalf("headers = %v", seen)
-	}
-}
-
-// TestRetryAfterNackSendsExactlyTwice covers the Worker's retry path: a
-// refused attempt is nacked, and the same message id is sent once more when
-// the Worker retries it.
-func TestRetryAfterNackSendsExactlyTwice(t *testing.T) {
-	results := make(chan map[string]any, 4)
-	server := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ int) {
-		if _, err := readFrame(t, conn); err != nil {
-			return
-		}
-		frame := dispatchFrameInbound("msg_retry", 1)
-		raw, _ := json.Marshal(frame)
-		for i := 0; i < 2; i++ {
-			if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
-				return
-			}
-			reply, err := readFrame(t, conn)
-			if err != nil {
-				return
-			}
-			results <- reply
-		}
-	})
-
-	var attempts atomic.Int32
-	engine := &dispatch.Engine{
-		Resolve: func(context.Context, string, string) (dispatch.Target, error) {
-			return dispatch.Target{ID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer"}, nil
-		},
-		Send: func(context.Context, dispatch.SendRequest) (dispatch.SendResult, error) {
-			if attempts.Add(1) == 1 {
-				return dispatch.SendResult{}, &dispatch.SendFailure{Code: "already_in_chat", Cause: errors.New("already in that chat")}
-			}
-			return dispatch.SendResult{Receipt: "msg_orca_retry"}, nil
-		},
-		Store: dispatch.NewMemoryStore(10),
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	client, err := New(Options{
-		URL:       server.wsURL(),
-		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
-		Heartbeat: time.Hour,
-		BaseDelay: 5 * time.Millisecond,
-		MaxDelay:  20 * time.Millisecond,
-		OnFrame: func(ctx context.Context, frame wire.Inbound) (any, error) {
-			return engine.HandleDispatch(ctx, frame).Frame, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = client.Run(ctx) }()
-
-	first := <-results
-	if first["type"] != "nack" || first["code"] != "already_in_chat" {
-		t.Fatalf("first answer = %v", first)
-	}
-	second := <-results
-	if second["type"] != "ack" || second["orca_message_id"] != "msg_orca_retry" {
-		t.Fatalf("retry answer = %v", second)
-	}
-	if attempts.Load() != 2 {
-		t.Fatalf("attempts = %d, want 2", attempts.Load())
 	}
 }

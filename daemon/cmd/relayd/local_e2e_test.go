@@ -1,311 +1,255 @@
 package main
 
-// The local end-to-end test: the whole delivery → reply cycle runs against the
-// fakes in daemon/internal/relay/fake. No network, no Orca process, no
-// Cloudflare: `go test ./...` is the daily verification, and the owner's
-// machine is not involved.
+// The local end-to-end test: the daemon runs against an in-memory router and a
+// scripted Orca CLI (daemon/internal/relay/fake). No network, no Orca process,
+// no Cloudflare: `go test ./...` is the daily verification.
 //
 // Covered here:
-//   - hello carries the bot snapshot from the "Orca" port
-//   - a dispatch frame is delivered through the daemon (daemon-stage ack)
-//   - the send needs `--on orca.sbx`: the adapter learns it from the refusal
-//     and retries exactly once (the fake records both attempts)
-//   - the orca-stage ack reports Orca's message id (state: delivered)
-//   - the bot's answer comes back as a reply frame, on the primary path (the
-//     Local MCP tool) and on the fallback path (the mailbox), and an answer seen
-//     on both paths is one message
-//   - a failure injected into the send is visible as a nack, not a reply
+//   - hello declares the bots whose Local MCP tool was registered
+//   - a notify makes the daemon read the inbox, hand the message to the bot
+//     (learning `--on orca.sbx` from the refusal), and acknowledge it
+//   - a bot answers through its own Local MCP URL, and the router sees the
+//     send as coming from that bot
+//   - a refused send stops the pass at that message; the next notify resumes
+//   - an unknown outcome (the CLI timed out after Orca took the message) is
+//     resent with the same --retry-request id, and Orca replays it: one message
+//   - messages stored while the daemon was away are handed over after hello
+//   - a bot that left Orca is withdrawn from the declaration
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
 	"github.com/takezoh/agent-relay/daemon/internal/relay"
 	"github.com/takezoh/agent-relay/daemon/internal/relay/fake"
-	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
-// localLoop is one running daemon in memory.
-type localLoop struct {
-	transport *fake.Transport
-	clock     *fake.Clock
-	state     *dispatch.MemoryStore
-	engine    *dispatch.Engine
-	// accept is the Local MCP `send_message` handler: the primary reply path.
-	accept func(ctx context.Context, replyTo, content, kind string) (localmcp.Accepted, error)
+const sender = "cf:remote-mcp/muse"
+
+type localDaemon struct {
+	router *fake.Router
+	orca   *fake.Orca
+	mcp    *localmcp.Server
 }
 
-// startLocalLoop runs the loop against the fakes: mailbox polling is on only
-// when the test asks for it (the daemon's --orca-mailbox is opt-in).
-func startLocalLoop(t *testing.T, orcaFake *fake.Orca, sender, mailbox string) *localLoop {
+func startLocal(t *testing.T, o *fake.Orca, tune func(*orca.OrcaCliAdapter)) *localDaemon {
 	t.Helper()
-
-	transport := fake.NewTransport()
-	clock := fake.NewClock(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
-	state := fake.NewState()
-
-	cli := orcaFake.CLI()
-	cli.From = sender
-	engine, resolver := relay.NewEngine(relay.EngineOptions{
-		Delivery:    relay.OrcaDelivery{Orca: cli},
-		Orca:        cli,
-		State:       state,
-		Clock:       clock,
-		SnapshotTTL: time.Minute,
-		SendType:    "question",
-		ToolName:    "agent_relay",
-	})
-
-	replyPorts := mailboxPorts(cli, mailbox, nil)
-
-	loop := &localLoop{transport: transport, clock: clock, state: state, engine: engine}
-	sink := &replySink{}
-	loop.accept = acceptReply(engine, sink.deliver, func(string, ...any) {})
-
+	router := fake.NewRouter()
+	cli := o.CLI()
+	if tune != nil {
+		tune(cli)
+	}
+	tokens, err := localmcp.OpenTokens("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := localmcp.New(localmcp.Options{Addr: "127.0.0.1:0", Tokens: tokens})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Listen(); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() {
+		_ = server.Serve(ctx)
+		close(served)
+	}()
+
+	registrar := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
+		return cli.EnsureTool(ctx, bot.Name, urlFor(localmcp.LoopbackHost))
+	}, server.URLFor, tokens, "agent_relay", true, nil)
+
 	done := make(chan error, 1)
 	go func() {
 		done <- relay.Run(ctx, relay.Options{
-			Engine:        engine,
-			Resolver:      resolver,
+			Resolver:      device.New(cli.BotList, time.Minute),
+			Declare:       registrar.Declare,
+			Delivery:      relay.OrcaDelivery{Orca: cli},
+			ToolName:      "agent_relay",
 			URL:           "wss://relay.invalid/ws/device",
-			ClientID:      "test-client-id",
 			DeviceName:    "local-test-device",
 			Platform:      "test/test",
 			DaemonVersion: "test",
-			Replies:       replyPorts,
-			ReplyPoll:     5 * time.Millisecond,
 			Heartbeat:     time.Hour,
 			BaseDelay:     5 * time.Millisecond,
 			MaxDelay:      10 * time.Millisecond,
-			Clock:         clock,
-			Log:           func(string, ...any) {},
-			Transport:     transport,
-			OnClient: func(send func(any) error) {
-				sink.set(func(frame wire.Reply) error { return send(frame) })
+			CallTimeout:   2 * time.Second,
+			Transport:     router,
+			OnCaller: func(caller *relay.Caller) {
+				server.SetCaller(func(ctx context.Context, agentID, op string, args json.RawMessage) (json.RawMessage, error) {
+					return caller.Call(ctx, agentID, op, args)
+				})
 			},
 		})
 	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
+		<-served
 	})
-	// Wait until the loop has connected (the fake only accepts one).
-	deadline := time.Now().Add(5 * time.Second)
-	for transport.Connects() == 0 && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
+	if !fake.WaitFor(5*time.Second, func() bool { return len(router.Declared()) > 0 }) {
+		t.Fatalf("the daemon never declared its bots: hello = %+v", router.Hello())
 	}
-	return loop
+	return &localDaemon{router: router, orca: o, mcp: server}
 }
 
-func TestLocalDeliveryAndReplyCycle(t *testing.T) {
-	orcaFake := fake.NewOrca("orca.sbx")
-	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
-	transport := loop.transport
+func TestLocalHandOverCycle(t *testing.T) {
+	d := startLocal(t, fake.NewOrca("orca.sbx"), nil)
 
-	if connects := transport.Connects(); connects != 1 {
-		t.Fatalf("connections = %d, want 1", connects)
+	hello := d.router.Hello()
+	if hello.Protocol != 2 || len(hello.Agents) != 1 || hello.Agents[0].AgentID != fake.DeveloperBotID {
+		t.Fatalf("hello = %+v", hello)
 	}
-	// hello carried the bot snapshot (the Orca port's bot list).
-	hello := transport.Hello()
-	if len(hello.Bots) != 1 || hello.Bots[0].BotID != fake.DeveloperBotID {
-		t.Fatalf("hello bots = %+v", hello.Bots)
+	id := d.router.Store(fake.DeveloperBotID, sender, "run the tests")
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
+		t.Fatalf("the message was never acknowledged: unread = %+v", d.router.Unread(fake.DeveloperBotID))
 	}
 
-	const requestID = "msg_local_0001"
-	if err := transport.Dispatch(requestID, fake.DeveloperBotID, "run the test"); err != nil {
-		t.Fatalf("dispatch: %v", err)
+	sent := d.orca.Sent()
+	if len(sent) != 1 {
+		t.Fatalf("orca sends = %+v", sent)
+	}
+	mail := sent[0]
+	if mail.To != "bot:"+fake.DeveloperBotID || mail.On != "orca.sbx" || mail.RetryRequest == "" {
+		t.Fatalf("send = %+v", mail)
+	}
+	for _, want := range []string{"run the tests", "from=" + sender, "message_id=" + id, `reply_to="` + id + `"`} {
+		if !strings.Contains(mail.Body, want) {
+			t.Fatalf("mail body %q lacks %q", mail.Body, want)
+		}
+	}
+	// The `--on` resolution ran for real: one refusal, then one accepted send.
+	if attempts := d.orca.Attempts(); len(attempts) != 2 || attempts[0].On != "" {
+		t.Fatalf("attempts = %+v", attempts)
+	}
+}
+
+func TestABotAnswersThroughItsOwnLocalMCPURL(t *testing.T) {
+	d := startLocal(t, fake.NewOrca(""), nil)
+	url, ok := d.mcp.URLFor(localmcp.LoopbackHost, fake.DeveloperBotID)
+	if !ok || d.orca.ToolURL("Developer", "agent_relay") != url {
+		t.Fatalf("the bot must be registered at its own URL: %q vs %q", url, d.orca.ToolURL("Developer", "agent_relay"))
 	}
 
-	if !transport.WaitForState(requestID, "reply_received", 5*time.Second) {
-		t.Fatalf("state = %q (timeline %v), want reply_received", transport.StateOf(requestID), transport.Timeline(requestID))
+	client := mcp.NewClient(&mcp.Implementation{Name: "bot", Version: "0"}, nil)
+	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint:             url,
+		HTTPClient:           &http.Client{Timeout: 10 * time.Second},
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
 	}
+	defer session.Close()
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "send_message",
+		Arguments: map[string]any{"to": sender, "body": "all green", "reply_to": "msg_000000000001"},
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("send_message: %v %+v", err, result)
+	}
+	sent := d.router.SentMessages()
+	if len(sent) != 1 || sent[0].From != fake.DeveloperBotID || sent[0].Args["body"] != "all green" {
+		t.Fatalf("router saw %+v", sent)
+	}
+}
 
-	// queued -> dispatching -> delivered -> reply_received, in that order.
-	timeline := transport.Timeline(requestID)
-	want := []string{"queued", "dispatching", "delivered", "reply_received"}
-	for i, state := range want {
-		if i >= len(timeline) || timeline[i] != state {
-			t.Fatalf("timeline = %v, want %v", timeline, want)
+func TestARefusedSendStopsThePassAndTheNextNotifyResumesInOrder(t *testing.T) {
+	o := fake.NewOrca("")
+	o.RefuseAll = true
+	d := startLocal(t, o, nil)
+
+	first := d.router.Store(fake.DeveloperBotID, sender, "first")
+	d.router.Store(fake.DeveloperBotID, sender, "second")
+	if !fake.WaitFor(5*time.Second, func() bool { return len(o.Attempts()) >= 1 }) {
+		t.Fatal("the daemon never tried")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := d.router.Position(fake.DeveloperBotID); got != 0 {
+		t.Fatalf("a refused message must stay unread: position = %d", got)
+	}
+	for _, attempt := range o.Attempts() {
+		if !strings.Contains(attempt.Body, "first") {
+			t.Fatalf("the pass must stop at the first message, not skip it: %q", attempt.Body)
 		}
 	}
 
-	// Both ack stages arrived, and the orca stage carried Orca's message id.
-	acks := transport.Acks(requestID)
-	if len(acks) != 2 || acks[0] != "daemon" || acks[1] != "orca" {
-		t.Fatalf("acks = %v, want [daemon orca]", acks)
+	o.SetRefuseAll(false)
+	d.router.Notify(fake.DeveloperBotID)
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
+		t.Fatalf("unread = %+v", d.router.Unread(fake.DeveloperBotID))
 	}
-	if got := transport.OrcaMessageID(requestID); got != "orca_msg_0001" {
-		t.Fatalf("orca message id = %q", got)
-	}
-
-	// The `--on` resolution ran for real: one refusal, then one accepted send.
-	attempts := orcaFake.Attempts()
-	if len(attempts) != 2 {
-		t.Fatalf("send attempts = %d, want 2 (refusal + retry): %+v", len(attempts), attempts)
-	}
-	if attempts[0].On != "" {
-		t.Fatalf("the first attempt must not guess a server: %+v", attempts[0])
-	}
-	if attempts[1].On != "orca.sbx" {
-		t.Fatalf("the retry must carry --on orca.sbx: %+v", attempts[1])
-	}
-	if got := orcaFake.Sent(); len(got) != 1 || got[0].From != "" {
-		t.Fatalf("mailbox-only setup should send once without --from: %+v", got)
-	}
-
-	// The bot's answer reached the Worker as a reply frame (the inbox).
-	inbox := transport.Inbox()
-	if len(inbox) != 1 {
-		t.Fatalf("inbox = %+v", inbox)
-	}
-	if inbox[0].RequestID != requestID || inbox[0].Body != orcaFake.ReplyBody {
-		t.Fatalf("reply = %+v", inbox[0])
-	}
-
-	// The outbox kept the record (state machine, not just frames), and it says
-	// the answer came in on the mailbox.
-	rec, ok := loop.state.Get(requestID)
-	if !ok || loop.state.Len() != 1 {
-		t.Fatalf("outbox records = %d", loop.state.Len())
-	}
-	if len(rec.Replies) != 1 || rec.Replies[0].Via != dispatch.ViaMailbox {
-		t.Fatalf("reply path = %+v", rec.Replies)
+	sent := o.Sent()
+	if len(sent) != 2 || !strings.Contains(sent[0].Body, "message_id="+first) || !strings.Contains(sent[1].Body, "second") {
+		t.Fatalf("sends = %+v", sent)
 	}
 }
 
-// The harness has to be able to fail: a send the CLI refuses must show up as a
-// nack and no reply — not as a silently accepted delivery. This is the injection
-// that proves the E2E checks the behaviour and not just the plumbing.
-func TestLocalCycleDetectsAFailedSend(t *testing.T) {
-	orcaFake := fake.NewOrca("orca.sbx")
-	// The send is refused no matter what: a bot that is gone. The harness must
-	// turn that into a nack with no reply, not into a silent success.
-	orcaFake.RefuseAll = true
+func TestAnUnknownOutcomeIsResentAndOrcaReplaysIt(t *testing.T) {
+	o := fake.NewOrca("")
+	o.TimeoutAfterDelivery = 1 // Orca takes the message, then the CLI times out
+	d := startLocal(t, o, func(cli *orca.OrcaCliAdapter) { cli.SendTimeout = 200 * time.Millisecond })
 
-	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
-	const requestID = "msg_local_0002"
-	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "boom"); err != nil {
-		t.Fatalf("dispatch: %v", err)
+	d.router.Store(fake.DeveloperBotID, sender, "exactly once")
+	if !fake.WaitFor(5*time.Second, func() bool { return len(o.Attempts()) == 1 }) {
+		t.Fatal("the daemon never tried")
+	}
+	time.Sleep(400 * time.Millisecond)
+	if got := d.router.Position(fake.DeveloperBotID); got != 0 {
+		t.Fatalf("an unknown outcome is not acknowledged: position = %d", got)
 	}
 
-	if !loop.transport.WaitForState(requestID, "nacked", 5*time.Second) {
-		t.Fatalf("state = %q (timeline %v), want nacked", loop.transport.StateOf(requestID), loop.transport.Timeline(requestID))
+	d.router.Notify(fake.DeveloperBotID)
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
+		t.Fatal("the resend was never acknowledged")
 	}
-	if got := loop.transport.Inbox(); len(got) != 0 {
-		t.Fatalf("a failed send must not produce a reply: %+v", got)
-	}
-	if got := orcaFake.Sent(); len(got) != 0 {
-		t.Fatalf("orca accepted %d sends, want 0", len(got))
+	attempts := o.Attempts()
+	if len(o.Sent()) != 1 || o.Replays() != 1 || len(attempts) != 2 || attempts[0].RetryRequest != attempts[1].RetryRequest {
+		t.Fatalf("sent=%d replays=%d attempts=%+v", len(o.Sent()), o.Replays(), attempts)
 	}
 }
 
-// The primary reply path: the bot calls the Local MCP tool with the reply_to it
-// was given, and the answer becomes a reply frame without any mailbox.
-func TestToolReplyReachesTheInboxWithoutMailbox(t *testing.T) {
-	orcaFake := fake.NewOrca("") // this computer: no --on, one attempt
-	orcaFake.NoReply = true      // the bot answers through the tool, not the mailbox
-	loop := startLocalLoop(t, orcaFake, "term_sender", "")
-
-	const requestID = "msg_local_0003"
-	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "answer through the tool"); err != nil {
-		t.Fatalf("dispatch: %v", err)
+func TestMailStoredWhileAwayIsHandedOverAfterHello(t *testing.T) {
+	d := startLocal(t, fake.NewOrca(""), nil)
+	connects := d.router.Connects()
+	d.router.Drop()
+	d.router.Store(fake.DeveloperBotID, sender, "while away")
+	if !fake.WaitFor(5*time.Second, func() bool { return d.router.Connects() > connects }) {
+		t.Fatal("the daemon never reconnected")
 	}
-	if !loop.transport.WaitForState(requestID, "delivered", 5*time.Second) {
-		t.Fatalf("state = %q, want delivered", loop.transport.StateOf(requestID))
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
+		t.Fatalf("unread = %+v", d.router.Unread(fake.DeveloperBotID))
 	}
-
-	if sent := orcaFake.Sent(); len(sent) != 1 || sent[0].From != "term_sender" {
-		t.Fatalf("expected delivery from term_sender, got %+v", sent)
-	}
-
-	accepted, err := loop.accept(context.Background(), requestID, "done from the tool", "reply")
-	if err != nil {
-		t.Fatalf("accept: %v", err)
-	}
-	if accepted.State != string(dispatch.StateReplyReceived) {
-		t.Fatalf("accepted = %+v", accepted)
-	}
-	if !loop.transport.WaitForState(requestID, "reply_received", 5*time.Second) {
-		t.Fatalf("state = %q (timeline %v)", loop.transport.StateOf(requestID), loop.transport.Timeline(requestID))
-	}
-	inbox := loop.transport.Inbox()
-	if len(inbox) != 1 || inbox[0].Body != "done from the tool" {
-		t.Fatalf("inbox = %+v", inbox)
-	}
-	rec, _ := loop.state.Get(requestID)
-	if len(rec.Replies) != 1 || rec.Replies[0].Via != dispatch.ViaMCPTool {
-		t.Fatalf("reply path = %+v", rec.Replies)
+	if sent := d.orca.Sent(); len(sent) != 1 || !strings.Contains(sent[0].Body, "while away") {
+		t.Fatalf("sends = %+v", sent)
 	}
 }
 
-// A bot that answers both ways (the tool, then the mailbox — or the other way
-// round) is one answer, not two messages.
-func TestBothReplyPathsFoldIntoOneAnswer(t *testing.T) {
-	orcaFake := fake.NewOrca("")
-	orcaFake.NoReply = true
-	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
-
-	const requestID = "msg_local_0004"
-	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "answer twice"); err != nil {
-		t.Fatalf("dispatch: %v", err)
+func TestABotThatLeftOrcaIsWithdrawn(t *testing.T) {
+	o := fake.NewOrca("")
+	o.SetBots([]orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}, {ID: qaBotID, Name: "QA"}})
+	d := startLocal(t, o, nil)
+	if got := len(d.router.Declared()); got != 2 {
+		t.Fatalf("declared = %d", got)
 	}
-	if !loop.transport.WaitForState(requestID, "delivered", 5*time.Second) {
-		t.Fatalf("state = %q, want delivered", loop.transport.StateOf(requestID))
+	o.SetBots([]orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}})
+	d.router.RequestRefresh()
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Declared()) == 1 }) {
+		t.Fatalf("declared = %+v", d.router.Declared())
 	}
-
-	const body = "the same answer on both paths"
-	if _, err := loop.accept(context.Background(), requestID, body, "reply"); err != nil {
-		t.Fatalf("tool reply: %v", err)
-	}
-	// The mailbox now reports the same answer for the same request.
-	orcaFake.QueueReply(loop.transport.OrcaMessageID(requestID), body)
-	if got := orcaFake.PendingMail(); got != 1 {
-		t.Fatalf("the fake mailbox must hold the queued answer, has %d", got)
-	}
-
-	// The mailbox poll ran (it consumed the mail) and folded the answer.
-	polled := time.Now().Add(5 * time.Second)
-	for orcaFake.PendingMail() > 0 && time.Now().Before(polled) {
-		time.Sleep(2 * time.Millisecond)
-	}
-	if got := orcaFake.PendingMail(); got != 0 {
-		t.Fatalf("the mailbox was never polled: %d mail(s) pending", got)
-	}
-	// Give the poll a few more rounds: a second frame would show up.
-	time.Sleep(50 * time.Millisecond)
-
-	inbox := loop.transport.Inbox()
-	if len(inbox) != 1 {
-		t.Fatalf("the same answer on both paths must be one message, got %+v", inbox)
-	}
-	rec, _ := loop.state.Get(requestID)
-	if len(rec.Replies) != 1 {
-		t.Fatalf("the outbox must keep one answer: %+v", rec.Replies)
-	}
-}
-
-// Neither path answers: the request stays delivered and the inbox stays empty.
-func TestNoReplyLeavesTheRequestDelivered(t *testing.T) {
-	orcaFake := fake.NewOrca("")
-	orcaFake.NoReply = true
-	loop := startLocalLoop(t, orcaFake, "", "term_local_test")
-
-	const requestID = "msg_local_0005"
-	if err := loop.transport.Dispatch(requestID, fake.DeveloperBotID, "nobody answers"); err != nil {
-		t.Fatalf("dispatch: %v", err)
-	}
-	if !loop.transport.WaitForState(requestID, "delivered", 5*time.Second) {
-		t.Fatalf("state = %q, want delivered", loop.transport.StateOf(requestID))
-	}
-	time.Sleep(60 * time.Millisecond)
-	if state := loop.transport.StateOf(requestID); state != "delivered" {
-		t.Fatalf("state = %q, want delivered (no reply arrived)", state)
-	}
-	if influx := loop.transport.Inbox(); len(influx) != 0 {
-		t.Fatalf("inbox = %+v, want empty", influx)
+	if d.router.Declared()[0].AgentID != fake.DeveloperBotID {
+		t.Fatalf("declared = %+v", d.router.Declared())
 	}
 }

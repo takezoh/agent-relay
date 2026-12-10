@@ -184,15 +184,16 @@ func Resolve(bots []orca.Bot, botID, botName string) (orca.Bot, error) {
 	}
 }
 
-// Payload converts bots to the snapshot shape sent in `hello`.
-func Payload(bots []orca.Bot) []wire.Bot {
-	out := make([]wire.Bot, 0, len(bots))
+// Agents converts bots to the Agents the device declares in hello and
+// agents_snapshot: one Agent per bot, keyed by the bot UUID.
+func Agents(bots []orca.Bot) []wire.Agent {
+	out := make([]wire.Agent, 0, len(bots))
 	for _, bot := range bots {
-		out = append(out, wire.Bot{
-			BotID:     bot.ID,
-			Name:      bot.Name,
-			Specialty: bot.Specialty,
-			Paused:    bot.Paused,
+		out = append(out, wire.Agent{
+			AgentID:     bot.ID,
+			Name:        bot.Name,
+			Description: bot.Specialty,
+			Paused:      bot.Paused,
 		})
 	}
 	return out

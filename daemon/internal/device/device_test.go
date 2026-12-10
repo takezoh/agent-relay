@@ -126,12 +126,12 @@ func TestSnapshotPropagatesErrors(t *testing.T) {
 	}
 }
 
-func TestPayloadShape(t *testing.T) {
-	payload := Payload(sampleBots())
+func TestAgentsShape(t *testing.T) {
+	payload := Agents(sampleBots())
 	if len(payload) != 3 {
 		t.Fatalf("got %d entries", len(payload))
 	}
-	if payload[0].BotID != devID || payload[0].Name != "Developer" || payload[0].Specialty != "code" {
+	if payload[0].AgentID != devID || payload[0].Name != "Developer" || payload[0].Description != "code" {
 		t.Fatalf("first = %+v", payload[0])
 	}
 	if !payload[1].Paused {

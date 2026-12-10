@@ -1,6 +1,0 @@
-{
-  "type": "ack_recorded",
-  "stage": "orca",
-  "message_id": "msg_0123456789ab",
-  "state": "delivered"
-}

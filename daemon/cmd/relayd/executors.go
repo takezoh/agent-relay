@@ -22,7 +22,6 @@ func configureCLI(cli *orca.OrcaCliAdapter, cfg config.Config, sanitize bool) {
 	cli.Log = logf
 	cli.Timeout = cfg.OrcaTimeout
 	cli.SendTimeout = cfg.SendTimeout
-	cli.CheckPeriod = cfg.CheckTimeout
 	cli.From = cfg.OrcaFrom
 	cli.SanitizeEnvironment = sanitize
 	cli.SelfBotID = cfg.SelfBotID
@@ -31,10 +30,8 @@ func configureCLI(cli *orca.OrcaCliAdapter, cfg config.Config, sanitize bool) {
 }
 
 // buildFleet gives every executor its own adapter, whose Runner carries the
-// executor's hops. local is the adapter for this computer's mailbox. tune sets
-// the settings every adapter shares.
-func buildFleet(specs []config.Target, localBin string, tune func(*orca.OrcaCliAdapter),
-	local *orca.OrcaCliAdapter) (*fleet.Fleet, error) {
+// executor's hops. tune sets the settings every adapter shares.
+func buildFleet(specs []config.Target, localBin string, tune func(*orca.OrcaCliAdapter)) (*fleet.Fleet, error) {
 
 	targets := make([]fleet.Target, 0, len(specs))
 	for _, spec := range specs {
@@ -44,7 +41,7 @@ func buildFleet(specs []config.Target, localBin string, tune func(*orca.OrcaCliA
 			ToolHost: toolHostOf(spec.Hops),
 		})
 	}
-	return fleet.New(targets, local, logf)
+	return fleet.New(targets, logf)
 }
 
 // toolHostOf is the host a bot in this executor uses to reach the Local MCP

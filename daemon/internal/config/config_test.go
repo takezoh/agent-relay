@@ -62,8 +62,8 @@ func TestLoadDefaultsAndEnv(t *testing.T) {
 	if cfg.TokenSource != "environment" {
 		t.Fatalf("TokenSource = %q", cfg.TokenSource)
 	}
-	if cfg.MCPTokenPath != filepath.Join("/tmp/relay-state", DefaultMCPTokenName) {
-		t.Fatalf("MCPTokenPath = %q", cfg.MCPTokenPath)
+	if cfg.AgentTokensPath != filepath.Join("/tmp/relay-state", DefaultAgentTokensName) {
+		t.Fatalf("AgentTokensPath = %q", cfg.AgentTokensPath)
 	}
 	if cfg.ToolName != DefaultToolName {
 		t.Fatalf("ToolName = %q", cfg.ToolName)

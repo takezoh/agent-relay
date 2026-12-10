@@ -9,8 +9,6 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 | Daemon (Go) | `daemon/internal/wire/` |
 | Embedded contract for Go | `protocol/protocol.go` (`version`, `tools.json`) |
 
-`v1/` holds the previous revision until the daemon moves to v2; it is deleted then.
-
 ## Model
 
 - **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and reads its inbox with `agent_call`.

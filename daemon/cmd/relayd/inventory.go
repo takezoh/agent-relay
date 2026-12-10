@@ -83,7 +83,7 @@ func inventoryExecutors(ctx context.Context, path, bin string, timeout time.Dura
 			c.Timeout = timeout
 		}
 	}
-	fl, err := buildFleet(specs, bin, tune, orca.New(bin))
+	fl, err := buildFleet(specs, bin, tune)
 	if err != nil {
 		return err
 	}

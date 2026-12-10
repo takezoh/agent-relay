@@ -8,13 +8,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
+
 	"runtime"
 	"time"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
-	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 )
 
 type check struct {
@@ -77,14 +76,14 @@ func doctorCommand(args []string) error {
 			record("service token", false, "set "+config.EnvClientID+"/"+config.EnvClientSecret+" or "+config.EnvTokenFile)
 		}
 
-		if info, err := os.Stat(cfg.MCPTokenPath); err == nil {
+		if info, err := os.Stat(cfg.AgentTokensPath); err == nil {
 			if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-				record("loopback token file", false, fmt.Sprintf("%s is mode %04o; chmod 600 it", cfg.MCPTokenPath, info.Mode().Perm()))
+				record("agent token file", false, fmt.Sprintf("%s is mode %04o; chmod 600 it", cfg.AgentTokensPath, info.Mode().Perm()))
 			} else {
-				record("loopback token file", true, fmt.Sprintf("%s exists (mode %04o)", cfg.MCPTokenPath, info.Mode().Perm()))
+				record("agent token file", true, fmt.Sprintf("%s exists (mode %04o)", cfg.AgentTokensPath, info.Mode().Perm()))
 			}
 		} else {
-			record("loopback token file", true, cfg.MCPTokenPath+" (written on run)")
+			record("agent token file", true, cfg.AgentTokensPath+" (written on run)")
 		}
 
 		if ln, err := net.Listen("tcp", cfg.MCPAddr); err != nil {
@@ -94,12 +93,6 @@ func doctorCommand(args []string) error {
 			record("local MCP address", true, cfg.MCPAddr+" is bindable")
 		}
 
-		store, err := dispatch.NewFileStore(filepath.Join(cfg.StateDir, "outbox.json"), dispatch.DefaultStoreLimit)
-		if err != nil {
-			record("outbox", false, err.Error())
-		} else {
-			record("outbox", true, fmt.Sprintf("%d records in %s", store.Len(), store.Path()))
-		}
 	}
 
 	bin := "orca"

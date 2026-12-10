@@ -1,8 +1,0 @@
-{
-  "type": "reply",
-  "request_id": "msg_0123456789ab",
-  "orca_message_id": "msg_5d74b9d681cb",
-  "kind": "reply",
-  "body": "LGTM",
-  "from_handle": "orca_session_id:aaa"
-}

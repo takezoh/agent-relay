@@ -25,10 +25,7 @@ type Target struct {
 // and the resolver use it exactly as they use one CLI.
 type Fleet struct {
 	targets []Target
-	// local reads this computer's own Orca for the mailbox fallback
-	// (`orchestration check`). It is never used for sends.
-	local *orca.OrcaCliAdapter
-	log   func(format string, args ...any)
+	log     func(format string, args ...any)
 
 	mu       sync.Mutex
 	table    Table
@@ -37,12 +34,9 @@ type Fleet struct {
 
 // New builds a Fleet. Target names must be unique and non-empty, and every
 // adapter must be set.
-func New(targets []Target, local *orca.OrcaCliAdapter, log func(string, ...any)) (*Fleet, error) {
+func New(targets []Target, log func(string, ...any)) (*Fleet, error) {
 	if len(targets) == 0 {
 		return nil, errors.New("fleet: at least one executor is required")
-	}
-	if local == nil {
-		return nil, errors.New("fleet: the local Orca adapter is required for the mailbox")
 	}
 	seen := map[string]bool{}
 	for _, t := range targets {
@@ -64,7 +58,7 @@ func New(targets []Target, local *orca.OrcaCliAdapter, log func(string, ...any))
 	if log == nil {
 		log = func(string, ...any) {}
 	}
-	return &Fleet{targets: targets, local: local, log: log}, nil
+	return &Fleet{targets: targets, log: log}, nil
 }
 
 // Refresh reads every executor's bot list in parallel and plans the routes. An
@@ -152,15 +146,10 @@ func (f *Fleet) SendDetailed(ctx context.Context, req orca.SendRequest) (orca.Se
 	return target.Cli.SendDetailed(ctx, req)
 }
 
-// Check implements relay.OrcaPort. The mailbox belongs to this computer's Orca.
-func (f *Fleet) Check(ctx context.Context, terminal string) ([]orca.Mail, error) {
-	return f.local.Check(ctx, terminal)
-}
-
 // EnsureTool registers the Local MCP tool with one bot through the executor that
 // holds it. urlFor gives the endpoint for a host name, and the bot's executor
 // decides which host its bot uses (Target.ToolHost). The bot must be in the
-// current table, which a Refresh (start-up, hello, bots_refresh) always leaves
+// current table, which a Refresh (start-up, hello, agents_refresh) always leaves
 // behind.
 func (f *Fleet) EnsureTool(ctx context.Context, bot orca.Bot, urlFor func(host string) string) error {
 	route, ok := f.route(bot.ID)

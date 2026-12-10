@@ -1,5 +1,0 @@
-{
-  "type": "bots_refresh_failed",
-  "code": "cli_timeout",
-  "reason": "orca bot list timed out after 120s"
-}

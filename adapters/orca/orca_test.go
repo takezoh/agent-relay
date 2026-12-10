@@ -281,30 +281,6 @@ func TestEnsureToolAddsWhenMissing(t *testing.T) {
 	})
 }
 
-func TestParseMailFindsRequestID(t *testing.T) {
-	raw := []byte(`{"ok":true,"result":{"messages":[
-		{"id":"msg_5d74b9d681cb","body":"the answer","from_handle":"orca_session_id:abc","payload":{"requestId":"msg_0219ae473770","botAnswer":true}},
-		{"id":"msg_other","body":"unrelated","payload":"{\"requestId\":\"msg_ffff\"}"},
-		{"id":"msg_none","body":"no payload"}
-	]}}`)
-	mail, err := ParseMail(raw)
-	if err != nil {
-		t.Fatalf("ParseMail: %v", err)
-	}
-	if len(mail) != 3 {
-		t.Fatalf("got %d rows", len(mail))
-	}
-	if mail[0].RequestID != "msg_0219ae473770" || mail[0].Body != "the answer" || mail[0].FromHandle != "orca_session_id:abc" {
-		t.Fatalf("first row = %+v", mail[0])
-	}
-	if mail[1].RequestID != "msg_ffff" {
-		t.Fatalf("string payload not decoded: %+v", mail[1])
-	}
-	if mail[2].RequestID != "" {
-		t.Fatalf("row without payload = %+v", mail[2])
-	}
-}
-
 func TestVersion(t *testing.T) {
 	runner := &fakeRunner{result: jsonResult("1.4.286\n")}
 	cli := newTestCLI(runner)

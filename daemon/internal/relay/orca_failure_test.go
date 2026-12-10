@@ -10,15 +10,12 @@ package relay
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/daemon/internal/relay/fake"
-	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
 const failureTestBot = fake.DeveloperBotID
@@ -213,111 +210,6 @@ func TestSendTimeoutGivesUpWithoutRetrying(t *testing.T) {
 	if attempts := o.Attempts(); len(attempts) != 1 {
 		t.Fatalf("a timeout must not be retried, got %d attempts", len(attempts))
 	}
-}
-
-func TestTerminalOnlyMailboxIsAWarningAndStillYieldsAnswers(t *testing.T) {
-	o := fake.NewOrca("")
-	o.TerminalOnlyMailbox = true
-	o.NoReply = true
-	cli := o.CLI()
-
-	// One delivered message to answer.
-	if _, err := cli.Send(context.Background(), failureTestBot, "s", "b"); err != nil {
-		t.Fatalf("send: %v", err)
-	}
-	o.QueueReply("orca_msg_0001", "the mailbox answer")
-
-	var logs []string
-	port := &MailboxReplies{Orca: cli, Terminal: "term_1", Log: func(format string, args ...any) {
-		logs = append(logs, format)
-	}}
-	replies, err := port.Poll(context.Background())
-	if err != nil {
-		t.Fatalf("poll: %v", err)
-	}
-	if len(replies) != 1 || replies[0].Body != "the mailbox answer" || replies[0].Via != ViaMailbox {
-		t.Fatalf("replies = %+v", replies)
-	}
-	if replies[0].Ref != "orca_reply_0001" {
-		t.Fatalf("the mail id must travel as Ref: %+v", replies[0])
-	}
-	// A second poll (the mailbox was consumed) must not repeat the warning.
-	if _, err := port.Poll(context.Background()); err != nil {
-		t.Fatalf("second poll: %v", err)
-	}
-	if len(logs) != 1 || !strings.Contains(logs[0], "terminal-only") {
-		t.Fatalf("the terminal-only warning must be logged once, got %v", logs)
-	}
-	// The warning is also visible to a caller that reads the adapter directly.
-	if _, err := cli.Check(context.Background(), "term_1"); !errors.Is(err, orca.ErrTerminalOnlyMailbox) {
-		t.Fatalf("Check must expose the warning: %v", err)
-	}
-}
-
-func TestReplyPortNeedsATerminal(t *testing.T) {
-	port := &MailboxReplies{Orca: fake.NewOrca("").CLI()}
-	if _, err := port.Poll(context.Background()); !errors.Is(err, ErrNoMailbox) {
-		t.Fatalf("a mailbox port without a handle is a configuration error: %v", err)
-	}
-}
-
-func TestPollOnceResolvesTokensAndCountsUnknownIDs(t *testing.T) {
-	o := fake.NewOrca("")
-	o.NoReply = true
-	cli := o.CLI()
-	engine, _ := NewEngine(EngineOptions{
-		Delivery: OrcaDelivery{Orca: cli},
-		Orca:     cli,
-		State:    dispatch.NewMemoryStore(10),
-		Clock:    wallClock{},
-	})
-
-	// A delivered record: the mailbox answers Orca's message id, the outbox
-	// resolves it to the relay id before anything goes to the Worker.
-	if err := engine.Store.Put(&dispatch.Record{
-		MessageID:     "msg_0123456789ab",
-		OrcaMessageID: "orca_msg_0001",
-		RequestID:     "orca_msg_0001",
-		State:         dispatch.StateDelivered,
-	}); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-
-	o.QueueReply("orca_msg_0001", "the answer")
-	o.QueueReply("msg_not_ours", "not ours")
-
-	var sent []wire.Reply
-	var logs []string
-	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	port := &MailboxReplies{Orca: cli, Terminal: "term_1", Log: logf}
-	if err := PollOnce(context.Background(), port, engine, func(frame wire.Reply) error {
-		sent = append(sent, frame)
-		return nil
-	}, logf); err != nil {
-		t.Fatalf("PollOnce: %v", err)
-	}
-	if len(sent) != 1 || sent[0].RequestID != "msg_0123456789ab" || sent[0].Body != "the answer" {
-		t.Fatalf("only the known mail may become a frame: %+v", sent)
-	}
-	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "unknown reply id: 1") {
-		t.Fatalf("the unknown id must be counted in one line: %q", joined)
-	}
-	if strings.Contains(joined, "msg_not_ours") || strings.Contains(joined, "not ours") {
-		t.Fatalf("the log must carry the count only: %q", joined)
-	}
-
-	// The same answer recorded twice (once per path) is one message.
-	if _, err := engine.RecordSourceReply(context.Background(), dispatch.SourceReply{
-		ReplyTo: "msg_0123456789ab", Body: "the answer", Kind: "reply", Via: dispatch.ViaMCPTool,
-	}); err != nil {
-		t.Fatalf("tool reply: %v", err)
-	}
-	rec, _ := engine.Store.Get("msg_0123456789ab")
-	if len(rec.Replies) != 1 {
-		t.Fatalf("the same answer on both paths must be one record: %+v", rec.Replies)
-	}
-
 }
 
 // envValue reads one variable out of a []string environment ("" when absent).

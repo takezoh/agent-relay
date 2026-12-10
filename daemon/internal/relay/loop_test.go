@@ -2,31 +2,16 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/device"
-	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
-
-// These are the pure pieces the loop hands to the wire: they take their inputs
-// as arguments, so they need no port and no fake.
-
-func TestReplyHintNamesTheNormalisedTool(t *testing.T) {
-	hint := ReplyHint("agent-relay") // Orca normalises '-' to '_'
-	body := hint(&dispatch.Record{MessageID: "msg_1"})
-	if !strings.Contains(body, "mcp__agent_relay__send_message") {
-		t.Fatalf("hint = %q", body)
-	}
-	if !strings.Contains(body, `reply_to="msg_1"`) {
-		t.Fatalf("hint must carry the reply token: %q", body)
-	}
-}
 
 func TestObservedAtIsRFC3339OrAbsent(t *testing.T) {
 	if got := observedAt(time.Time{}); got != "" {
@@ -38,47 +23,90 @@ func TestObservedAtIsRFC3339OrAbsent(t *testing.T) {
 	}
 }
 
-// A `bots_refresh` request is one re-read of `orca bot list --json`: the answer
-// is the snapshot (with its observation time) or a classified failure. Silence
-// is not an option: the Worker cannot tell it apart from a lost frame.
-func TestBotsRefreshAnswersWithASnapshotOrAFailure(t *testing.T) {
+// agents_refresh is one re-read of `orca bot list --json`: the answer is the
+// declared Agents (with the observation time) or a classified failure. Silence
+// is not an option: the router cannot tell it apart from a lost frame.
+func TestAgentsRefreshAnswersWithASnapshotOrAFailure(t *testing.T) {
 	botID := "c915bfa1-c423-4deb-96f3-3552d45f0222"
 	quiet := func(string, ...any) {}
+	all := func(bots []orca.Bot) []wire.Agent { return device.Agents(bots) }
 
 	fresh := device.New(func(context.Context) ([]orca.Bot, error) {
 		return []orca.Bot{{ID: botID, Name: "Developer", Specialty: "coding"}}, nil
 	}, time.Hour)
-	answer := BotsRefresh(context.Background(), fresh, quiet)
-	snapshot, ok := answer.(wire.BotsSnapshot)
-	if !ok {
-		t.Fatalf("a successful refresh must answer with a snapshot, got %T", answer)
+	snapshot, ok := AgentsRefresh(context.Background(), fresh, all, quiet).(wire.AgentsSnapshot)
+	if !ok || snapshot.ObservedAt == "" || len(snapshot.Agents) != 1 || snapshot.Agents[0].AgentID != botID {
+		t.Fatalf("snapshot = %+v (%v)", snapshot, ok)
 	}
-	if snapshot.Type != wire.TypeBotsSnapshot || snapshot.ObservedAt == "" {
-		t.Fatalf("snapshot = %+v", snapshot)
-	}
-	if len(snapshot.Bots) != 1 || snapshot.Bots[0].BotID != botID {
-		t.Fatalf("snapshot bots = %+v", snapshot.Bots)
-	}
-	if _, err := time.Parse(time.RFC3339, snapshot.ObservedAt); err != nil {
-		t.Fatalf("observed_at %q is not RFC 3339: %v", snapshot.ObservedAt, err)
+
+	none := func([]orca.Bot) []wire.Agent { return nil }
+	empty, _ := AgentsRefresh(context.Background(), fresh, none, quiet).(wire.AgentsSnapshot)
+	if empty.Agents == nil || len(empty.Agents) != 0 {
+		t.Fatalf("a bot that is not declared is left out, and the list is still a list: %+v", empty)
 	}
 
 	timedOut := device.New(func(context.Context) ([]orca.Bot, error) {
 		return nil, fmt.Errorf("orca bot list: %w after 120s", orca.ErrTimeout)
 	}, time.Hour)
-	failure, ok := BotsRefresh(context.Background(), timedOut, quiet).(wire.BotsRefreshFailed)
-	if !ok {
-		t.Fatal("a failed refresh must answer with a failure frame")
-	}
-	if failure.Code != "cli_timeout" || failure.Reason == "" {
-		t.Fatalf("failure = %+v", failure)
+	failure, ok := AgentsRefresh(context.Background(), timedOut, all, quiet).(wire.AgentsRefreshFailed)
+	if !ok || failure.Code != "cli_timeout" || failure.Reason == "" {
+		t.Fatalf("failure = %+v (%v)", failure, ok)
 	}
 
 	broken := device.New(func(context.Context) ([]orca.Bot, error) {
 		return nil, errors.New("orca bot list exited 1: boom")
 	}, time.Hour)
-	failure, ok = BotsRefresh(context.Background(), broken, quiet).(wire.BotsRefreshFailed)
+	failure, ok = AgentsRefresh(context.Background(), broken, all, quiet).(wire.AgentsRefreshFailed)
 	if !ok || failure.Code != "bot_list_failed" {
 		t.Fatalf("an Orca CLI error must be bot_list_failed, got %+v (%v)", failure, ok)
+	}
+}
+
+// The caller matches answers to calls, reports refusals as CallError, and ends
+// waiting calls when the socket is replaced.
+func TestCallerMatchesAnswersAndFailsOnLinkLoss(t *testing.T) {
+	sent := make(chan wire.AgentCall, 4)
+	caller := NewCaller(func(frame any) error {
+		sent <- frame.(wire.AgentCall)
+		return nil
+	}, time.Second)
+
+	type outcome struct {
+		raw json.RawMessage
+		err error
+	}
+	done := make(chan outcome, 3)
+	go func() {
+		raw, err := caller.Call(context.Background(), "bot", "list_messages", map[string]any{"unread_only": true})
+		done <- outcome{raw, err}
+	}()
+	call := <-sent
+	if call.Op != "list_messages" || call.AgentID != "bot" || string(call.Args) != `{"unread_only":true}` {
+		t.Fatalf("call = %+v", call)
+	}
+	caller.Resolve(wire.Inbound{Type: wire.TypeAgentResult, CallID: call.CallID, OK: true, Result: json.RawMessage(`{"messages":[]}`)})
+	if got := <-done; got.err != nil || string(got.raw) != `{"messages":[]}` {
+		t.Fatalf("got %+v", got)
+	}
+
+	go func() {
+		raw, err := caller.Call(context.Background(), "bot", "acknowledge", map[string]any{"message_id": "msg_0123456789ab"})
+		done <- outcome{raw, err}
+	}()
+	call = <-sent
+	caller.Resolve(wire.Inbound{Type: wire.TypeAgentResult, CallID: call.CallID, Error: &wire.CallError{Code: "message_not_found", Status: 404}})
+	var refused *wire.CallError
+	if got := <-done; !errors.As(got.err, &refused) || refused.Code != "message_not_found" {
+		t.Fatalf("got %+v", got)
+	}
+
+	go func() {
+		raw, err := caller.Call(context.Background(), "bot", "list_agents", nil)
+		done <- outcome{raw, err}
+	}()
+	<-sent
+	caller.FailAll()
+	if got := <-done; !errors.Is(got.err, ErrLinkLost) {
+		t.Fatalf("got %+v", got)
 	}
 }

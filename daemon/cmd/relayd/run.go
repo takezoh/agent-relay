@@ -2,23 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
-	"github.com/takezoh/agent-relay/daemon/internal/dispatch"
+	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
 	"github.com/takezoh/agent-relay/daemon/internal/relay"
-	"github.com/takezoh/agent-relay/daemon/internal/wire"
 	"github.com/takezoh/agent-relay/daemon/internal/wss"
 )
 
@@ -28,8 +26,8 @@ type configFlags struct {
 }
 
 func (cf *configFlags) add(fs *flag.FlagSet) {
-	fs.StringVar(&cf.values.URL, "url", "", "Worker WebSocket URL (env "+config.EnvURL+")")
-	fs.StringVar(&cf.values.DeviceName, "device-name", "", "label shown in the Worker (env "+config.EnvDeviceName+")")
+	fs.StringVar(&cf.values.URL, "url", "", "router WebSocket URL (env "+config.EnvURL+")")
+	fs.StringVar(&cf.values.DeviceName, "device-name", "", "label shown in the relay (env "+config.EnvDeviceName+")")
 	fs.StringVar(&cf.values.HostName, "host-name", "", "stable name of this computer, part of its device id; lower-cased (env "+config.EnvHostName+", default the OS host name)")
 	fs.StringVar(&cf.values.TokenFile, "token-file", "", "JSON Service Token file, mode 0600 (env "+config.EnvTokenFile+")")
 	fs.StringVar(&cf.values.StateDir, "state-dir", "", "state directory (env "+config.EnvStateDir+")")
@@ -37,7 +35,6 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.OrcaOn, "orca-on", "", "Orca server that owns the target bots, passed as --on (env "+config.EnvOrcaOn+"; empty = discover from bot list or the send error)")
 	fs.StringVar(&cf.values.SelfBotID, "self-bot-id", "", "this device's own bot UUID (env "+config.EnvSelfBotID+")")
 	fs.StringVar(&cf.values.OrcaFrom, "orca-from", "", "Orca sender handle passed as --from (env "+config.EnvOrcaFrom+")")
-	fs.StringVar(&cf.values.OrcaMailbox, "orca-mailbox", "", "terminal handle for fallback reply polling (env "+config.EnvOrcaMailbox+")")
 	fs.StringVar(&cf.values.MCPAddr, "mcp-addr", "", "loopback address for the local MCP server (env "+config.EnvMCPAddr+")")
 	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
 	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
@@ -46,7 +43,6 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
 	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI send (default 120s)")
 	fs.DurationVar(&cf.values.OrcaTimeout, "orca-timeout", 0, "timeout for one orca CLI call that is not a send (default 20s)")
-	fs.DurationVar(&cf.values.ReplyPoll, "reply-poll", 0, "mailbox polling interval (default 20s)")
 	fs.DurationVar(&cf.values.ReconnectBase, "reconnect-base", 0, "first reconnect delay (default 1s)")
 	fs.DurationVar(&cf.values.ReconnectMax, "reconnect-max", 0, "largest reconnect delay (default 60s)")
 }
@@ -64,9 +60,8 @@ func runCommand(args []string) error {
 	cf := &configFlags{}
 	cf.add(fs)
 	sanitizeOrcaEnv := fs.Bool("sanitize-orca-env", false, "drop inherited Orca session variables from CLI calls")
-	dryRun := fs.Bool("dry-run", false, "plan Orca calls without running them")
-	registerTools := fs.Bool("register-tools", true, "register the local MCP tool with every bot (default on: it is how bots answer; --register-tools=false disables it)")
-	outboxLimit := fs.Int("outbox-limit", dispatch.DefaultStoreLimit, "how many messages the local outbox keeps")
+	dryRun := fs.Bool("dry-run", false, "log the Orca send instead of running it (nothing is handed over, so nothing is acknowledged)")
+	registerTools := fs.Bool("register-tools", true, "register the local MCP tool with every bot; only bots registered this way are declared (false declares every bot and leaves the tool URLs to you)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -74,9 +69,9 @@ func runCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Configuration errors are fatal on purpose: a missing token would make
-	// every handshake fail, and `run` retries failures forever (it is a
-	// resident process), so it must not start at all in that state.
+	// Configuration errors are fatal on purpose: `run` retries connection
+	// failures forever (it is a resident process), so it must not start in a
+	// state where every handshake fails.
 	if !cfg.Token.Present() {
 		return errors.New("no Service Token configured: set " + config.EnvTokenFile +
 			" or " + config.EnvClientID + "/" + config.EnvClientSecret + " (this is a configuration error, so run exits instead of retrying)")
@@ -85,18 +80,12 @@ func runCommand(args []string) error {
 		return err
 	}
 
-	store, err := dispatch.NewFileStore(filepath.Join(cfg.StateDir, "outbox.json"), *outboxLimit)
-	if err != nil {
-		return err
-	}
-
 	cli := orca.New(cfg.OrcaBin)
 	cli.OrcaOn = cfg.OrcaOn
 	configureCLI(cli, cfg, *sanitizeOrcaEnv)
 
-	// Without a targets file the daemon drives this computer's Orca, as before.
-	// With one, each bot is sent through the executor whose Orca holds it
-	// directly (see internal/fleet), and this computer's Orca serves the mailbox.
+	// Without a targets file the daemon drives this computer's Orca. With one,
+	// each bot is sent through the executor whose Orca holds it directly.
 	var port relay.OrcaPort = cli
 	ensureOne := func(ctx context.Context, bot orca.Bot, urlFor func(host string) string) error {
 		return cli.EnsureTool(ctx, bot.Name, urlFor(localmcp.LoopbackHost))
@@ -109,7 +98,7 @@ func runCommand(args []string) error {
 		if cfg.OrcaOn != "" {
 			logf("warning: %s is ignored when executors are configured (bots are sent through the executor that holds them)", config.EnvOrcaOn)
 		}
-		fl, err := buildFleet(specs, cfg.OrcaBin, func(c *orca.OrcaCliAdapter) { configureCLI(c, cfg, *sanitizeOrcaEnv) }, cli)
+		fl, err := buildFleet(specs, cfg.OrcaBin, func(c *orca.OrcaCliAdapter) { configureCLI(c, cfg, *sanitizeOrcaEnv) })
 		if err != nil {
 			return err
 		}
@@ -118,36 +107,15 @@ func runCommand(args []string) error {
 		logf("executors: %d configured (%s)", len(specs), executorNames(specs))
 	}
 
-	// The engine, the resolver and the loop are all driven by the ports in
-	// daemon/internal/relay. Here only the real implementations are bound: the
-	// Orca CLI behind DeliveryPort, the outbox file and the WebSocket transport.
-	// The local E2E test binds fakes to the same constructors (see
-	// local_e2e_test.go).
-	engine, resolver := relay.NewEngine(relay.EngineOptions{
-		Delivery:    relay.OrcaDelivery{Orca: port},
-		Orca:        port,
-		State:       store,
-		Clock:       wallClock{},
-		SnapshotTTL: cfg.SnapshotTTL,
-		SelfBotID:   cfg.SelfBotID,
-		SendType:    cfg.SendType,
-		ToolName:    cfg.ToolName,
-		DryRun:      *dryRun,
-	})
-
-	// The socket is created below (it needs the token and the hello hook), but
-	// the local MCP server is already serving by then: a bot answer recorded
-	// through `send_message` must also reach the router as its own message, and
-	// that needs the client. The sink is set once the client exists; until
-	// then sending fails with a message and the answer stays in the outbox.
-	replies := &replySink{}
-
+	tokens, err := localmcp.OpenTokens(cfg.AgentTokensPath)
+	if err != nil {
+		return err
+	}
 	mcpServer, err := localmcp.New(localmcp.Options{
 		Addr:       cfg.MCPAddr,
-		TokenPath:  cfg.MCPTokenPath,
+		Tokens:     tokens,
 		ServerName: normalizedToolName(cfg.ToolName),
 		Version:    Version,
-		Accept:     acceptReply(engine, replies.deliver, logf),
 		Log:        logf,
 	})
 	if err != nil {
@@ -166,74 +134,56 @@ func runCommand(args []string) error {
 		}
 	}()
 
-	headers := dialHeaders(cfg)
-	logf("connecting as host %q (the Worker keys this daemon by it)", cfg.HostName)
+	// Registration is the daemon's responsibility, and a bot is declared only
+	// once it can answer through the tool (it runs at hello and agents_refresh).
+	registrar := newToolRegistrar(ensureOne, mcpServer.URLFor, tokens, cfg.ToolName, *registerTools && !*dryRun, logf)
 
-	// Registration is the daemon's responsibility (design 2.2): the Local MCP
-	// tool is how a bot answers without a mailbox. It runs once now and again
-	// for every bot snapshot the loop obtains (hello, bots_refresh), which is
-	// where a bot added while the daemon runs is picked up. It is idempotent:
-	// `toolNameTaken` counts as registered, and a bot already handled is skipped.
-	var ensureTools func(ctx context.Context, bots []orca.Bot)
-	if *registerTools && !*dryRun {
-		registrar := newToolRegistrar(ensureOne, mcpServer.URLFor, cfg.ToolName, logf)
-		if snap, err := resolver.Snapshot(ctx); err == nil {
-			registrar.Ensure(ctx, snap.Bots)
-		} else {
-			logf("tool registration is waiting for the bot list: %v", err)
-		}
-		ensureTools = registrar.Ensure
-	} else if !*dryRun {
-		logf("warning: automatic tool registration is off; configure the tool for new bot sessions or set --orca-mailbox")
+	var delivery relay.DeliveryPort = relay.OrcaDelivery{Orca: port}
+	if *dryRun {
+		delivery = dryRunDelivery{cli: cli}
 	}
 
-	// The mailbox is the fallback reply path, and it is opt-in: it is read only
-	// when a terminal handle was given explicitly. Without it the Local MCP tool
-	// is the only source of answers (the durable one).
-	replyPorts := mailboxPorts(port, cfg.OrcaMailbox, logf)
-	if len(replyPorts) > 0 {
-		logf("mailbox reply polling is on; the mcp tool remains the primary path")
-	} else {
-		logf("mailbox reply polling is off; replies come from the mcp tool only")
-	}
-
-	transport := relay.DialTransport{Dial: wss.DefaultDialer}
-	// client.Run (inside relay.Run) is the resident loop: it reconnects on a
-	// refused dial, a dropped socket, a rejected credential or a failing
-	// heartbeat, and only returns when the context is cancelled.
+	logf("connecting as host %q (the relay keys this daemon by it)", cfg.HostName)
 	return relay.Run(ctx, relay.Options{
-		Engine:        engine,
-		Resolver:      resolver,
+		Resolver:      device.New(port.BotList, cfg.SnapshotTTL),
+		Declare:       registrar.Declare,
+		Delivery:      delivery,
+		ToolName:      normalizedToolName(cfg.ToolName),
 		URL:           cfg.WorkerURL,
-		Headers:       headers,
-		ClientID:      cfg.Token.ClientID.Value(),
+		Headers:       dialHeaders(cfg),
 		DeviceName:    cfg.DeviceName,
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 		DaemonVersion: Version,
-		Replies:       replyPorts,
-		ReplyPoll:     cfg.ReplyPoll,
 		Heartbeat:     cfg.Heartbeat,
 		BaseDelay:     cfg.ReconnectBase,
 		MaxDelay:      cfg.ReconnectMax,
-		Clock:         wallClock{},
 		Log:           logf,
-		Transport:     transport,
-		EnsureTools:   ensureTools,
-		OnClient: func(send func(any) error) {
-			replies.set(func(frame wire.Reply) error { return send(frame) })
+		Transport:     relay.DialTransport{Dial: wss.DefaultDialer},
+		OnCaller: func(caller *relay.Caller) {
+			mcpServer.SetCaller(func(ctx context.Context, agentID, op string, args json.RawMessage) (json.RawMessage, error) {
+				return caller.Call(ctx, agentID, op, args)
+			})
 		},
 	})
 }
 
-func mailboxPorts(cli relay.OrcaPort, terminal string, log func(string, ...any)) []relay.ReplyPort {
-	if terminal == "" {
-		return nil
+// dryRunDelivery logs the Orca call it would make and reports that nothing was
+// sent, so the pass stops and no message is acknowledged.
+type dryRunDelivery struct {
+	cli *orca.OrcaCliAdapter
+}
+
+func (d dryRunDelivery) Deliver(_ context.Context, in relay.Delivery) (relay.Receipt, error) {
+	args, err := d.cli.SendArgs(orca.SendRequest{BotUUID: in.BotID, Subject: in.Subject, Body: in.Body, IdempotencyKey: in.IdempotencyKey})
+	if err != nil {
+		return relay.Receipt{}, err
 	}
-	return []relay.ReplyPort{&relay.MailboxReplies{Orca: cli, Terminal: terminal, Log: log}}
+	logf("[dry-run] orca %s", strings.Join(args, " "))
+	return relay.Receipt{}, errors.New("dry-run: nothing was sent")
 }
 
 // dialHeaders is what the WebSocket handshake carries: the Service Token, and the
-// host name, so that daemons sharing one token stay separate devices in the Worker.
+// host name, so that daemons sharing one token stay separate devices.
 func dialHeaders(cfg config.Config) http.Header {
 	headers := http.Header{}
 	for name, value := range cfg.Token.Headers() {
@@ -262,66 +212,11 @@ func normalizedToolName(name string) string {
 	return strings.ReplaceAll(name, "-", "_")
 }
 
-// wallClock is the production Clock for the relay loop.
+// wallClock is the production clock.
 type wallClock struct{}
 
 // Now implements relay.Clock.
 func (wallClock) Now() time.Time { return time.Now() }
-
-// replySink is the one piece of state the local MCP server and the WebSocket
-// share. The MCP server starts serving before the socket exists, so the send
-// function is installed afterwards; the mutex is what makes that handover
-// safe (the MCP handler runs on its own goroutines).
-type replySink struct {
-	mu   sync.RWMutex
-	send func(wire.Reply) error
-}
-
-func (s *replySink) set(send func(wire.Reply) error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.send = send
-}
-
-func (s *replySink) deliver(frame wire.Reply) error {
-	s.mu.RLock()
-	send := s.send
-	s.mu.RUnlock()
-	if send == nil {
-		return errors.New("the WebSocket is not connected yet")
-	}
-	return send(frame)
-}
-
-// acceptReply turns the Local MCP `send_message` into an outbox record plus one
-// `reply` frame. The frame is what makes the answer its own message on the
-// router; a failure to write it is logged, not returned, because the answer is
-// already recorded and a bot retrying would only hit the duplicate path.
-func acceptReply(engine *dispatch.Engine, send func(wire.Reply) error,
-	logf func(string, ...any)) func(context.Context, string, string, string) (localmcp.Accepted, error) {
-
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
-	return func(ctx context.Context, replyTo, content, kind string) (localmcp.Accepted, error) {
-		out, err := engine.RecordReply(ctx, replyTo, content, kind)
-		if err != nil {
-			return localmcp.Accepted{}, err
-		}
-		accepted := localmcp.Accepted{
-			MessageID: out.Record.MessageID,
-			RequestID: out.Record.RequestID,
-			State:     string(out.Record.State),
-			Duplicate: out.Duplicate,
-		}
-		if frame, ok := out.Frame(); ok && send != nil {
-			if err := send(frame); err != nil {
-				logf("reply frame for %s: %v", out.Record.MessageID, err)
-			}
-		}
-		return accepted, nil
-	}
-}
 
 // redactURL keeps the scheme and host (useful) and drops path/query (may carry
 // a token in a hand-written URL).

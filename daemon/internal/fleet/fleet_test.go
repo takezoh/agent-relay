@@ -109,7 +109,7 @@ func newFleet(t *testing.T, execs ...*fakeExecutor) (*Fleet, map[string]*fakeExe
 		targets = append(targets, Target{Name: e.name, Cli: cli(e), ToolHost: toolHostFor(e.name)})
 		byName[e.name] = e
 	}
-	f, err := New(targets, cli(&fakeExecutor{name: "local-mailbox"}), nil)
+	f, err := New(targets, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -280,7 +280,7 @@ func hasAddWith(calls [][]string, url string) bool {
 }
 
 func TestNewRejectsAnExecutorWithoutToolHost(t *testing.T) {
-	_, err := New([]Target{{Name: "local", Cli: cli(&fakeExecutor{name: "local"})}}, cli(&fakeExecutor{name: "m"}), nil)
+	_, err := New([]Target{{Name: "local", Cli: cli(&fakeExecutor{name: "local"})}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "no tool host") {
 		t.Fatalf("want a tool host error, got %v", err)
 	}
@@ -297,24 +297,6 @@ func TestEnsureToolForUnroutableBotIsAnError(t *testing.T) {
 	}
 }
 
-func TestCheckUsesTheLocalMailboxNotAnExecutor(t *testing.T) {
-	local := &fakeExecutor{name: "local", bots: botsJSON()}
-	sbx := &fakeExecutor{name: "sbx", bots: botsJSON()}
-	mailbox := &fakeExecutor{name: "mailbox"}
-	targets := []Target{
-		{Name: "local", Cli: cli(local), ToolHost: "127.0.0.1"},
-		{Name: "sbx", Cli: cli(sbx), ToolHost: "host.docker.internal"},
-	}
-	f, err := New(targets, cli(mailbox), nil)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	_, _ = f.Check(context.Background(), "term_1")
-	if len(mailbox.all()) != 1 || len(local.all()) != 0 || len(sbx.all()) != 0 {
-		t.Fatalf("mailbox=%q local=%q sbx=%q", mailbox.all(), local.all(), sbx.all())
-	}
-}
-
 func TestNewRejectsBadTargetSets(t *testing.T) {
 	local := cli(&fakeExecutor{name: "local"})
 	cases := map[string][]Target{
@@ -324,12 +306,9 @@ func TestNewRejectsBadTargetSets(t *testing.T) {
 		"no cli":    {{Name: "a"}},
 	}
 	for name, targets := range cases {
-		if _, err := New(targets, local, nil); err == nil {
+		if _, err := New(targets, nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
-	}
-	if _, err := New([]Target{{Name: "a", Cli: local}}, nil, nil); err == nil {
-		t.Error("a missing local adapter must be an error")
 	}
 }
 

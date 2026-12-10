@@ -6,34 +6,46 @@ import (
 	"sync"
 
 	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/device"
+	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
+	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
-// toolRegistrar registers the daemon's Local MCP tool with every bot it
-// discovers. Registration is the daemon's responsibility (design 2.2): the tool
-// is how a bot answers without a mailbox, so nobody has to run `orca bot tools
-// add` by hand.
+// toolRegistrar decides which bots the daemon declares as Agents, and makes
+// them able to answer: each bot gets its own Local MCP token, and the tool is
+// registered with that bot at a URL carrying its token, so a tool call is
+// attributed to the bot that made it.
 //
-// It is idempotent twice over: a bot already handled is skipped in memory, and
-// `toolNameTaken` (the CLI saying the registration exists) counts as registered.
-// This tracks bot configuration. Orca loads the tool when a new bot session starts.
-// The same snapshot may arrive from several places (start-up, hello, a
-// bots_refresh), so that matters.
+// A bot is declared only once its registration succeeded: a bot that cannot
+// send through the tool cannot be identified as a sender, so it is not an
+// Agent (design Q2). A failed bot is retried at the next snapshot (hello or
+// agents_refresh), because a bot that was unreachable once may come back.
+//
+// Registration is idempotent twice over: a bot already registered by this
+// process is skipped, and the adapter compares before it writes (`toolNameTaken`
+// counts as registered). Orca loads the tool when a new bot session starts.
 type toolRegistrar struct {
-	// ensure registers the tool with one bot through the executor that holds it
-	// (the fleet, or the local CLI). It compares before it writes. urlFor gives
-	// the endpoint for the host that executor's bots use.
+	// ensure registers the tool with one bot through the executor that holds
+	// it (the fleet, or the local CLI). urlFor gives the bot's endpoint for the
+	// host that executor's bots use.
 	ensure func(ctx context.Context, bot orca.Bot, urlFor func(host string) string) error
-	urlFor func(host string) string
+	urlFor func(host, agentID string) (string, bool)
+	tokens *localmcp.Tokens
 	name   string
-	logf   func(format string, args ...any)
+	// register false declares every bot without registering anything (the
+	// operator configures the tool URLs by hand).
+	register bool
+	logf     func(format string, args ...any)
 
 	mu      sync.Mutex
-	claimed map[string]struct{} // in-flight and completed registrations by bot id
+	claimed map[string]bool // in flight or registered, by bot id
+	done    map[string]bool // registered, by bot id
+	warned  bool
 }
 
-// newToolRegistrar builds a registrar for one Local MCP endpoint.
 func newToolRegistrar(ensure func(context.Context, orca.Bot, func(host string) string) error,
-	urlFor func(host string) string, toolName string, logf func(format string, args ...any)) *toolRegistrar {
+	urlFor func(host, agentID string) (string, bool), tokens *localmcp.Tokens, toolName string, register bool,
+	logf func(format string, args ...any)) *toolRegistrar {
 
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -42,31 +54,74 @@ func newToolRegistrar(ensure func(context.Context, orca.Bot, func(host string) s
 		toolName = orca.DefaultToolName
 	}
 	return &toolRegistrar{
-		ensure:  ensure,
-		urlFor:  urlFor,
-		name:    toolName,
-		logf:    logf,
-		claimed: map[string]struct{}{},
+		ensure:   ensure,
+		urlFor:   urlFor,
+		tokens:   tokens,
+		name:     toolName,
+		register: register,
+		logf:     logf,
+		claimed:  map[string]bool{},
+		done:     map[string]bool{},
 	}
 }
 
-// Ensure registers the tool with each bot it has not handled yet. A failure is
-// one warning line per batch (the operator can act on it); the next snapshot
-// tries again, because a bot that was unreachable once may come back.
-func (r *toolRegistrar) Ensure(ctx context.Context, bots []orca.Bot) {
-	if r == nil || len(bots) == 0 {
-		return
-	}
-	var failed []string
-	var firstErr error
+// Declare returns the Agents to declare for this bot list and makes exactly
+// their tokens valid.
+func (r *toolRegistrar) Declare(ctx context.Context, bots []orca.Bot) []wire.Agent {
+	usable := make([]orca.Bot, 0, len(bots))
+	ids := make([]string, 0, len(bots))
 	for _, bot := range bots {
 		if strings.TrimSpace(bot.Name) == "" || strings.TrimSpace(bot.ID) == "" {
 			continue
 		}
-		if !r.claim(bot.ID) {
+		usable = append(usable, bot)
+		ids = append(ids, bot.ID)
+	}
+	if err := r.tokens.Ensure(ids); err != nil {
+		r.logf("warning: agent tokens could not be saved: %v; no bot is declared until they can", err)
+		r.tokens.SetActive(nil)
+		return []wire.Agent{}
+	}
+
+	var declared []orca.Bot
+	if !r.register {
+		r.mu.Lock()
+		if !r.warned {
+			r.warned = true
+			r.logf("warning: tool registration is off; every bot is declared and each needs its tool URL configured by hand")
+		}
+		r.mu.Unlock()
+		declared = usable
+	} else {
+		declared = r.registerAll(ctx, usable)
+	}
+
+	active := make([]string, 0, len(declared))
+	for _, bot := range declared {
+		active = append(active, bot.ID)
+	}
+	r.tokens.SetActive(active)
+	return device.Agents(declared)
+}
+
+func (r *toolRegistrar) registerAll(ctx context.Context, bots []orca.Bot) []orca.Bot {
+	var declared []orca.Bot
+	var failed []string
+	var firstErr error
+	for _, bot := range bots {
+		if r.isDone(bot.ID) {
+			declared = append(declared, bot)
 			continue
 		}
-		if err := r.ensure(ctx, bot, r.urlFor); err != nil {
+		if !r.claim(bot.ID) {
+			continue // another snapshot is registering it right now
+		}
+		botID := bot.ID
+		err := r.ensure(ctx, bot, func(host string) string {
+			url, _ := r.urlFor(host, botID)
+			return url
+		})
+		if err != nil {
 			r.release(bot.ID)
 			failed = append(failed, bot.Name)
 			if firstErr == nil {
@@ -74,21 +129,30 @@ func (r *toolRegistrar) Ensure(ctx context.Context, bots []orca.Bot) {
 			}
 			continue
 		}
+		r.finish(bot.ID)
+		declared = append(declared, bot)
 		r.logf("tool %s configured for %s (available in new bot sessions)", r.name, bot.Name)
 	}
 	if len(failed) > 0 {
-		r.logf("warning: tool registration failed for %d bot(s) (%s): %v; new sessions can load %s after registration succeeds",
-			len(failed), strings.Join(failed, ", "), firstErr, r.name)
+		r.logf("warning: tool registration failed for %d bot(s) (%s): %v; they are not declared until it succeeds",
+			len(failed), strings.Join(failed, ", "), firstErr)
 	}
+	return declared
+}
+
+func (r *toolRegistrar) isDone(botID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.done[botID]
 }
 
 func (r *toolRegistrar) claim(botID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, exists := r.claimed[botID]; exists {
+	if r.claimed[botID] {
 		return false
 	}
-	r.claimed[botID] = struct{}{}
+	r.claimed[botID] = true
 	return true
 }
 
@@ -96,4 +160,10 @@ func (r *toolRegistrar) release(botID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.claimed, botID)
+}
+
+func (r *toolRegistrar) finish(botID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.done[botID] = true
 }

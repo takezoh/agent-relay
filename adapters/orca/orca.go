@@ -53,9 +53,6 @@ const (
 	DefaultVersionTimeout = 3 * time.Second
 )
 
-// DefaultCheckTimeout bounds `orca orchestration check`.
-const DefaultCheckTimeout = 30 * time.Second
-
 // DefaultToolName is the fixed MCP server name registered with the Bot.
 const DefaultToolName = "agent_relay"
 
@@ -344,6 +341,11 @@ type SendRequest struct {
 	BotUUID string
 	Subject string
 	Body    string
+	// IdempotencyKey makes the send safe to repeat. The adapter turns it (with
+	// the server it sends to) into the UUID passed as `--retry-request`: Orca
+	// keys the send by it, so a repeat replays the first outcome instead of
+	// delivering again. Empty sends without one.
+	IdempotencyKey string
 	// ChatNew forces `--chat new`; otherwise it is added when BotUUID is the
 	// daemon's own bot (orca refuses to send into its own current chat, F3).
 	ChatNew bool
@@ -357,14 +359,6 @@ type SendResult struct {
 	Raw string
 }
 
-// Mail is one row of `orca orchestration check --json`.
-type Mail struct {
-	ID         string
-	Body       string
-	FromHandle string
-	RequestID  string
-}
-
 // OrcaCliAdapter is the Orca CLI adapter: the one place that knows how the CLI
 // wants to be invoked and how its refusals are to be read.
 type OrcaCliAdapter struct {
@@ -375,7 +369,6 @@ type OrcaCliAdapter struct {
 	SendTimeout time.Duration
 	// VersionTimeout bounds the `--version` probe (default DefaultVersionTimeout).
 	VersionTimeout time.Duration
-	CheckPeriod    time.Duration
 	// From is the terminal handle the daemon reports as its sender (F10: a
 	// claim, not an authentication). Empty means `--from` is omitted.
 	From string
@@ -640,6 +633,9 @@ func (c *OrcaCliAdapter) sendArgs(req SendRequest, on string) ([]string, error) 
 	if server := strings.TrimSpace(on); server != "" {
 		args = append(args, "--on", server)
 	}
+	if key := strings.TrimSpace(req.IdempotencyKey); key != "" {
+		args = append(args, "--retry-request", RetryRequestID(key, on))
+	}
 	return args, nil
 }
 
@@ -801,55 +797,6 @@ func (c *OrcaCliAdapter) removeTool(ctx context.Context, botName, name string) e
 		message = line
 	}
 	return fmt.Errorf("bot tools rm %s %s: %s (exit=%d)", botName, name, message, res.ExitCode)
-}
-
-// ErrTerminalOnlyMailbox is `orca orchestration check` answering with the
-// terminal-only warning: the mailbox belongs to one terminal, so answers are
-// lost when that terminal goes away. It is a warning, not a failure: the mails
-// in the same answer are still returned and usable. It is why the Local MCP
-// tool, not the mailbox, is the durable reply path.
-var ErrTerminalOnlyMailbox = errors.New("orca mailbox is terminal-only")
-
-// Check reads this daemon's Orca mailbox without consuming it.
-//
-// A terminal-only warning is returned as ErrTerminalOnlyMailbox next to the
-// mails it came with.
-func (c *OrcaCliAdapter) Check(ctx context.Context, terminal string) ([]Mail, error) {
-	terminal = strings.TrimSpace(terminal)
-	if terminal == "" {
-		return nil, errors.New("orca terminal handle is empty")
-	}
-	timeout := c.CheckPeriod
-	if timeout <= 0 {
-		timeout = DefaultCheckTimeout
-	}
-	res, err := c.run(ctx, timeout, []string{"orchestration", "check", "--terminal", terminal, "--peek", "--json"}, nil)
-	if err != nil {
-		return nil, err
-	}
-	mail, parseErr := ParseMail(res.Stdout)
-	if terminalOnly(res.Stdout, res.Stderr) {
-		return mail, ErrTerminalOnlyMailbox
-	}
-	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("orca orchestration check exited %d: %s", res.ExitCode, firstLine(res.Stderr))
-	}
-	if parseErr != nil {
-		return nil, parseErr
-	}
-	return mail, nil
-}
-
-// terminalOnly reports whether the CLI warned that the mailbox is bound to a
-// terminal. The warning is printed before the JSON document.
-func terminalOnly(stdout, stderr []byte) bool {
-	for _, raw := range [][]byte{stdout, stderr} {
-		text := strings.ToLower(string(raw))
-		if strings.Contains(text, "terminal-only") || strings.Contains(text, "terminal only") {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *OrcaCliAdapter) timeout() time.Duration {
@@ -1131,61 +1078,6 @@ func (b jsonBot) host() (string, bool) {
 		}
 	}
 	return "", true
-}
-
-// ParseMail parses `orca orchestration check --peek --json` output. The
-// payload is decoded to find payload.requestId (design F4/F9).
-func ParseMail(stdout []byte) ([]Mail, error) {
-	envelope, err := ParseEnvelope(stdout)
-	if err != nil {
-		return nil, err
-	}
-	var result struct {
-		Messages []jsonMail `json:"messages"`
-	}
-	if err := envelope.ResultOf(&result); err != nil {
-		return nil, fmt.Errorf("orca orchestration check: %w", err)
-	}
-	mail := make([]Mail, 0, len(result.Messages))
-	for _, row := range result.Messages {
-		mail = append(mail, Mail{
-			ID:         row.ID,
-			Body:       row.Body,
-			FromHandle: row.FromHandle,
-			RequestID:  requestIDOf(row.Payload),
-		})
-	}
-	return mail, nil
-}
-
-type jsonMail struct {
-	ID         string          `json:"id"`
-	Body       string          `json:"body"`
-	FromHandle string          `json:"from_handle"`
-	Payload    json.RawMessage `json:"payload"`
-}
-
-func requestIDOf(payload json.RawMessage) string {
-	if len(payload) == 0 {
-		return ""
-	}
-	// The CLI prints payload either as an object or as a JSON string.
-	var asObject struct {
-		RequestID string `json:"requestId"`
-	}
-	if err := json.Unmarshal(payload, &asObject); err == nil && asObject.RequestID != "" {
-		return asObject.RequestID
-	}
-	var asString string
-	if err := json.Unmarshal(payload, &asString); err == nil && asString != "" {
-		var inner struct {
-			RequestID string `json:"requestId"`
-		}
-		if err := json.Unmarshal([]byte(asString), &inner); err == nil {
-			return inner.RequestID
-		}
-	}
-	return ""
 }
 
 func firstLine(raw []byte) string {

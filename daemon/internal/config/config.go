@@ -33,16 +33,14 @@ const (
 	// answers in milliseconds; the bound exists so the desktop app (Orca.exe)
 	// pointed at by ORCA_BIN cannot hang the daemon.
 	DefaultOrcaTimeout   = 20 * time.Second
-	DefaultReplyPoll     = 20 * time.Second
-	DefaultCheckTimeout  = 30 * time.Second
 	DefaultReconnectBase = 1 * time.Second
 	DefaultReconnectMax  = 60 * time.Second
 	DefaultToolName      = "agent_relay"
 	// DefaultSendType is `orca orchestration send --type`. The daemon does not
 	// rank the values (question / handoff / ...); the deployment chooses.
-	DefaultSendType     = "question"
-	DefaultMCPTokenName = "mcp-token"
-	DefaultStateDirName = "agent-relay"
+	DefaultSendType        = "question"
+	DefaultAgentTokensName = "agent-tokens.json"
+	DefaultStateDirName    = "agent-relay"
 )
 
 // Environment variable names. They are documented in README.md. No legacy
@@ -60,9 +58,7 @@ const (
 	EnvOrcaOn       = "AGENT_RELAY_ORCA_ON"
 	EnvSelfBotID    = "AGENT_RELAY_SELF_BOT_ID"
 	EnvOrcaFrom     = "AGENT_RELAY_ORCA_FROM"
-	EnvOrcaMailbox  = "AGENT_RELAY_ORCA_MAILBOX"
 	EnvMCPAddr      = "AGENT_RELAY_MCP_ADDR"
-	EnvReplyPollMS  = "AGENT_RELAY_REPLY_POLL_MS"
 	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
 	EnvSendType     = "AGENT_RELAY_SEND_TYPE"
 	EnvOrcaTargets  = "AGENT_RELAY_ORCA_TARGETS"
@@ -131,7 +127,7 @@ type Config struct {
 	Token Token
 	// TokenSource records where the token came from ("environment", "file:...").
 	TokenSource string
-	// StateDir holds the outbox, the MCP token and other local state.
+	// StateDir holds the bots' Local MCP tokens and other local state.
 	StateDir string
 	// OrcaBin is the Orca CLI executable (never a shell string).
 	OrcaBin string
@@ -143,12 +139,10 @@ type Config struct {
 	SelfBotID string
 	// OrcaFrom is the sender handle passed as `--from`.
 	OrcaFrom string
-	// OrcaMailbox enables fallback reply polling on the given terminal handle.
-	OrcaMailbox string
 	// MCPAddr is the loopback address of the Local MCP server.
 	MCPAddr string
-	// MCPTokenPath is where the loopback token is written (mode 0600).
-	MCPTokenPath string
+	// AgentTokensPath holds one Local MCP token per bot (mode 0600).
+	AgentTokensPath string
 	// ToolName is the fixed name registered with `orca bot tools add`.
 	ToolName string
 	// SendType is `orca orchestration send --type` (default "question").
@@ -161,8 +155,6 @@ type Config struct {
 	SnapshotTTL   time.Duration
 	SendTimeout   time.Duration
 	OrcaTimeout   time.Duration
-	CheckTimeout  time.Duration
-	ReplyPoll     time.Duration
 	ReconnectBase time.Duration
 	ReconnectMax  time.Duration
 }
@@ -179,7 +171,6 @@ type Flags struct {
 	OrcaOn        string
 	SelfBotID     string
 	OrcaFrom      string
-	OrcaMailbox   string
 	MCPAddr       string
 	ToolName      string
 	SendType      string
@@ -188,7 +179,6 @@ type Flags struct {
 	SnapshotTTL   time.Duration
 	SendTimeout   time.Duration
 	OrcaTimeout   time.Duration
-	ReplyPoll     time.Duration
 	ReconnectBase time.Duration
 	ReconnectMax  time.Duration
 }
@@ -214,7 +204,6 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		OrcaOn:          pick(flags.OrcaOn, EnvOrcaOn),
 		SelfBotID:       pick(flags.SelfBotID, EnvSelfBotID),
 		OrcaFrom:        pick(flags.OrcaFrom, EnvOrcaFrom),
-		OrcaMailbox:     pick(flags.OrcaMailbox, EnvOrcaMailbox),
 		MCPAddr:         firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
 		ToolName:        firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
 		SendType:        firstNonEmpty(flags.SendType, getenv(EnvSendType), DefaultSendType),
@@ -223,8 +212,6 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		SnapshotTTL:     firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
 		SendTimeout:     firstDuration(flags.SendTimeout, DefaultSendTimeout),
 		OrcaTimeout:     firstDuration(flags.OrcaTimeout, DefaultOrcaTimeout),
-		ReplyPoll:       firstDuration(flags.ReplyPoll, defaultReplyPoll(getenv)),
-		CheckTimeout:    DefaultCheckTimeout,
 		ReconnectBase:   firstDuration(flags.ReconnectBase, DefaultReconnectBase),
 		ReconnectMax:    firstDuration(flags.ReconnectMax, DefaultReconnectMax),
 	}
@@ -234,7 +221,7 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		stateDir = DefaultStateDir()
 	}
 	cfg.StateDir = stateDir
-	cfg.MCPTokenPath = filepath.Join(stateDir, DefaultMCPTokenName)
+	cfg.AgentTokensPath = filepath.Join(stateDir, DefaultAgentTokensName)
 
 	if cfg.DeviceName == "" {
 		if host, err := os.Hostname(); err == nil {
@@ -283,18 +270,6 @@ func DefaultStateDir() string {
 		base = os.TempDir()
 	}
 	return filepath.Join(base, DefaultStateDirName)
-}
-
-func defaultReplyPoll(getenv func(string) string) time.Duration {
-	raw := strings.TrimSpace(getenv(EnvReplyPollMS))
-	if raw == "" {
-		return DefaultReplyPoll
-	}
-	ms, err := time.ParseDuration(raw + "ms")
-	if err != nil || ms <= 0 {
-		return DefaultReplyPoll
-	}
-	return ms
 }
 
 func firstNonEmpty(values ...string) string {
