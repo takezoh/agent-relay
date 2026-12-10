@@ -46,13 +46,6 @@ type Conn interface {
 // Dialer opens one connection.
 type Dialer func(ctx context.Context, url string, headers http.Header) (Conn, error)
 
-// StatusError reports an HTTP status from the upgrade request.
-type StatusError struct {
-	Code int
-}
-
-func (e *StatusError) Error() string { return fmt.Sprintf("handshake returned HTTP %d", e.Code) }
-
 // Options configures a Client.
 type Options struct {
 	URL     string
@@ -148,9 +141,10 @@ func (c *Client) Run(ctx context.Context) error {
 		attempt++
 		reason := ReasonCode(err)
 		if err != nil {
-			// The code carries no credential and no URL: the operator reads
-			// `credential_rejected_403` and knows what to fix.
-			c.log("connection failed (reason=%s); retrying", reason)
+			// The code is for grouping; the detail is what the operator acts on:
+			// the dial error, or the HTTP status, cf-ray and body snippet of a
+			// refused upgrade. Describe drops every credential value.
+			c.log("connection failed (reason=%s): %s; retrying", reason, Describe(err, c.opts.URL, c.opts.Headers))
 		}
 		delay := Backoff(attempt, c.opts.BaseDelay, c.opts.MaxDelay, c.opts.Jitter)
 		c.log("reconnecting in %s (reason=%s)", delay.Round(time.Millisecond), reason)
@@ -175,7 +169,7 @@ func (e *stageError) Error() string { return e.stage + ": " + e.err.Error() }
 func (e *stageError) Unwrap() error { return e.err }
 
 // ReasonCode classifies a connection failure into a short, credential-free code
-// for logs: `credential_rejected_403`, `handshake_http_502`, `dial_failed`,
+// for grouping in logs: `credential_rejected_403`, `handshake_http_404`, `dial_failed`,
 // `hello_failed`, `read_failed`, `heartbeat_failed`, `timeout`, `none`.
 func ReasonCode(err error) string {
 	if err == nil {
@@ -282,7 +276,7 @@ func (c *Client) connectOnce(ctx context.Context) error {
 		_ = conn.Close(websocket.StatusNormalClosure, "daemon reconnecting")
 	}()
 
-	c.log("connected to %s", c.opts.URL)
+	c.log("connected to %s", redactedURL(c.opts.URL))
 
 	hello, err := c.opts.Hello(ctx)
 	if err != nil {
@@ -398,11 +392,11 @@ func isUnauthorized(err error) bool {
 func DefaultDialer(ctx context.Context, url string, headers http.Header) (Conn, error) {
 	conn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: headers})
 	if err != nil {
-		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return nil, &StatusError{Code: resp.StatusCode}
-		}
-		if resp != nil {
-			return nil, fmt.Errorf("handshake returned HTTP %d: %w", resp.StatusCode, err)
+		// Any HTTP answer is a StatusError, not only 401/403: a 404 from a
+		// moved route or a 5xx from the edge must read as what it is, with its
+		// cf-ray and body, rather than as a bare dial failure.
+		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+			return nil, statusErrorFrom(resp)
 		}
 		return nil, err
 	}
