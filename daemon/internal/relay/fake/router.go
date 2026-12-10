@@ -53,6 +53,8 @@ type Message struct {
 	Body    string
 	Kind    string
 	ReplyTo string
+	// ThreadID is the thread's first message; empty means this message.
+	ThreadID string
 }
 
 // Sent is one send_message a device Agent made.
@@ -104,15 +106,29 @@ func (r *Router) Connect(context.Context, string, http.Header) (wss.Conn, error)
 // Store puts a message in agentID's inbox and notifies the device if it is
 // connected, as send_message does on the real router. It returns the id.
 func (r *Router) Store(agentID, from, body string) string {
+	return r.StoreInThread(agentID, from, body, "")
+}
+
+// StoreInThread is Store for a message that continues threadID (the id of the
+// thread's first message, as the router keeps it).
+func (r *Router) StoreInThread(agentID, from, body, threadID string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
 	id := fmt.Sprintf("msg_%012x", r.seq)
-	r.inbox = append(r.inbox, Message{Seq: r.seq, ID: id, From: from, To: "ws:test/" + agentID, Body: body, Kind: "message"})
+	r.inbox = append(r.inbox, Message{Seq: r.seq, ID: id, From: from, To: "ws:test/" + agentID, Body: body, Kind: "message", ThreadID: threadID})
 	if r.connected {
 		r.pushLocked(map[string]any{"type": wire.TypeNotify, "agent_id": agentID})
 	}
 	return id
+}
+
+// ContinueAfter makes the next stored message's id follow seq, as the real
+// router's ids keep growing when a daemon reconnects to it after a restart.
+func (r *Router) ContinueAfter(seq int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq = seq
 }
 
 // Notify sends a notify frame for agentID (a duplicate or a stray one).
@@ -283,9 +299,13 @@ func (r *Router) run(call wire.AgentCall) map[string]any {
 		}
 		out := make([]map[string]any, 0, len(unread))
 		for _, msg := range unread {
+			thread := msg.ThreadID
+			if thread == "" {
+				thread = msg.ID
+			}
 			out = append(out, map[string]any{
 				"message_id": msg.ID, "from": msg.From, "to": msg.To, "subject": msg.Subject, "body": msg.Body,
-				"kind": msg.Kind, "reply_to": nil, "thread_id": msg.ID, "state": "delivered", "read": false,
+				"kind": msg.Kind, "reply_to": nil, "thread_id": thread, "state": "delivered", "read": false,
 				"created_at": "2026-12-06T12:00:00.000Z",
 			})
 		}

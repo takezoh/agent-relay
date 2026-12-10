@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
 	"github.com/takezoh/agent-relay/daemon/internal/relay"
+	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 	"github.com/takezoh/agent-relay/daemon/internal/wss"
 )
 
@@ -138,6 +140,15 @@ func runCommand(args []string) error {
 	// once it can answer through the tool (it runs at hello and agents_refresh).
 	registrar := newToolRegistrar(ensureOne, mcpServer.URLFor, tokens, cfg.ToolName, *registerTools && !*dryRun, logf)
 
+	// Each relay thread runs in a chat of its own on the bot, which loads the
+	// tool when it starts; the mapping survives a restart in the state dir.
+	chatsPath := filepath.Join(cfg.StateDir, threadchat.DefaultFileName)
+	chats, err := threadchat.Open(threadchat.FileStore{Path: chatsPath}, threadchat.DefaultRetention, nil)
+	if err != nil {
+		return fmt.Errorf("%w (delete the file to start every thread in a new chat)", err)
+	}
+	logf("thread chats: %d thread(s) in %s", chats.Len(), chatsPath)
+
 	var delivery relay.DeliveryPort = relay.OrcaDelivery{Orca: port}
 	if *dryRun {
 		delivery = dryRunDelivery{cli: cli}
@@ -149,6 +160,7 @@ func runCommand(args []string) error {
 		Declare:       registrar.Declare,
 		Delivery:      delivery,
 		ToolName:      normalizedToolName(cfg.ToolName),
+		Chats:         chats,
 		URL:           cfg.WorkerURL,
 		Headers:       dialHeaders(cfg),
 		DeviceName:    cfg.DeviceName,
@@ -174,7 +186,7 @@ type dryRunDelivery struct {
 }
 
 func (d dryRunDelivery) Deliver(_ context.Context, in relay.Delivery) (relay.Receipt, error) {
-	args, err := d.cli.SendArgs(orca.SendRequest{BotUUID: in.BotID, Subject: in.Subject, Body: in.Body, IdempotencyKey: in.IdempotencyKey})
+	args, err := d.cli.SendArgs(orca.SendRequest{BotUUID: in.BotID, Subject: in.Subject, Body: in.Body, IdempotencyKey: in.IdempotencyKey, Chat: in.Chat})
 	if err != nil {
 		return relay.Receipt{}, err
 	}

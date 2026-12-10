@@ -28,11 +28,16 @@ type Delivery struct {
 	BotID          string
 	Subject        string
 	Body           string
+	// Chat is the bot chat to deliver into: threadchat.NewChat starts one, a
+	// chat id continues it, and empty leaves it to the sending side.
+	Chat string
 }
 
-// Receipt is the sending side's id for a delivered message (Orca's messageId).
+// Receipt is the sending side's id for a delivered message (Orca's messageId)
+// and the chat it landed in, when the sending side said so.
 type Receipt struct {
-	Ref string
+	Ref    string
+	ChatID string
 }
 
 // DeliveryPort sends one message to one bot.

@@ -318,6 +318,7 @@ func (e *SendError) Unwrap() error { return e.Err }
 // Errors reported by the adapter.
 var (
 	ErrUnsafeRecipient = errors.New("recipient must be a bot UUID")
+	ErrUnsafeChat      = errors.New(`chat must be "new" or a chat UUID`)
 	ErrEmptyBody       = errors.New("message body is empty")
 	ErrEmptyBotName    = errors.New("bot name is empty")
 	ErrEmptyToolURL    = errors.New("tool URL is empty")
@@ -349,12 +350,35 @@ type SendRequest struct {
 	// ChatNew forces `--chat new`; otherwise it is added when BotUUID is the
 	// daemon's own bot (orca refuses to send into its own current chat, F3).
 	ChatNew bool
+	// Chat picks the bot's chat: ChatNew ("new") starts one, titled from the
+	// subject, and a chat id (from `orca bot chats`, or SendResult.ChatID of
+	// an earlier send) lands the message in that chat. Empty leaves it to Orca
+	// (the bot's Home chat). With a chat the send asks for Orca's full record,
+	// which is the only answer that names the chat.
+	Chat string
+}
+
+// ChatNew is SendRequest.Chat for "start a new chat".
+const ChatNew = "new"
+
+// ChatGoneCode is Orca's refusal of `--chat <id>` for a chat the bot no longer
+// has. Nothing was sent.
+const ChatGoneCode = "bot_chat_not_found"
+
+// IsChatGone reports whether a send was refused because the chat it named is
+// gone, so the caller may start a new one without risking a second delivery.
+func IsChatGone(err error) bool {
+	var sendErr *SendError
+	return errors.As(err, &sendErr) && sendErr.Outcome == OutcomeRefused && sendErr.Code == ChatGoneCode
 }
 
 // SendResult is the receipt of an accepted send.
 type SendResult struct {
 	MessageID string
 	RequestID string
+	// ChatID is the bot chat the message landed in, when Orca said so (a send
+	// with SendRequest.Chat). Empty when Orca did not name it.
+	ChatID string
 	// Raw is Orca's stdout, kept for diagnostics (never logged by default).
 	Raw string
 }
@@ -597,7 +621,7 @@ func (c *OrcaCliAdapter) classifySend(ctx context.Context, args []string, body s
 
 	receipt, parseErr := ParseSendReceipt(res.Stdout, res.Stderr)
 	if parseErr == nil && receipt.MessageID != "" {
-		return SendResult{MessageID: receipt.MessageID, RequestID: receipt.MessageID, Raw: string(res.Stdout)}, nil
+		return SendResult{MessageID: receipt.MessageID, RequestID: receipt.MessageID, ChatID: receipt.ChatID, Raw: string(res.Stdout)}, nil
 	}
 
 	// From here the outcome is either a refusal Orca stated in JSON, or an
@@ -682,8 +706,16 @@ func (c *OrcaCliAdapter) sendArgs(req SendRequest, on string) ([]string, error) 
 		"--body-file", "-",
 		"--json",
 	}
-	if req.ChatNew || (c.SelfBotID != "" && strings.EqualFold(c.SelfBotID, botUUID)) {
-		args = append(args, "--chat", "new")
+	switch chat := strings.ToLower(strings.TrimSpace(req.Chat)); {
+	case chat == ChatNew:
+		args = append(args, "--chat", ChatNew, "--full")
+	case chat != "":
+		if !IsUUID(chat) {
+			return nil, fmt.Errorf("%w: got %q", ErrUnsafeChat, req.Chat)
+		}
+		args = append(args, "--chat", chat, "--full")
+	case req.ChatNew || (c.SelfBotID != "" && strings.EqualFold(c.SelfBotID, botUUID)):
+		args = append(args, "--chat", ChatNew)
 	}
 	if from := strings.TrimSpace(c.From); from != "" {
 		args = append(args, "--from", from)
@@ -1009,8 +1041,10 @@ func IsUUID(s string) bool {
 // SendReceipt is the parsed send answer.
 type SendReceipt struct {
 	MessageID string
-	Code      string
-	Message   string
+	// ChatID is the bot chat named by the full record's message.to_handle.
+	ChatID  string
+	Code    string
+	Message string
 }
 
 // ParseSendReceipt extracts messageId or Orca's error from send output.
@@ -1021,16 +1055,26 @@ func ParseSendReceipt(stdout, stderr []byte) (SendReceipt, error) {
 		return out, err
 	}
 	if envelope.OK {
+		// The concise view has messageId; the full record (--full) has the
+		// message itself, whose to_handle names the chat it landed in.
 		var result struct {
 			MessageID string `json:"messageId"`
+			Message   struct {
+				ID       string `json:"id"`
+				ToHandle string `json:"to_handle"`
+			} `json:"message"`
 		}
 		if err := envelope.ResultOf(&result); err != nil {
 			return out, fmt.Errorf("orca send result: %w", err)
 		}
-		if result.MessageID == "" {
+		out.MessageID = result.MessageID
+		if out.MessageID == "" {
+			out.MessageID = result.Message.ID
+		}
+		if out.MessageID == "" {
 			return out, ErrNoMessageID
 		}
-		out.MessageID = result.MessageID
+		out.ChatID = ChatOfHandle(result.Message.ToHandle)
 		return out, nil
 	}
 	out.Code = envelope.ErrorCode()
@@ -1039,6 +1083,20 @@ func ParseSendReceipt(stdout, stderr []byte) (SendReceipt, error) {
 		out.Message = firstLine(stderr)
 	}
 	return out, nil
+}
+
+// sessionHandlePrefix is how Orca addresses one chat (an Orca session) in a
+// message's to_handle; a bot chat's id is that session id.
+const sessionHandlePrefix = "orca_session_id:"
+
+// ChatOfHandle returns the chat id in an Orca to_handle, or "" when the handle
+// does not name a chat.
+func ChatOfHandle(handle string) string {
+	id, ok := strings.CutPrefix(strings.TrimSpace(handle), sessionHandlePrefix)
+	if !ok || !IsUUID(id) {
+		return ""
+	}
+	return strings.ToLower(id)
 }
 
 // Envelope is the CLI's standard JSON answer.

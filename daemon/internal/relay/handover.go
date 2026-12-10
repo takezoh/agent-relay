@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/device"
 	"github.com/takezoh/agent-relay/daemon/internal/handoff"
+	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 )
 
@@ -44,6 +46,12 @@ type OrcaHandover struct {
 	// ToolName is the Local MCP server name registered with the bots; the mail
 	// tells the bot which tool answers.
 	ToolName string
+	// Chats maps each relay thread to the bot chat it runs in: a thread's
+	// first message starts a new chat (which loads the tool), later ones go to
+	// that chat. Nil leaves the chat to Orca (the bot's Home chat).
+	Chats *threadchat.Book
+	// Log reports a chat that could not be remembered (optional).
+	Log func(format string, args ...any)
 }
 
 // Hand implements handoff.Handover.
@@ -53,11 +61,47 @@ func (h OrcaHandover) Hand(ctx context.Context, agentID string, msg wire.InboxMe
 		return err
 	}
 	subject, body := handoff.Format(msg, h.ToolName)
-	_, err = h.Delivery.Deliver(ctx, Delivery{
+	delivery := Delivery{
 		IdempotencyKey: handoff.IdempotencyKey(msg.MessageID, bot.ID),
 		BotID:          bot.ID,
 		Subject:        subject,
 		Body:           body,
-	})
-	return err
+	}
+	if h.Chats == nil {
+		_, err = h.Delivery.Deliver(ctx, delivery)
+		return err
+	}
+
+	key := threadchat.Key{BotID: bot.ID, ThreadID: handoff.ThreadOf(msg)}
+	delivery.Chat = h.Chats.Target(key, msg.MessageID)
+	receipt, err := h.Delivery.Deliver(ctx, delivery)
+	if err != nil && delivery.Chat != threadchat.NewChat && orca.IsChatGone(err) {
+		// The thread's chat is gone (closed or deleted in Orca). Orca refused,
+		// so nothing was sent, and it keeps no receipt for a refusal: the same
+		// request id starts the thread over in a new chat.
+		h.logf("the chat of thread %s on bot %s is gone; starting a new chat", key.ThreadID, bot.ID)
+		if forgetErr := h.Chats.Forget(key, delivery.Chat); forgetErr != nil {
+			h.logf("thread chats: %v", forgetErr)
+		}
+		delivery.Chat = threadchat.NewChat
+		receipt, err = h.Delivery.Deliver(ctx, delivery)
+	}
+	if err != nil {
+		return err
+	}
+	// The message is delivered; failing to remember its chat must not make the
+	// pass hand it over again, so it is only reported.
+	if recordErr := h.Chats.Record(key, receipt.ChatID, msg.MessageID); recordErr != nil {
+		h.logf("thread chats: %v", recordErr)
+	}
+	if delivery.Chat == threadchat.NewChat && receipt.ChatID == "" {
+		h.logf("Orca did not name the new chat for thread %s on bot %s; its next message starts another", key.ThreadID, bot.ID)
+	}
+	return nil
+}
+
+func (h OrcaHandover) logf(format string, args ...any) {
+	if h.Log != nil {
+		h.Log(format, args...)
+	}
 }

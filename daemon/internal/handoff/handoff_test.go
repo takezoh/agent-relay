@@ -147,7 +147,8 @@ func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
 	boundary := Boundary("msg_0123456789ab", "please review\n")
 	for _, want := range []string{
 		"[agent-relay] from=cf:remote-mcp/muse message_id=msg_0123456789ab kind=message",
-		`mcp__agent_relay__send_message with to="cf:remote-mcp/muse" and reply_to="msg_0123456789ab"`,
+		`send_message tool of the agent_relay MCP server (mcp__agent_relay__send_message) with to="cf:remote-mcp/muse" and reply_to="msg_0123456789ab"`,
+		"do not answer with an Orca reply",
 		"--- begin " + boundary + " ---\nplease review\n--- end " + boundary + " ---",
 	} {
 		if !strings.Contains(body, want) {
@@ -161,7 +162,19 @@ func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
 	if resent != body {
 		t.Fatal("a resend must carry exactly the same payload (the --retry-request replay)")
 	}
+	if strings.Contains(body, "orchestration reply --id") {
+		t.Fatalf("the mail must not offer an Orca reply: %q", body)
+	}
 	if IdempotencyKey("msg_1", "C915BFA1") != "msg_1/c915bfa1" {
 		t.Fatal("the key is stable per message and bot")
+	}
+}
+
+func TestAMessageWithoutAThreadIsItsOwnThread(t *testing.T) {
+	if got := ThreadOf(wire.InboxMessage{MessageID: "msg_2", ThreadID: "msg_1"}); got != "msg_1" {
+		t.Fatalf("ThreadOf = %q", got)
+	}
+	if got := ThreadOf(wire.InboxMessage{MessageID: "msg_2"}); got != "msg_2" {
+		t.Fatalf("ThreadOf without a thread = %q", got)
 	}
 }

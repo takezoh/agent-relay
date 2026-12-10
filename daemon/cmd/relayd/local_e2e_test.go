@@ -31,6 +31,7 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
 	"github.com/takezoh/agent-relay/daemon/internal/relay"
 	"github.com/takezoh/agent-relay/daemon/internal/relay/fake"
+	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 )
 
 const sender = "cf:remote-mcp/muse"
@@ -43,11 +44,29 @@ type localDaemon struct {
 
 func startLocal(t *testing.T, o *fake.Orca, tune func(*orca.OrcaCliAdapter)) *localDaemon {
 	t.Helper()
-	router := fake.NewRouter()
 	cli := o.CLI()
 	if tune != nil {
 		tune(cli)
 	}
+	return startWith(t, o, localSetup{
+		port: cli,
+		ensure: func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
+			return cli.EnsureTool(ctx, bot.Name, urlFor(localmcp.LoopbackHost))
+		},
+	})
+}
+
+// localSetup is how a test daemon reaches Orca: the port (one adapter, or a
+// fleet of executors), how it registers the tool, and the thread chats.
+type localSetup struct {
+	port   relay.OrcaPort
+	ensure func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error
+	chats  *threadchat.Book
+}
+
+func startWith(t *testing.T, o *fake.Orca, setup localSetup) *localDaemon {
+	t.Helper()
+	router := fake.NewRouter()
 	tokens, err := localmcp.OpenTokens("")
 	if err != nil {
 		t.Fatal(err)
@@ -66,17 +85,16 @@ func startLocal(t *testing.T, o *fake.Orca, tune func(*orca.OrcaCliAdapter)) *lo
 		close(served)
 	}()
 
-	registrar := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
-		return cli.EnsureTool(ctx, bot.Name, urlFor(localmcp.LoopbackHost))
-	}, server.URLFor, tokens, "agent_relay", true, nil)
+	registrar := newToolRegistrar(setup.ensure, server.URLFor, tokens, "agent_relay", true, nil)
 
 	done := make(chan error, 1)
 	go func() {
 		done <- relay.Run(ctx, relay.Options{
-			Resolver:      device.New(cli.BotList, time.Minute),
+			Resolver:      device.New(setup.port.BotList, time.Minute),
 			Declare:       registrar.Declare,
-			Delivery:      relay.OrcaDelivery{Orca: cli},
+			Delivery:      relay.OrcaDelivery{Orca: setup.port},
 			ToolName:      "agent_relay",
+			Chats:         setup.chats,
 			URL:           "wss://relay.invalid/device/ws",
 			DeviceName:    "local-test-device",
 			Platform:      "test/test",

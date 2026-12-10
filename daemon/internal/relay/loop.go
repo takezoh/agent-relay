@@ -9,6 +9,7 @@ import (
 
 	"github.com/takezoh/agent-relay/adapters/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/device"
+	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 	"github.com/takezoh/agent-relay/daemon/internal/wire"
 	"github.com/takezoh/agent-relay/daemon/internal/wss"
 )
@@ -26,6 +27,8 @@ type Options struct {
 	Delivery DeliveryPort
 	// ToolName is the Local MCP server name the mail tells the bot to use.
 	ToolName string
+	// Chats maps relay threads to bot chats (see OrcaHandover.Chats).
+	Chats *threadchat.Book
 
 	// URL is the router's /device/ws endpoint.
 	URL string
@@ -94,6 +97,8 @@ func Run(ctx context.Context, opts Options) error {
 		Resolver: opts.Resolver,
 		Delivery: opts.Delivery,
 		ToolName: opts.ToolName,
+		Chats:    opts.Chats,
+		Log:      opts.Log,
 	}, opts.Log)
 	go l.worker.run(ctx)
 

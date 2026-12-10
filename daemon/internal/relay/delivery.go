@@ -31,9 +31,10 @@ func (d OrcaDelivery) Deliver(ctx context.Context, in Delivery) (Receipt, error)
 		Subject:        in.Subject,
 		Body:           in.Body,
 		IdempotencyKey: in.IdempotencyKey,
+		Chat:           in.Chat,
 	})
 	if err != nil {
 		return Receipt{}, err
 	}
-	return Receipt{Ref: result.MessageID}, nil
+	return Receipt{Ref: result.MessageID, ChatID: result.ChatID}, nil
 }
