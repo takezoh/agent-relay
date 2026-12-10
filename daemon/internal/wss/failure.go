@@ -111,10 +111,12 @@ func Describe(err error, rawURL string, headers http.Header) string {
 	// in an error is not the configured string: every URL in the text loses its
 	// query and user info, and the configured URL's secrets are also replaced
 	// wherever they appear on their own.
-	text = urlSecrets.ReplaceAllString(text, "${1}${3}")
+	// Exact values first (raw and decoded), then the structural cut, so a value
+	// the regex would cut differently from the dialer is still gone.
 	for _, secret := range urlSecretValues(rawURL) {
 		text = strings.ReplaceAll(text, secret, "[redacted]")
 	}
+	text = urlSecrets.ReplaceAllString(text, "${1}${3}")
 	for name, values := range headers {
 		if !sensitiveHeader(name) {
 			continue
@@ -145,8 +147,16 @@ func urlSecretValues(raw string) []string {
 			out = append(out, password)
 		}
 	}
+	if u.User != nil {
+		out = append(out, u.User.String()) // percent-encoded form
+	}
+	for _, pair := range strings.Split(u.RawQuery, "&") {
+		if _, value, ok := strings.Cut(pair, "="); ok {
+			out = append(out, value) // raw form
+		}
+	}
 	for _, values := range u.Query() {
-		out = append(out, values...)
+		out = append(out, values...) // decoded form
 	}
 	kept := out[:0]
 	for _, value := range out {

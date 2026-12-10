@@ -74,6 +74,11 @@ func TestDescribeRedactsCredentialsAndURLQuery(t *testing.T) {
 	if !strings.Contains(got, `"https://relay.example/device/ws"`) {
 		t.Fatalf("Describe = %q", got)
 	}
+	// A value in its percent-encoded form, outside any URL.
+	encoded := Describe(errors.New("bad token tok%2F9999 seen"), "wss://relay.example/device/ws?token=tok%2F9999", headers)
+	if strings.Contains(encoded, "9999") {
+		t.Fatalf("Describe leaked the encoded value: %s", encoded)
+	}
 	if Describe(nil, rawURL, headers) != "" {
 		t.Fatal("no error, no description")
 	}
