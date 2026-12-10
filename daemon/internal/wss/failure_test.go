@@ -74,6 +74,11 @@ func TestDescribeRedactsCredentialsAndURLQuery(t *testing.T) {
 	if !strings.Contains(got, `"https://relay.example/device/ws"`) {
 		t.Fatalf("Describe = %q", got)
 	}
+	// Encoded user info: the long encoded form and its parts are all secrets.
+	userinfo := Describe(errors.New("auth us%40er:p%2Fw-0000 then p%2Fw-0000"), "wss://us%40er:p%2Fw-0000@relay.example/device/ws", headers)
+	if strings.Contains(userinfo, "0000") || strings.Contains(userinfo, "us%40er") {
+		t.Fatalf("Describe leaked user info: %s", userinfo)
+	}
 	// A value in its percent-encoded form, outside any URL.
 	encoded := Describe(errors.New("bad token tok%2F9999 seen"), "wss://relay.example/device/ws?token=tok%2F9999", headers)
 	if strings.Contains(encoded, "9999") {

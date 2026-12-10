@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -113,8 +114,14 @@ func Describe(err error, rawURL string, headers http.Header) string {
 	// wherever they appear on their own.
 	// Exact values first (raw and decoded), then the structural cut, so a value
 	// the regex would cut differently from the dialer is still gone.
-	for _, secret := range urlSecretValues(rawURL) {
-		text = strings.ReplaceAll(text, secret, "[redacted]")
+	if secrets := urlSecretValues(rawURL); len(secrets) > 0 {
+		pairs := make([]string, 0, 2*len(secrets))
+		for _, secret := range secrets {
+			pairs = append(pairs, secret, "[redacted]")
+		}
+		// One pass, longest value first, so a short value never breaks a
+		// longer form of the same secret before it is matched.
+		text = strings.NewReplacer(pairs...).Replace(text)
 	}
 	text = urlSecrets.ReplaceAllString(text, "${1}${3}")
 	for name, values := range headers {
@@ -149,6 +156,9 @@ func urlSecretValues(raw string) []string {
 	}
 	if u.User != nil {
 		out = append(out, u.User.String()) // percent-encoded form
+		if user, password, ok := strings.Cut(u.User.String(), ":"); ok {
+			out = append(out, user, password)
+		}
 	}
 	for _, pair := range strings.Split(u.RawQuery, "&") {
 		if _, value, ok := strings.Cut(pair, "="); ok {
@@ -158,12 +168,16 @@ func urlSecretValues(raw string) []string {
 	for _, values := range u.Query() {
 		out = append(out, values...) // decoded form
 	}
-	kept := out[:0]
+	seen := map[string]bool{}
+	kept := make([]string, 0, len(out))
 	for _, value := range out {
-		if len(strings.TrimSpace(value)) >= 4 { // short values would redact unrelated text
+		// Short values would redact unrelated text.
+		if len(strings.TrimSpace(value)) >= 4 && !seen[value] {
+			seen[value] = true
 			kept = append(kept, value)
 		}
 	}
+	sort.Slice(kept, func(i, j int) bool { return len(kept[i]) > len(kept[j]) })
 	return kept
 }
 
