@@ -2,6 +2,8 @@ package orca
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -139,5 +141,111 @@ func TestEnsureToolListFailureIsAnError(t *testing.T) {
 	}
 	if len(runner.calls) != 1 {
 		t.Fatalf("no add or rm may follow a failed list, got %d calls", len(runner.calls))
+	}
+}
+
+// stillClosing is Orca's answer to `bot tools --json` when the live Claude Code
+// tool check did not stop in time (orcad's bots.tools.problems).
+const stillClosing = `{"ok":false,"error":{"code":"runtime_error","message":"Claude Code tool check is still closing. Try again once it stops."}}`
+
+const nameTaken = `{"ok":false,"error":{"code":"runtime_error","message":"toolNameTaken"},"data":{"botFailure":{"code":"toolNameTaken"}}}`
+
+// checkFailing answers the listing with listing, and add/rm from the queue of
+// answers in order.
+func checkFailing(listing Result, listErr error, acts ...Result) func(context.Context, call) (Result, error) {
+	return func(_ context.Context, c call) (Result, error) {
+		if len(c.args) >= 3 && c.args[2] != "add" && c.args[2] != "rm" {
+			return listing, listErr
+		}
+		next := acts[0]
+		acts = acts[1:]
+		return next, nil
+	}
+}
+
+func TestListUnavailableOnlyForTheToolCheck(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"check still closing", &CLIError{Command: "bot tools", ExitCode: 1, Code: "runtime_error", Message: "Claude Code tool check is still closing."}, true},
+		{"check outlived the CLI timeout", &TimeoutError{Timeout: 20}, true},
+		{"orca not running", &CLIError{Command: "bot tools", ExitCode: 1, Code: "runtime_unavailable", Message: "x"}, false},
+		{"refused argument", &CLIError{Command: "bot tools", ExitCode: 1, Code: "invalid_argument", Message: "x"}, false},
+		{"unreadable output", errors.New("bot tools Developer: bot list failed (exit=1)"), false},
+	}
+	for _, tc := range cases {
+		if got := ListUnavailable(tc.err); got != tc.want {
+			t.Errorf("%s: ListUnavailable = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestEnsureToolAddsWithoutListWhenToolCheckFails(t *testing.T) {
+	var logs []string
+	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(stillClosing)}, nil, jsonResult(`{"ok":true}`))}
+	cli := newTestCLI(runner)
+	cli.Log = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err != nil {
+		t.Fatalf("EnsureTool: %v", err)
+	}
+	assertArgs(t, runner.calls, [][]string{
+		{"bot", "tools", "--bot", "ToolSmith", "--json"},
+		{"bot", "tools", "add", wantURL, "--name", "agent_relay", "--bot", "ToolSmith", "--json"},
+	})
+	for _, line := range logs {
+		if strings.Contains(strings.ToLower(line), "warning") || strings.Contains(line, "toolNameTaken") {
+			t.Fatalf("no warning may be logged: %q", line)
+		}
+	}
+}
+
+// The name is taken at a URL the failed list could not show: replace it.
+func TestEnsureToolReplacesWithoutListWhenNameTaken(t *testing.T) {
+	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(stillClosing)}, nil,
+		Result{ExitCode: 1, Stdout: []byte(nameTaken)}, jsonResult(`{"ok":true}`), jsonResult(`{"ok":true}`))}
+	cli := newTestCLI(runner)
+	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err != nil {
+		t.Fatalf("EnsureTool: %v", err)
+	}
+	assertArgs(t, runner.calls, [][]string{
+		{"bot", "tools", "--bot", "ToolSmith", "--json"},
+		{"bot", "tools", "add", wantURL, "--name", "agent_relay", "--bot", "ToolSmith", "--json"},
+		{"bot", "tools", "rm", "agent_relay", "--bot", "ToolSmith", "--json"},
+		{"bot", "tools", "add", wantURL, "--name", "agent_relay", "--bot", "ToolSmith", "--json"},
+	})
+}
+
+func TestEnsureToolWithoutListFailsWhenOldRegistrationStays(t *testing.T) {
+	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(stillClosing)}, nil,
+		Result{ExitCode: 1, Stdout: []byte(nameTaken)}, jsonResult(`{"ok":true}`), Result{ExitCode: 1, Stdout: []byte(nameTaken)})}
+	cli := newTestCLI(runner)
+	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err == nil {
+		t.Fatal("a registration that survives the remove must be an error")
+	}
+}
+
+func TestEnsureToolAddsWithoutListWhenToolCheckTimesOut(t *testing.T) {
+	runner := &fakeRunner{onRun: checkFailing(Result{}, context.DeadlineExceeded, jsonResult(`{"ok":true}`))}
+	cli := newTestCLI(runner)
+	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err != nil {
+		t.Fatalf("EnsureTool: %v", err)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("want list then add, got %+v", runner.calls)
+	}
+}
+
+func TestEnsureToolStopsWhenOrcaIsNotRunning(t *testing.T) {
+	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(`{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running"}}`)}, nil)}
+	cli := newTestCLI(runner)
+	err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL)
+	if !errors.Is(err, ErrRuntimeUnavailable) {
+		t.Fatalf("want ErrRuntimeUnavailable, got %v", err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("no add may follow, got %+v", runner.calls)
 	}
 }

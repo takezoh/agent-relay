@@ -1,6 +1,7 @@
 package orca
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -90,4 +91,32 @@ func ParseOwnTools(stdout []byte) ([]OwnTool, error) {
 		own = append(own, OwnTool{Name: strings.TrimSpace(row.Name), URL: url})
 	}
 	return own, nil
+}
+
+// ListUnavailable says whether a failed `orca bot tools --bot <name> --json` is
+// a failure of the listing command only, so that the registration can go on
+// without the list (EnsureTool's add-first path). It is pure.
+//
+// The CLI's `bot tools` is two server calls: `bots.tools.list` (the bot's own
+// registrations, read from its folder) and then `bots.tools.problems`, a live
+// check that starts the bot's Claude Code (or Codex) to ask each MCP server's
+// status, polls for up to 30 seconds, and closes it. The command fails as a
+// whole when the check fails, though the own list was read: Orca reports a
+// Claude Code that did not stop in time as `runtime_error` "Claude Code tool
+// check is still closing. Try again once it stops.", and a check that polls
+// longer than the CLI timeout ends as a timeout. `bot tools add` and
+// `bot tools rm` run no such check, so they still work.
+//
+// Only those two shapes qualify. Any other answer (Orca not running, an
+// unknown bot, a refusal with another code, unreadable output) is returned as
+// is: the add would fail the same way, or the cause is not understood.
+func ListUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrTimeout) {
+		return true
+	}
+	var cli *CLIError
+	return errors.As(err, &cli) && cli.Code == "runtime_error"
 }

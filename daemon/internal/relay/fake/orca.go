@@ -59,6 +59,10 @@ type Orca struct {
 	TimeoutAfterDelivery int
 	// RefuseTools makes `bot tools add` fail.
 	RefuseTools bool
+	// ToolCheckStuck makes `bot tools --bot <name> --json` fail the way Orca does
+	// when its live Claude Code tool check does not stop in time; add and rm
+	// still work, as they run no check.
+	ToolCheckStuck bool
 
 	attempts    []SendAttempt
 	sent        []SendAttempt
@@ -275,6 +279,9 @@ func (o *Orca) toolsAdd(args []string) orca.Result {
 func (o *Orca) toolsList(bot string) orca.Result {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.ToolCheckStuck {
+		return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", "Claude Code tool check is still closing. Try again once it stops.")}
+	}
 	own := []map[string]any{}
 	for key, url := range o.tools {
 		b, name, ok := strings.Cut(key, "/")

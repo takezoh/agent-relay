@@ -758,6 +758,12 @@ func (c *OrcaCliAdapter) rememberHost(key, host string) {
 // the bot's tools first (`bot tools --bot <name> --json`): a tool already at the
 // same URL is left alone, a tool at another URL is removed and added again, and a
 // missing one is added. See PlanTool for the decision.
+//
+// When the list fails in Orca's live tool check rather than in the registration
+// store (ListUnavailable), the tool is registered without it: add, and replace
+// when the name is taken. That costs a remove and an add when the registration
+// was already right, and it never leaves a bot unregistered because Claude Code
+// could not be started or stopped for a status check relayd does not need.
 func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string) error {
 	botName = strings.TrimSpace(botName)
 	toolURL = strings.TrimSpace(toolURL)
@@ -773,7 +779,13 @@ func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string
 	}
 	own, err := c.ownTools(ctx, botName)
 	if err != nil {
-		return err
+		if !ListUnavailable(err) {
+			return err
+		}
+		// The list failed in Orca's live tool check, not in the registration
+		// store (see ListUnavailable). Register without it.
+		c.logf("bot tools %s: the tool list is unavailable (%v); registering %s without it", botName, err, name)
+		return c.ensureWithoutList(ctx, botName, name, toolURL)
 	}
 	switch PlanTool(own, name, toolURL) {
 	case ToolKeep:
@@ -781,17 +793,34 @@ func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string
 	case ToolAdd:
 		// A toolNameTaken here means the list was stale (another start registered
 		// it meanwhile): the registration exists, so it counts as done (F11).
-		return c.addTool(ctx, botName, name, toolURL, false)
+		_, err := c.addTool(ctx, botName, name, toolURL, false)
+		return err
 	default:
-		// The name is taken by a registration at another URL (the loopback token
-		// changes on every start). Remove it, then add it again. A toolNameTaken
-		// after the removal means the old registration is still there, so it is an
-		// error here, not success.
-		if err := c.removeTool(ctx, botName, name); err != nil {
-			return err
-		}
-		return c.addTool(ctx, botName, name, toolURL, true)
+		return c.replaceTool(ctx, botName, name, toolURL)
 	}
+}
+
+// ensureWithoutList registers the tool when its current URL cannot be read: an
+// add that succeeds is done; a toolNameTaken means a registration of that name
+// exists at a URL this call cannot see, so it is replaced. Nothing is logged as
+// a warning on the way: a taken name is an expected answer here.
+func (c *OrcaCliAdapter) ensureWithoutList(ctx context.Context, botName, name, toolURL string) error {
+	taken, err := c.addTool(ctx, botName, name, toolURL, false)
+	if err != nil || !taken {
+		return err
+	}
+	return c.replaceTool(ctx, botName, name, toolURL)
+}
+
+// replaceTool removes the registration of name and adds it at toolURL. A
+// toolNameTaken after the removal means the old registration is still there, so
+// it is an error here, not success.
+func (c *OrcaCliAdapter) replaceTool(ctx context.Context, botName, name, toolURL string) error {
+	if err := c.removeTool(ctx, botName, name); err != nil {
+		return err
+	}
+	_, err := c.addTool(ctx, botName, name, toolURL, true)
+	return err
 }
 
 // ownTools lists the bot's own tools (not the inherited ones) with their URLs.
@@ -799,6 +828,12 @@ func (c *OrcaCliAdapter) ownTools(ctx context.Context, botName string) ([]OwnToo
 	res, err := c.run(ctx, c.timeout(), []string{"bot", "tools", "--bot", botName, "--json"}, nil)
 	if err != nil {
 		return nil, err
+	}
+	if res.ExitCode != 0 {
+		if failure := failureOf("bot tools", res.ExitCode, res.Stdout, res.Stderr); failure.Code != "" {
+			// The CLI's own JSON error, typed so ListUnavailable can read its code.
+			return nil, fmt.Errorf("bot tools %s: %w", botName, failure)
+		}
 	}
 	own, parseErr := ParseOwnTools(res.Stdout)
 	if parseErr != nil {
@@ -810,19 +845,20 @@ func (c *OrcaCliAdapter) ownTools(ctx context.Context, botName string) ([]OwnToo
 	return own, nil
 }
 
-// addTool runs `bot tools add`. strict says a toolNameTaken refusal is an error.
-func (c *OrcaCliAdapter) addTool(ctx context.Context, botName, name, toolURL string, strict bool) error {
+// addTool runs `bot tools add`. strict says a toolNameTaken refusal is an error;
+// otherwise it is reported as taken, with no error.
+func (c *OrcaCliAdapter) addTool(ctx context.Context, botName, name, toolURL string, strict bool) (taken bool, err error) {
 	args := []string{"bot", "tools", "add", toolURL, "--name", name, "--bot", botName, "--json"}
 	res, err := c.run(ctx, c.timeout(), args, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	envelope, parseErr := ParseEnvelope(res.Stdout)
 	if parseErr == nil && envelope.OK {
-		return nil
+		return false, nil
 	}
 	if parseErr == nil && envelope.ToolNameTaken() && !strict {
-		return nil
+		return true, nil
 	}
 	message := "orca refused bot tools add"
 	code := ""
@@ -834,7 +870,7 @@ func (c *OrcaCliAdapter) addTool(ctx context.Context, botName, name, toolURL str
 	} else if line := firstLine(res.Stderr); line != "" {
 		message = line
 	}
-	return fmt.Errorf("bot tools add %s: %s (code=%s, exit=%d)", botName, message, code, res.ExitCode)
+	return false, fmt.Errorf("bot tools add %s: %s (code=%s, exit=%d)", botName, message, code, res.ExitCode)
 }
 
 // removeTool runs `bot tools rm <name> --bot <bot>`.

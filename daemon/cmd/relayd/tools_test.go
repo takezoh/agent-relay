@@ -103,6 +103,34 @@ func TestDeclareLeavesOutABotThatCannotBeRegisteredAndRetries(t *testing.T) {
 	}
 }
 
+// Orca's `bot tools` list fails when its live Claude Code tool check does not
+// stop ("tool check is still closing"). That check is not the registration, so
+// the bot is still registered (add, or remove and add when the name is taken)
+// and declared, with no warning, at the first snapshot and after a restart.
+func TestDeclareRegistersABotWhoseToolCheckDoesNotClose(t *testing.T) {
+	o := fake.NewOrca("")
+	o.ToolCheckStuck = true
+	bots := []orca.Bot{{ID: fake.DeveloperBotID, Name: "ToolSmith"}}
+
+	for run := range 2 { // the second registrar is a restarted relayd: the name is taken
+		var logs []string
+		reg, tokens := registrarFor(o, &logs)
+		if got := agentIDs(reg.Declare(context.Background(), bots)); len(got) != 1 {
+			t.Fatalf("run %d: a bot whose tool check fails must still be declared: %v (logs %v)", run, got, logs)
+		}
+		token, _ := tokens.Token(fake.DeveloperBotID)
+		if !strings.Contains(o.ToolURL("ToolSmith", "agent_relay"), "/t/"+token+"/mcp") {
+			t.Fatalf("run %d: the registration must carry this run's token: %q", run, o.ToolURL("ToolSmith", "agent_relay"))
+		}
+		if joined := strings.Join(logs, "\n"); strings.Contains(joined, "warning:") || strings.Contains(joined, "toolNameTaken") {
+			t.Fatalf("run %d: no warning may be logged: %v", run, logs)
+		}
+	}
+	if o.ToolRemoves() != 1 {
+		t.Fatalf("only the restart replaces the registration, got %d removals", o.ToolRemoves())
+	}
+}
+
 // A bot that left the snapshot is no longer declared, and its token stops
 // resolving; it keeps the token for when it comes back.
 func TestDeclareWithdrawsABotThatLeftTheSnapshot(t *testing.T) {
