@@ -183,9 +183,18 @@ func TestListUnavailableOnlyForTheToolCheck(t *testing.T) {
 	}
 }
 
-func TestEnsureToolAddsWithoutListWhenToolCheckFails(t *testing.T) {
+// takenSentence is the Windows host's refusal for a taken name: the sentence
+// only, with no structured code the adapter recognises.
+const takenSentence = `{"ok":false,"error":{"code":"runtime_error","message":"This bot already has a tool named agent_relay."}}`
+
+const noSuchTool = `{"ok":false,"error":{"code":"not_found","message":"This bot has no tool named agent_relay."}}`
+
+// Without the list, the name is removed and then added, so a stale
+// registration (an old URL and token) is replaced whatever words Orca uses.
+func TestEnsureToolWithoutListRemovesThenAdds(t *testing.T) {
 	var logs []string
-	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(stillClosing)}, nil, jsonResult(`{"ok":true}`))}
+	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(stillClosing)}, nil,
+		jsonResult(`{"ok":true}`), jsonResult(`{"ok":true}`))}
 	cli := newTestCLI(runner)
 	cli.Log = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err != nil {
@@ -193,48 +202,60 @@ func TestEnsureToolAddsWithoutListWhenToolCheckFails(t *testing.T) {
 	}
 	assertArgs(t, runner.calls, [][]string{
 		{"bot", "tools", "--bot", "ToolSmith", "--json"},
+		{"bot", "tools", "rm", "agent_relay", "--bot", "ToolSmith", "--json"},
 		{"bot", "tools", "add", wantURL, "--name", "agent_relay", "--bot", "ToolSmith", "--json"},
 	})
 	for _, line := range logs {
-		if strings.Contains(strings.ToLower(line), "warning") || strings.Contains(line, "toolNameTaken") {
+		if strings.Contains(strings.ToLower(line), "warning") {
 			t.Fatalf("no warning may be logged: %q", line)
 		}
 	}
 }
 
-// The name is taken at a URL the failed list could not show: replace it.
-func TestEnsureToolReplacesWithoutListWhenNameTaken(t *testing.T) {
+// No tool of that name yet: the remove fails, and the add alone decides.
+func TestEnsureToolWithoutListAddsWhenNothingToRemove(t *testing.T) {
 	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(stillClosing)}, nil,
-		Result{ExitCode: 1, Stdout: []byte(nameTaken)}, jsonResult(`{"ok":true}`), jsonResult(`{"ok":true}`))}
+		Result{ExitCode: 1, Stdout: []byte(noSuchTool)}, jsonResult(`{"ok":true}`))}
 	cli := newTestCLI(runner)
 	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err != nil {
-		t.Fatalf("EnsureTool: %v", err)
+		t.Fatalf("a failed remove of a missing tool must not fail the registration: %v", err)
 	}
-	assertArgs(t, runner.calls, [][]string{
-		{"bot", "tools", "--bot", "ToolSmith", "--json"},
-		{"bot", "tools", "add", wantURL, "--name", "agent_relay", "--bot", "ToolSmith", "--json"},
-		{"bot", "tools", "rm", "agent_relay", "--bot", "ToolSmith", "--json"},
-		{"bot", "tools", "add", wantURL, "--name", "agent_relay", "--bot", "ToolSmith", "--json"},
-	})
 }
 
+// The name is still taken after the remove (the Windows wording): an error that
+// carries both answers.
 func TestEnsureToolWithoutListFailsWhenOldRegistrationStays(t *testing.T) {
 	runner := &fakeRunner{onRun: checkFailing(Result{ExitCode: 1, Stdout: []byte(stillClosing)}, nil,
-		Result{ExitCode: 1, Stdout: []byte(nameTaken)}, jsonResult(`{"ok":true}`), Result{ExitCode: 1, Stdout: []byte(nameTaken)})}
+		Result{ExitCode: 1, Stdout: []byte(`{"ok":false,"error":{"code":"runtime_error","message":"rm refused"}}`)},
+		Result{ExitCode: 1, Stdout: []byte(takenSentence)})}
 	cli := newTestCLI(runner)
-	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err == nil {
-		t.Fatal("a registration that survives the remove must be an error")
+	err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL)
+	if err == nil || !strings.Contains(err.Error(), "already has a tool named agent_relay") || !strings.Contains(err.Error(), "rm refused") {
+		t.Fatalf("want the add's and the remove's refusal, got %v", err)
 	}
 }
 
-func TestEnsureToolAddsWithoutListWhenToolCheckTimesOut(t *testing.T) {
-	runner := &fakeRunner{onRun: checkFailing(Result{}, context.DeadlineExceeded, jsonResult(`{"ok":true}`))}
+func TestEnsureToolWithoutListWhenToolCheckTimesOut(t *testing.T) {
+	runner := &fakeRunner{onRun: checkFailing(Result{}, context.DeadlineExceeded, jsonResult(`{"ok":true}`), jsonResult(`{"ok":true}`))}
 	cli := newTestCLI(runner)
 	if err := cli.EnsureTool(context.Background(), "ToolSmith", wantURL); err != nil {
 		t.Fatalf("EnsureTool: %v", err)
 	}
-	if len(runner.calls) != 2 {
-		t.Fatalf("want list then add, got %+v", runner.calls)
+	if len(runner.calls) != 3 {
+		t.Fatalf("want list, rm, add; got %+v", runner.calls)
+	}
+}
+
+// The current CLI puts the structured code under error.data.
+func TestToolNameTakenReadsErrorData(t *testing.T) {
+	for _, raw := range []string{
+		nameTaken,
+		`{"ok":false,"error":{"code":"runtime_error","message":"This bot already has a tool named agent_relay.","data":{"botFailure":{"code":"toolNameTaken","params":{"name":"agent_relay"}}}}}`,
+	} {
+		envelope, err := ParseEnvelope([]byte(raw))
+		if err != nil || !envelope.ToolNameTaken() {
+			t.Fatalf("%s: taken = %v, err = %v", raw, envelope.ToolNameTaken(), err)
+		}
 	}
 }
 

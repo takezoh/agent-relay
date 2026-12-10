@@ -800,16 +800,23 @@ func (c *OrcaCliAdapter) EnsureTool(ctx context.Context, botName, toolURL string
 	}
 }
 
-// ensureWithoutList registers the tool when its current URL cannot be read: an
-// add that succeeds is done; a toolNameTaken means a registration of that name
-// exists at a URL this call cannot see, so it is replaced. Nothing is logged as
-// a warning on the way: a taken name is an expected answer here.
+// ensureWithoutList registers the tool when its current URL cannot be read. It
+// removes the name first and then adds it, so the outcome never depends on
+// recognising Orca's "name taken" refusal: Orca has reported it as a
+// `toolNameTaken` code in different places across releases, and as only the
+// sentence "This bot already has a tool named <name>." (Windows host, Orca
+// desktop, 2026-12-10). A failed remove is expected when no tool of that name
+// exists, so it is not an error by itself; the add decides, and its error
+// carries the remove's for diagnosis. Nothing is logged as a warning here.
 func (c *OrcaCliAdapter) ensureWithoutList(ctx context.Context, botName, name, toolURL string) error {
-	taken, err := c.addTool(ctx, botName, name, toolURL, false)
-	if err != nil || !taken {
+	rmErr := c.removeTool(ctx, botName, name)
+	if _, err := c.addTool(ctx, botName, name, toolURL, true); err != nil {
+		if rmErr != nil {
+			return fmt.Errorf("%w (the remove before it: %v)", err, rmErr)
+		}
 		return err
 	}
-	return c.replaceTool(ctx, botName, name, toolURL)
+	return nil
 }
 
 // replaceTool removes the registration of name and adds it at toolURL. A
@@ -1041,6 +1048,12 @@ type Envelope struct {
 	Error  struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		// Data is where the current CLI puts a bot failure's structured code.
+		Data struct {
+			BotFailure struct {
+				Code string `json:"code"`
+			} `json:"botFailure"`
+		} `json:"data"`
 	} `json:"error"`
 	Data struct {
 		BotFailure struct {
@@ -1093,9 +1106,12 @@ func (e Envelope) ErrorMessage() string {
 	return strings.TrimSpace(e.Error.Message)
 }
 
-// ToolNameTaken reports whether the CLI refused because the name is in use.
+// ToolNameTaken reports whether the CLI refused because the name is in use, by
+// the structured code `toolNameTaken` wherever a CLI release put it (top-level
+// data, error.data, or the error code itself). A refusal worded only as a
+// sentence is not recognised; EnsureTool's paths do not depend on it.
 func (e Envelope) ToolNameTaken() bool {
-	for _, s := range []string{e.Data.BotFailure.Code, e.Error.Code, e.Data.BotFailure.Message, e.Error.Message} {
+	for _, s := range []string{e.Data.BotFailure.Code, e.Error.Data.BotFailure.Code, e.Error.Code, e.Data.BotFailure.Message, e.Error.Message} {
 		if strings.Contains(s, "toolNameTaken") {
 			return true
 		}

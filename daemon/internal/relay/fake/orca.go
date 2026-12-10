@@ -68,6 +68,9 @@ type Orca struct {
 	// "This app isn't supported yet." (401, or a host it does not allow) or
 	// "Can't reach this app." (anything else), as orcad words them.
 	ProbeTools bool
+	// TakenAsSentence words a taken name as the Windows host's Orca did: only
+	// "This bot already has a tool named <name>.", with no structured code.
+	TakenAsSentence bool
 	// ToolCheckStuck makes `bot tools --bot <name> --json` fail the way Orca does
 	// when its live Claude Code tool check does not stop in time; add and rm
 	// still work, as they run no check.
@@ -286,6 +289,9 @@ func (o *Orca) toolsAdd(args []string) orca.Result {
 	o.toolAdds++
 	key := bot + "/" + name
 	if _, taken := o.tools[key]; taken {
+		if o.TakenAsSentence {
+			return orca.Result{ExitCode: 1, Stdout: errorJSON("runtime_error", "This bot already has a tool named "+name+".")}
+		}
 		return orca.Result{ExitCode: 1, Stdout: []byte(`{"ok":false,"error":{"code":"runtime_error","message":"toolNameTaken"},"data":{"botFailure":{"code":"toolNameTaken"}}}`)}
 	}
 	o.tools[key] = url
@@ -417,4 +423,11 @@ func probeTool(raw string) string {
 	default:
 		return unavailable
 	}
+}
+
+// SetTool puts a registration in place, as an earlier relayd run would have.
+func (o *Orca) SetTool(bot, name, url string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.tools[bot+"/"+name] = url
 }

@@ -184,6 +184,29 @@ func TestDeclareLeavesOutABotWhoseURLOrcaDoesNotAccept(t *testing.T) {
 	}
 }
 
+// The Windows host on 2026-12-10: the tool list fails in Orca's tool check, a
+// registration from an earlier run holds an old URL, and Orca words the taken
+// name only as a sentence. The registration is replaced and the bot declared.
+func TestDeclareReplacesAStaleRegistrationWhenTheListFails(t *testing.T) {
+	o := fake.NewOrca("")
+	o.ToolCheckStuck = true
+	o.TakenAsSentence = true
+	o.SetTool("ToolSmith", "agent_relay", "http://127.0.0.1:8765/t/old-token/mcp")
+	var logs []string
+	reg, tokens := registrarFor(o, &logs)
+
+	if got := agentIDs(reg.Declare(context.Background(), []orca.Bot{{ID: fake.DeveloperBotID, Name: "ToolSmith"}})); len(got) != 1 {
+		t.Fatalf("the bot must be declared: %v (logs %v)", got, logs)
+	}
+	token, _ := tokens.Token(fake.DeveloperBotID)
+	if got := o.ToolURL("ToolSmith", "agent_relay"); !strings.Contains(got, "/t/"+token+"/mcp") {
+		t.Fatalf("the stale URL must be replaced: %q", got)
+	}
+	if strings.Contains(strings.Join(logs, "\n"), "warning:") {
+		t.Fatalf("no warning may be logged: %v", logs)
+	}
+}
+
 // A bot that left the snapshot is no longer declared, and its token stops
 // resolving; it keeps the token for when it comes back.
 func TestDeclareWithdrawsABotThatLeftTheSnapshot(t *testing.T) {
