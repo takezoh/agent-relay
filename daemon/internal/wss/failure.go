@@ -107,8 +107,13 @@ func Describe(err error, rawURL string, headers http.Header) string {
 		return ""
 	}
 	text := err.Error()
-	if safe := redactedURL(rawURL); safe != rawURL && rawURL != "" {
-		text = strings.ReplaceAll(text, rawURL, safe)
+	// The dialer rewrites ws(s):// to http(s):// before the request, so the URL
+	// in an error is not the configured string: every URL in the text loses its
+	// query and user info, and the configured URL's secrets are also replaced
+	// wherever they appear on their own.
+	text = urlSecrets.ReplaceAllString(text, "${1}${3}")
+	for _, secret := range urlSecretValues(rawURL) {
+		text = strings.ReplaceAll(text, secret, "[redacted]")
 	}
 	for name, values := range headers {
 		if !sensitiveHeader(name) {
@@ -121,6 +126,35 @@ func Describe(err error, rawURL string, headers http.Header) string {
 		}
 	}
 	return text
+}
+
+// urlSecrets matches a URL in free text: group 1 the scheme, group 2 any user
+// info, group 3 host and path, group 4 the query and fragment.
+var urlSecrets = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/@\s"']*@)?([^?#\s"']*)([?#][^\s"']*)?`)
+
+// urlSecretValues lists the user info and query values of the configured URL.
+func urlSecretValues(raw string) []string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	if u.User != nil {
+		out = append(out, u.User.Username())
+		if password, ok := u.User.Password(); ok {
+			out = append(out, password)
+		}
+	}
+	for _, values := range u.Query() {
+		out = append(out, values...)
+	}
+	kept := out[:0]
+	for _, value := range out {
+		if len(strings.TrimSpace(value)) >= 4 { // short values would redact unrelated text
+			kept = append(kept, value)
+		}
+	}
+	return kept
 }
 
 // redactedURL keeps scheme, host and path.

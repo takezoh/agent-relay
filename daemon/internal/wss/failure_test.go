@@ -63,6 +63,17 @@ func TestDescribeRedactsCredentialsAndURLQuery(t *testing.T) {
 	if !strings.Contains(got, "wss://relay.example/device/ws") || !strings.Contains(got, "[redacted]") {
 		t.Fatalf("Describe = %q", got)
 	}
+	// The dialer reports the request URL, rewritten to https and with user info.
+	rewritten := errors.New(`Get "https://user:pw-1234@relay.example/device/ws?token=tok-5678#x": EOF; token tok-5678 again`)
+	got = Describe(rewritten, "wss://user:pw-1234@relay.example/device/ws?token=tok-5678", headers)
+	for _, secret := range []string{"pw-1234", "tok-5678"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("Describe leaked %q: %s", secret, got)
+		}
+	}
+	if !strings.Contains(got, `"https://relay.example/device/ws"`) {
+		t.Fatalf("Describe = %q", got)
+	}
 	if Describe(nil, rawURL, headers) != "" {
 		t.Fatal("no error, no description")
 	}
