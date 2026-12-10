@@ -126,6 +126,41 @@ func TestToolCallsAreRelayedForTheBotThatMadeThem(t *testing.T) {
 	}
 }
 
+// hostRewriter sends every request with another Host header, as a sandbox
+// VM's bridge does when it reaches the host as host.docker.internal.
+type hostRewriter struct{ host string }
+
+func (h hostRewriter) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Host = h.host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// A VM bot's bridge connects to the loopback listener with a Host header
+// that names the host from inside the VM; the bot's token admits it.
+func TestABridgeFromASandboxVMIsServedDespiteItsHostHeader(t *testing.T) {
+	_, tokens, ts := newTestServer(t, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{}`), nil
+	})
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             endpointFor(t, ts, tokens, botA),
+		HTTPClient:           &http.Client{Timeout: 10 * time.Second, Transport: hostRewriter{"host.docker.internal:8765"}},
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		t.Fatalf("Connect with Host host.docker.internal: %v", err)
+	}
+	defer session.Close()
+	if _, err := session.ListTools(ctx, nil); err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+}
+
 func TestRouterRefusalsAreToolErrors(t *testing.T) {
 	_, tokens, ts := newTestServer(t, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
 		return nil, &wire.CallError{Code: "device_unreachable", Message: "gone", Status: 404}

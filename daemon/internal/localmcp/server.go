@@ -210,6 +210,13 @@ func (s *Server) Handler() http.Handler {
 		Stateless:      true,
 		SessionTimeout: 30 * time.Minute,
 		Logger:         slog.New(slog.DiscardHandler),
+		// The SDK's DNS-rebinding guard refuses a loopback request whose
+		// Host is not localhost. A sandbox VM's bridge reaches this server
+		// as host.docker.internal, so the guard would refuse every VM bot.
+		// serveAs has already resolved the bot's token by the time the SDK
+		// sees a request, and a rebinding page cannot know that token, so
+		// the token check is the protection here.
+		DisableLocalhostProtection: true,
 	})
 	serveAs := func(w http.ResponseWriter, r *http.Request, token string) {
 		agentID, _, ok := s.opts.Tokens.Resolve(token)
