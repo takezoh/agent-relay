@@ -1,10 +1,10 @@
 # Deploy Agent Relay to Cloudflare
 
-**Status on 2026-12-06.** Steps 1–4 were completed. Worker `agent-relay` runs Version ID `<version-id>` with `DEVICE_AUTH = "access-jwt"`. `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`, and `ACCESS_TEAM_DOMAIN` are configured as secrets. `https://<relay-host>/healthz` returns 200. Access protects `/mcp` and `/ws/device` and requires a JWT. An operator still needs to issue the Service Token.
+**Status on 2026-12-06.** Steps 1–4 were completed for protocol v1. Worker `agent-relay` runs Version ID `<version-id>` with `DEVICE_AUTH = "access-jwt"`. `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`, and `ACCESS_TEAM_DOMAIN` are configured as secrets. `https://<relay-host>/healthz` returns 200. Access protects `/mcp` and `/ws/device` and requires a JWT. An operator still needs to issue the Service Token.
 
-**Validate the audience for each route.** `/ws/device` uses the device application's AUD and `/mcp` uses the MCP application's AUD. Accepting one audience on both routes would let credentials for one route authorize access to the other.
+**Protocol v2 is not deployed.** §2.1 lists what the v2 deploy changes and what the owner does around it. Nothing in this repository deploys, changes Access, or changes the Muse connector.
 
-**MCP admins (`RELAY_MCP_ADMINS`).** A remote MCP client has a different device identity from the daemon. To send to the daemon's Bots, the client needs admin access. See §4.4 for the permissions and §4.4.1 for listing registered devices in Muse without granting full admin access.
+**Validate the audience for each route.** `/ws/device` uses the device application's AUD and `/mcp/<agent_id>` uses the MCP application's AUD. Accepting one audience on both routes would let credentials for one route authorize access to the other.
 
 ## 0. Prerequisites
 
@@ -12,11 +12,9 @@
 |---|---|---|
 | Cloudflare account | **Default account**, selected on 2026-12-06 | Choose a free or paid Workers plan that supports the required SQLite and Hibernation use. |
 | Hostname | Use **`<relay-host>`** for new connections. | Keep `workers_dev = false` because workers.dev bypasses Access. |
-| Access self-hosted apps | Separate device and MCP apps (§4) | Devices use a **Service Token**. Muse and other MCP clients use **OAuth**. |
+| Access self-hosted apps | Separate device and MCP apps (§4) | Devices use a **Service Token**. Muse and other MCP clients use the owner's sign-in. |
 | Service Token | One per device | Store `CF-Access-Client-Id` and `CF-Access-Client-Secret` in the OS credential store. |
 | `ACCESS_AUD_DEVICE` / `ACCESS_AUD_MCP` | AUD tags of the Access apps | The Worker requires both and checks each JWT audience against its route. |
-| `RELAY_MCP_ADMINS` | MCP client principal | Grants cross-device access on `/mcp`. Empty grants no admin access. |
-| `RELAY_MCP_LIST_DEVICES_CLIENT_ID` | Comma-separated verified Access identifiers | Grants cross-device visibility only to `list_devices`. Empty or unset grants no extra access. |
 
 ## 1. Authenticate once on the deployment machine
 
@@ -28,7 +26,7 @@ npx wrangler whoami         # Record the account ID
 
 Use `CLOUDFLARE_API_TOKEN` only if a browser is unavailable, such as in CI. Grant permissions equivalent to Workers Scripts:Edit, Zone:Read, and Access:Edit. Keep the token out of chat and files.
 
-## 2. Deploy with the Durable Object migration (completed)
+## 2. Deploy with the Durable Object migration (completed for v1)
 
 ```sh
 cd server
@@ -37,6 +35,20 @@ npx wrangler deploy
 
 - The migration with `[[migrations]] tag = "v1" / new_sqlite_classes = ["MessageRouter"]` created the `agent-relay_MessageRouter` DO namespace with `use_sqlite: true`.
 - `workers_dev = false` disables the public workers.dev URL. Add a custom domain through `routes`.
+
+## 2.1 Deploy protocol v2 (owner's step, not done)
+
+The v2 Worker is a breaking change for every connected client. Plan the steps together.
+
+1. **Update every daemon at the same time.** The v2 router answers a v1 `hello` with `protocol_mismatch` and closes the socket, and a v2 daemon cannot talk to the v1 Worker. Build `relayd` from this version, then restart each daemon right after the Worker deploy.
+2. **Deploy.** `npx wrangler deploy` applies migration `v2` (`new_sqlite_classes = ["RemoteMcpDevice"]`), which creates the Remote MCP device. The `RELAY_ROUTER` and `REMOTE_MCP` bindings are in `wrangler.toml`.
+3. **Stored data.** The v2 router creates new tables (`relay_devices`, `relay_agents`, `relay_messages`, `relay_read_positions`). The v1 tables stay in the `MessageRouter` storage untouched and are no longer read, so v1 messages do not appear in v2 inboxes. Deleting the v1 data is a separate decision; this deploy does not do it.
+4. **Settings.** The new `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_STALE_SECONDS`, `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request with `invalid_configuration` if the retention period is shorter than the MCP idle period. The Access secrets are unchanged. The v1 settings `RELAY_TTL_SECONDS`, `RELAY_MAX_ATTEMPTS`, `RELAY_ACK_TIMEOUT_SECONDS`, `RELAY_DISPATCH_BATCH`, `RELAY_BOTS_*`, and the secrets `RELAY_MCP_ADMINS` and `RELAY_MCP_LIST_DEVICES_CLIENT_ID` are no longer read. In v2 every MCP Agent addresses any Agent by its address, so no admin setting is needed.
+5. **Access.** The MCP application's path is `/mcp`. Cloudflare's Application paths documentation says a path that has no more specific rule inherits the rules of its parent path, so the existing app should also protect `/mcp/muse`. Confirm it with §7 before reconnecting Muse.
+6. **Muse connector.** Change the connector URL to `https://<relay-host>/mcp/muse` (§6). `/mcp` alone returns 404 `agent_required`.
+7. **Check.** Run §7. Then from Muse: `list_agents` lists the daemon's bots, a `send_message` to one of them reaches `state: read` once the daemon has handed it to the bot, and the bot's answer appears in `list_messages`.
+
+To return to v1, roll back the Worker (§8) and run the v1 daemons again. The v1 tables were not touched, so the v1 Worker finds its data as it left it. The `RemoteMcpDevice` class stays in the migration history.
 
 ## 3. Route and DNS (configured)
 
@@ -60,6 +72,8 @@ Two `self_hosted` apps protect `/ws/device` with a Service Token and `/mcp` with
 
 Team domain `<team>.cloudflareaccess.com`.
 
+In v2 the MCP policy decides who may act as an MCP Agent: the Agent is the path, so anyone the policy admits can use any `/mcp/<agent_id>`. Keep it at the owner only.
+
 ## 4.1 Set secrets (completed)
 
 `wrangler secret put` installed `ACCESS_AUD_DEVICE` for the device app, `ACCESS_AUD_MCP` for the MCP app, and `ACCESS_TEAM_DOMAIN` without printing the values. The old `ACCESS_AUD` was removed.
@@ -74,23 +88,90 @@ npx wrangler secret list   # Confirm these three secrets are set and ACCESS_AUD 
 
 ## 4.2 Validate the audience per route (implemented)
 
-- `accessConfigFromEnv` in `server/src/core/auth.ts` reads `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, and `ACCESS_AUD_MCP`. If any is missing, it creates no verifier and both routes return 401. Partial configuration fails closed.
-- `server/src/index.ts` uses `ACCESS_AUD_DEVICE` for `/ws/device` and `ACCESS_AUD_MCP` for `/mcp`. `/healthz` requires no Access authentication.
-- JWT verification in `src/access-jwt.ts` continues to check JWKS, issuer, audience, expiry, and key ID rotation.
-- “checks each path against its own application AUD” in `test/auth-jwt.spec.ts` verifies that device AUD on `/ws/device` returns 426 (authentication succeeded, Upgrade missing), MCP AUD there returns 403, MCP AUD on `/mcp` returns 200, device AUD there returns 403, and missing configuration returns 401 on both routes.
+- `accessConfigFromEnv` in `server/src/auth.ts` reads `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, and `ACCESS_AUD_MCP`. If any is missing, every request is refused. Partial configuration fails closed.
+- `server/src/index.ts` uses `ACCESS_AUD_DEVICE` for `/ws/device` and `ACCESS_AUD_MCP` for `/mcp/<agent_id>`. `/healthz` requires no Access authentication.
+- JWT verification in `src/access-jwt.ts` checks JWKS, issuer, audience, expiry, and key ID rotation.
+- `test/auth-jwt.spec.ts` verifies that the device AUD on `/ws/device` returns 426 (authentication succeeded, Upgrade missing), the MCP AUD there returns 403, an owner JWT with the MCP AUD on `/mcp/muse` returns 200, the device AUD there returns 403, a missing JWT returns 401, and missing configuration refuses every request.
 
 ## 4.3 Switch DEVICE_AUTH and redeploy (completed)
 
 Set `DEVICE_AUTH` to `"access-jwt"` in `server/wrangler.toml`, then run `npx wrangler deploy`. The separate-audience build was Version ID `<version-id>`.
 
-## 4.4 MCP admins (`RELAY_MCP_ADMINS`)
+## 5. Start the daemon on Windows
 
-A remote MCP client such as Muse uses a separate Service Token and device identity from the daemon. Phase 1 scoped callers to their own device, so reaching the daemon's Bot requires designating the remote principal as an admin. Admin access applies only to `/mcp`.
+Run `relayd.exe run` in PowerShell.
 
-- For a Muse user, set the verified `email:<email>,sub:<user-id>` in the `RELAY_MCP_ADMINS` secret. The Worker verifies the JWT for the MCP app's AUD, then uses case-insensitive ASCII comparison for `email` and exact comparison for `sub`. `access:<clientId>` and bare `<clientId>` also work. Empty or unset grants no admin access.
-- On `/mcp`, admins can use `list_devices` and `list_bots` across devices (`list_bots` accepts a `device_id` filter). Use `device_id` in `send_message` to target any device. Omit it only when exactly one device is registered. Multiple devices return 400 `ambiguous_device`. Zero returns 400 `no_device`. `list_messages`, `get_message`, `get_message_status`, and `acknowledge` can read or act on messages across devices so the client can retrieve replies.
-- Non-admin principals see only their own device. Their `send_message` ignores `device_id`.
-- `/ws/device` ignores `RELAY_MCP_ADMINS` so daemon credentials cannot broaden permissions.
+```powershell
+relayd.exe run `
+  --url wss://<relay-host>/ws/device `
+  --orca "C:\path\to\orca.exe" `
+  --orca-from term_… `
+  --token-file "$env:APPDATA\agent-relay\token.json"
+```
+
+Pass the Orca CLI executable to `--orca`. A daemon that runs outside a live Orca terminal needs `--orca-from` with a terminal handle that stays open (Appendix A, 10:42). Save `client_id` and `client_secret` in the token file with a user-only ACL. For a logon task example, see the [daemon README](../../daemon/README.md#windows-task-scheduler).
+
+## 6. Connect Muse
+
+1. Register `https://<relay-host>/mcp/muse` as the Muse Custom Connector and sign in through Access as the owner. The path names Muse's Agent: `muse` is registered on its first call.
+2. Try `initialize`, `tools/list` (five tools), `list_agents`, `send_message`, `list_messages`, and `acknowledge` in that order.
+3. Muse support for OAuth 2.1 dynamic client registration is unverified. Choose the Access OAuth client type after confirming what Muse supports.
+
+## 7. Verify connectivity in order
+
+Before configuring new connections, verify that `/healthz` on `<relay-host>` returns 200 and that Cloudflare Access protects unauthenticated `/mcp/muse` and `/ws/device` requests.
+
+These measurements were taken on the old host on 2026-12-06 with protocol v1, after enabling Access and again after deploying the separate AUDs. With v2, repeat the MCP rows on `/mcp/muse`.
+
+| Check | Command | Observed result |
+|---|---|---|
+| Worker is up | `curl -s https://<relay-host>/healthz` | 200 `{"ok":true,...,"deviceAuth":"access-jwt"}` |
+| MCP Access | `curl -i -X POST https://<relay-host>/mcp` without JWT | 302 to the MCP login page at `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<relay-host>?...&kid=1eb04c35…` |
+| MCP Access | `curl -i https://<relay-host>/mcp` | Same 302, including when opened in a browser |
+| Device authentication | `curl -i https://<relay-host>/ws/device` without Service Token, with or without Upgrade | 403 Access error page, with no sign-in link |
+| Invalid MCP JWT | `curl -i -X POST …/mcp -H 'Cf-Access-Jwt-Assertion: <invalid>'` | 302 to sign-in |
+| Invalid device JWT | `curl -i …/ws/device -H 'Cf-Access-Jwt-Assertion: <invalid>'` | 403 |
+| Invalid Service Token | `curl -i -X POST …/mcp -H 'CF-Access-Client-Id: x' -H 'CF-Access-Client-Secret: y'` | 401 |
+
+On the deployed host, Access rejects a JWT with the other application's AUD before the Worker sees it. The workerd tests in §4.2 verify the Worker's 403 for that case.
+
+An operator can perform the remaining live checks with v2.
+
+| Step | Command | Expected |
+|---|---|---|
+| Device authentication | `relayd doctor` | All checks OK after issuing the Service Token |
+| WebSocket | `relayd run` logs | `welcome: device ws:…, N agent(s) declared` |
+| Agents | `list_agents` from `/mcp/muse` | The daemon's bots with `device.connected: true` |
+| Hand-over | `send_message` to a bot, then `get_message` | `state: delivered`, then `read` once the daemon handed it to the bot |
+| Answer | `list_messages` from `/mcp/muse` | The bot's message with `reply_to` set to the sent message |
+
+## 8. Roll back
+
+- Run `npx wrangler rollback` to restore the previous Worker version. DO data persists. To delete it, export it before running `wrangler delete`.
+- Stop the daemon before removing Access apps or Service Tokens, since the device will lose connectivity.
+- Keep `workers_dev` set to `false`.
+
+## 9. Deploy from this VM with an API token
+
+Wrangler in this sandbox is logged out. Choose one of the following options. Keep the token out of chat.
+
+1. **Deploy on the host (recommended).** Run `npx wrangler login` on the host, then follow step 2 onward. The VPS and browser work stay on the host.
+2. **Deploy from this VM.** Create a Cloudflare API token with the scopes below and save it with mode 0600 at `/home/agent/.cf-agent-relay.token`. Read it as shown below. Revoke it and delete the file when done.
+
+   ```sh
+   cd server && CLOUDFLARE_API_TOKEN="$(cat /home/agent/.cf-agent-relay.token)" npx wrangler whoami
+   ```
+
+Minimum scopes
+
+- Account: **Workers Scripts:Edit**
+- Zone `<zone>`: **Zone:Read**, **DNS:Edit**, and **Access: Apps and Policies:Edit**
+
+`workers_dev=false` avoids the need for permissions to create a public route.
+
+## Appendix A. Protocol v1 live checks (2026-12-06)
+
+These checks ran against the v1 Worker, whose MCP tools (`list_devices`, `list_bots`, `get_message_status`) and admin settings (`RELAY_MCP_ADMINS`) no longer exist in v2. They are kept for the Orca findings, which still apply to the daemon.
 
 Live checks on 2026-12-06 with admins enabled (Version ID `0ca688f4-9bc9-4050-82e5-326959848c7f`).
 
@@ -118,84 +199,3 @@ Without a connected daemon, the check stopped before finding Developer in `list_
 **11:15–11:20.** Completed the round trip from this VM without using the owner's machine (admin Version ID `2674ee73-40bf-49d9-a0a6-dee9a92b5303`). `list_devices` on `/mcp` showed `orca` on linux/amd64 with `connected: true`. `send_message` to Developer accepted `msg_64c430b98d10`, the daemon delivered it as Orca `msg_a01f3e682b05`, and `reply_received` appeared at 11:19:58. Inbox entry `msg_ffa85b9d3a31` had `reply_to: msg_64c430b98d10`. The recorded Bot reply began “relay-self-20261206-1: Developer 受信・1 行返信 OK…” (Developer received the message and returned one line). The path used live Cloudflare and Orca through to reply retrieval.
 
 The VM shell passed the Orca agent session environment, including `ORCA_AGENT_SESSION_ID` and `ORCA_TERMINAL_HANDLE`, to `relayd run`. Orca treated `--orca-from term_…` as a different caller and returned `consumer_fenced` with a request to remove `--from`. Start the daemon with those variables removed (`env -u ORCA_AGENT_SESSION_ID -u ORCA_TERMINAL_HANDLE …`) or omit `--from` and run as the current session. This behavior comes from Orca's live identity rules and does not reproduce in local `go test`. Final Version ID `835969d9-a0a2-4bad-8682-9ee1963e2ef3` had `RELAY_MCP_ADMINS = ""`. Both test Service Tokens were deleted and the daemon stopped.
-
-### 4.4.1 List all registered devices in Muse
-
-`RELAY_MCP_LIST_DEVICES_CLIENT_ID` grants the selected principal visibility of all registered devices, including offline devices, in `list_devices`. Existing permissions still apply to `list_bots`, delivery, reading messages, and marking them read.
-
-1. Connect from Muse to the existing `/mcp` with the target account. In the Cloudflare Zero Trust Access authentication logs, find the allow event that matches the connection time and MCP app. Check the authentication method and email address. This uses the event log without retrieving or sharing a JWT, Cookie, or Service Token secret.
-2. Verify the Access user ID in the same authentication event.
-3. Set `RELAY_MCP_LIST_DEVICES_CLIENT_ID` to `email:<email>,sub:<user-id>`. The Worker uses case-insensitive ASCII comparison for `email` and exact comparison for `sub` in the verified MCP JWT. Bare values still compare exactly with `clientId`. Configure real identifiers in the Cloudflare binding and keep them out of the repository. Empty or unset grants no extra permission.
-4. After applying the setting, confirm that Muse's `list_devices` shows known registered devices. In the same account, call `list_bots` with another device ID and expect `device_not_visible`.
-
-## 5. Start the daemon on Windows
-
-Run `relayd.exe run` in PowerShell.
-
-```powershell
-relayd.exe run `
-  --url wss://<relay-host>/ws/device `
-  --orca "C:\path\to\orca.exe" `
-  --token-file "$env:APPDATA\agent-relay\token.json"
-```
-
-Pass the Orca CLI executable to `--orca`. Save `client_id` and `client_secret` in the token file with a user-only ACL. For a logon task example, see the [daemon README](../../daemon/README.md#windows-task-scheduler).
-
-## 6. Connect Muse
-
-1. Register `https://<relay-host>/mcp` as a Muse Custom Connector and authorize it with OAuth.
-2. Try `initialize`, `tools/list`, `list_bots`, `send_message`, and `list_messages` in that order.
-3. Muse support for OAuth 2.1 dynamic client registration is unverified. Choose the Access OAuth client type after confirming what Muse supports.
-
-## 7. Verify connectivity in order
-
-Before configuring new connections, verify that `/healthz` on `<relay-host>` returns 200 and that Cloudflare Access protects unauthenticated `/mcp` and `/ws/device` requests.
-
-These measurements were taken on the old host on 2026-12-06 after enabling Access and again after deploying the separate AUDs.
-
-| Check | Command | Observed result |
-|---|---|---|
-| Worker is up | `curl -s https://<relay-host>/healthz` | 200 `{"ok":true,...,"deviceAuth":"access-jwt"}` |
-| MCP Access | `curl -i -X POST https://<relay-host>/mcp` without JWT | 302 to the MCP login page at `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<relay-host>?...&kid=1eb04c35…` |
-| MCP Access | `curl -i https://<relay-host>/mcp` | Same 302, including when opened in a browser |
-| Device authentication | `curl -i https://<relay-host>/ws/device` without Service Token, with or without Upgrade | 403 Access error page, with no sign-in link |
-| Invalid MCP JWT | `curl -i -X POST …/mcp -H 'Cf-Access-Jwt-Assertion: <invalid>'` | 302 to sign-in |
-| Invalid device JWT | `curl -i …/ws/device -H 'Cf-Access-Jwt-Assertion: <invalid>'` | 403 |
-| Invalid Service Token | `curl -i -X POST …/mcp -H 'CF-Access-Client-Id: x' -H 'CF-Access-Client-Secret: y'` | 401 |
-
-On the deployed host, Access rejects a JWT with the other application's AUD before the Worker sees it. The workerd tests in §4.2 verify the Worker's 403 for that case.
-
-An operator can perform the remaining live checks.
-
-| Step | Command | Expected |
-|---|---|---|
-| Device authentication | `relayd doctor` | `device auth ok` after issuing the Service Token |
-| WebSocket | `relayd run` logs | Connection and heartbeat |
-| Delivery | `send_message` from MCP | `accepted`, followed by daemon delivery to live Orca |
-| Reply | `list_messages` | `reply_received` and `has_reply: true` |
-
-Access validates first in the deployed environment. Checking a valid JWT requires a device Service Token or browser sign-in for `/mcp`. The workerd tests in §4.2 verify route-specific audiences.
-
-## 8. Roll back
-
-- Run `npx wrangler rollback` to restore the previous Worker version. DO data persists. To delete it, export it before running `wrangler delete`.
-- Stop the daemon before removing Access apps or Service Tokens, since the device will lose connectivity.
-- Keep `workers_dev` set to `false`.
-
-## 9. Deploy from this VM with an API token
-
-Wrangler in this sandbox is logged out. Choose one of the following options. Keep the token out of chat.
-
-1. **Deploy on the host (recommended).** Run `npx wrangler login` on the host, then follow step 2 onward. The VPS and browser work stay on the host.
-2. **Deploy from this VM.** Create a Cloudflare API token with the scopes below and save it with mode 0600 at `/home/agent/.cf-agent-relay.token`. Read it as shown below. Revoke it and delete the file when done.
-
-   ```sh
-   cd server && CLOUDFLARE_API_TOKEN="$(cat /home/agent/.cf-agent-relay.token)" npx wrangler whoami
-   ```
-
-Minimum scopes
-
-- Account: **Workers Scripts:Edit**
-- Zone `<zone>`: **Zone:Read**, **DNS:Edit**, and **Access: Apps and Policies:Edit**
-
-`workers_dev=false` avoids the need for permissions to create a public route.
