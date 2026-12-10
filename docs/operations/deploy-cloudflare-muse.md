@@ -4,7 +4,7 @@
 
 **Protocol v2 is not deployed.** §2.1 lists what the v2 deploy changes and what the owner does around it. Nothing in this repository deploys, changes Access, or changes the Muse connector.
 
-**Validate the audience for each route.** `/ws/device` uses the device application's AUD and `/mcp/<agent_id>` uses the MCP application's AUD. Accepting one audience on both routes would let credentials for one route authorize access to the other.
+**Validate the audience for each route.** `/device/*` uses the device application's AUD and `/mcp/<agent_id>` uses the MCP application's AUD. Accepting one audience on both routes would let credentials for one route authorize access to the other.
 
 ## 0. Prerequisites
 
@@ -41,14 +41,18 @@ npx wrangler deploy
 The v2 Worker is a breaking change for every connected client. Plan the steps together.
 
 1. **Update every daemon at the same time.** The v2 router answers a v1 `hello` with `protocol_mismatch` and closes the socket, and a v2 daemon cannot talk to the v1 Worker. Build `relayd` from this version, then restart each daemon right after the Worker deploy.
-2. **Deploy.** `npx wrangler deploy` applies migration `v2` (`new_sqlite_classes = ["RemoteMcpDevice"]`), which creates the Remote MCP device. The `RELAY_ROUTER` and `REMOTE_MCP` bindings are in `wrangler.toml`.
-3. **Stored data.** The v2 router creates new tables (`relay_devices`, `relay_agents`, `relay_messages`, `relay_read_positions`). The v1 tables stay in the `MessageRouter` storage untouched and are no longer read, so v1 messages do not appear in v2 inboxes. Deleting the v1 data is a separate decision; this deploy does not do it.
-4. **Settings.** The new `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_STALE_SECONDS`, `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request with `invalid_configuration` if the retention period is shorter than the MCP idle period. The Access secrets are unchanged. The v1 settings `RELAY_TTL_SECONDS`, `RELAY_MAX_ATTEMPTS`, `RELAY_ACK_TIMEOUT_SECONDS`, `RELAY_DISPATCH_BATCH`, `RELAY_BOTS_*`, and the secrets `RELAY_MCP_ADMINS` and `RELAY_MCP_LIST_DEVICES_CLIENT_ID` are no longer read. In v2 every MCP Agent addresses any Agent by its address, so no admin setting is needed.
-5. **Access.** The MCP application's path is `/mcp`. Cloudflare's Application paths documentation says a path that has no more specific rule inherits the rules of its parent path, so the existing app should also protect `/mcp/muse`. Confirm it with §7 before reconnecting Muse.
-6. **Muse connector.** Change the connector URL to `https://<relay-host>/mcp/muse` (§6). `/mcp` alone returns 404 `agent_required`.
-7. **Check.** Run §7. Then from Muse: `list_agents` lists the daemon's bots, a `send_message` to one of them reaches `state: read` once the daemon has handed it to the bot, and the bot's answer appears in `list_messages`.
+2. **Device route.** The device WebSocket moves from `/ws/device` to `/device/ws`, with no alias; every device route is now under `/device/` (later, file transfers too). Set each daemon's `--url` to `wss://<host>/device/ws`, or to `wss://<host>` alone, which gets `/device/ws` by default.
+3. **Deploy.** `npx wrangler deploy` applies migration `v2` (`new_sqlite_classes = ["RemoteMcpDevice"]`), which creates the Remote MCP device. The `RELAY_ROUTER` and `REMOTE_MCP` bindings are in `wrangler.toml`.
+4. **Access device application, at the same time as the deploy.** Change the path of `agent-relay device` (§4) from `/ws/device` to `/device/*`, for every hostname that serves the Worker (`<relay-host>` and `<relay-host>`). A wildcard path covers the paths below it (`/device/ws`) but not `/device` itself, which the Worker does not serve. Do it in the same window as the deploy: while only one of the two is done, no daemon can connect. Neither gap opens access, because the Worker verifies the Access JWT itself and refuses a request without one (401) or with the MCP application's audience (403).
+5. **Stored data.** The v2 router creates new tables (`relay_devices`, `relay_agents`, `relay_messages`, `relay_read_positions`). The v1 tables stay in the `MessageRouter` storage untouched and are no longer read, so v1 messages do not appear in v2 inboxes. Deleting the v1 data is a separate decision; this deploy does not do it.
+6. **Settings.** The new `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_STALE_SECONDS`, `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request with `invalid_configuration` if the retention period is shorter than the MCP idle period. The Access secrets are unchanged. The v1 settings `RELAY_TTL_SECONDS`, `RELAY_MAX_ATTEMPTS`, `RELAY_ACK_TIMEOUT_SECONDS`, `RELAY_DISPATCH_BATCH`, `RELAY_BOTS_*`, and the secrets `RELAY_MCP_ADMINS` and `RELAY_MCP_LIST_DEVICES_CLIENT_ID` are no longer read. In v2 every MCP Agent addresses any Agent by its address, so no admin setting is needed.
+7. **Access MCP application.** Its path stays `/mcp`. Cloudflare's Application paths documentation says a path that has no more specific rule inherits the rules of its parent path, so the existing app should also protect `/mcp/muse`. Confirm it with §7 before reconnecting Muse.
+8. **Muse connector.** Change the connector URL to `https://<relay-host>/mcp/muse` (§6). `/mcp` alone returns 404 `agent_required`.
+9. **Check.** Run §7. Then from Muse: `list_agents` lists the daemon's bots, a `send_message` to one of them reaches `state: read` once the daemon has handed it to the bot, and the bot's answer appears in `list_messages`.
 
-To return to v1, roll back the Worker (§8) and run the v1 daemons again. The v1 tables were not touched, so the v1 Worker finds its data as it left it. The `RemoteMcpDevice` class stays in the migration history.
+Order in the maintenance window: stop the daemons, deploy the Worker (step 3), change the Access device application's path (step 4), start the v2 daemons with the new `--url` (steps 1–2), change the Muse connector (step 8), then check (step 9).
+
+To return to v1, roll back the Worker (§8), set the Access device application's path back to `/ws/device`, and run the v1 daemons again. The v1 tables were not touched, so the v1 Worker finds its data as it left it. The `RemoteMcpDevice` class stays in the migration history.
 
 ## 3. Route and DNS (configured)
 
@@ -72,6 +76,8 @@ Two `self_hosted` apps protect `/ws/device` with a Service Token and `/mcp` with
 
 Team domain `<team>.cloudflareaccess.com`.
 
+The table is the v1 configuration. For v2 the device application's path becomes `/device/*` (§2.1, step 4).
+
 In v2 the MCP policy decides who may act as an MCP Agent: the Agent is the path, so anyone the policy admits can use any `/mcp/<agent_id>`. Keep it at the owner only.
 
 ## 4.1 Set secrets (completed)
@@ -89,9 +95,9 @@ npx wrangler secret list   # Confirm these three secrets are set and ACCESS_AUD 
 ## 4.2 Validate the audience per route (implemented)
 
 - `accessConfigFromEnv` in `server/src/auth.ts` reads `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, and `ACCESS_AUD_MCP`. If any is missing, every request is refused. Partial configuration fails closed.
-- `server/src/index.ts` uses `ACCESS_AUD_DEVICE` for `/ws/device` and `ACCESS_AUD_MCP` for `/mcp/<agent_id>`. `/healthz` requires no Access authentication.
+- `server/src/index.ts` uses `ACCESS_AUD_DEVICE` for `/device/ws` and `ACCESS_AUD_MCP` for `/mcp/<agent_id>`. `/healthz` requires no Access authentication.
 - JWT verification in `src/access-jwt.ts` checks JWKS, issuer, audience, expiry, and key ID rotation.
-- `test/auth-jwt.spec.ts` verifies that the device AUD on `/ws/device` returns 426 (authentication succeeded, Upgrade missing), the MCP AUD there returns 403, an owner JWT with the MCP AUD on `/mcp/muse` returns 200, the device AUD there returns 403, a missing JWT returns 401, and missing configuration refuses every request.
+- `test/auth-jwt.spec.ts` verifies that the device AUD on `/device/ws` returns 426 (authentication succeeded, Upgrade missing), the MCP AUD there returns 403, an owner JWT with the MCP AUD on `/mcp/muse` returns 200, the device AUD there returns 403, a missing JWT returns 401, and missing configuration refuses every request.
 
 ## 4.3 Switch DEVICE_AUTH and redeploy (completed)
 
@@ -103,7 +109,7 @@ Run `relayd.exe run` in PowerShell.
 
 ```powershell
 relayd.exe run `
-  --url wss://<relay-host>/ws/device `
+  --url wss://<relay-host>/device/ws `
   --orca "C:\path\to\orca.exe" `
   --orca-from term_… `
   --token-file "$env:APPDATA\agent-relay\token.json"
@@ -119,9 +125,9 @@ Pass the Orca CLI executable to `--orca`. A daemon that runs outside a live Orca
 
 ## 7. Verify connectivity in order
 
-Before configuring new connections, verify that `/healthz` on `<relay-host>` returns 200 and that Cloudflare Access protects unauthenticated `/mcp/muse` and `/ws/device` requests.
+Before configuring new connections, verify that `/healthz` on `<relay-host>` returns 200 and that Cloudflare Access protects unauthenticated `/mcp/muse` and `/device/ws` requests.
 
-These measurements were taken on the old host on 2026-12-06 with protocol v1, after enabling Access and again after deploying the separate AUDs. With v2, repeat the MCP rows on `/mcp/muse`.
+These measurements were taken on the old host on 2026-12-06 with protocol v1, after enabling Access and again after deploying the separate AUDs. With v2, repeat the MCP rows on `/mcp/muse` and the device rows on `/device/ws`, and check that `/ws/device` now returns the Worker's 404 `not_found`.
 
 | Check | Command | Observed result |
 |---|---|---|

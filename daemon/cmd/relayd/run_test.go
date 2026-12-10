@@ -46,7 +46,7 @@ func TestRunExitsWithoutAWorkerURL(t *testing.T) {
 
 func TestRunExitsWithoutAServiceToken(t *testing.T) {
 	clearRelayEnv(t)
-	t.Setenv("AGENT_RELAY_WS_URL", "wss://relay.example.com/ws/device")
+	t.Setenv("AGENT_RELAY_WS_URL", "wss://relay.example.com/device/ws")
 	t.Setenv("AGENT_RELAY_STATE_DIR", t.TempDir())
 
 	done := make(chan error, 1)
@@ -72,7 +72,7 @@ func TestRunExitsWhenTheLoopbackPortIsTaken(t *testing.T) {
 	}
 	defer busy.Close()
 
-	t.Setenv("AGENT_RELAY_WS_URL", "wss://relay.example.com/ws/device")
+	t.Setenv("AGENT_RELAY_WS_URL", "wss://relay.example.com/device/ws")
 	t.Setenv("AGENT_RELAY_STATE_DIR", t.TempDir())
 	t.Setenv("AGENT_RELAY_CLIENT_ID", "test-client-id")
 	t.Setenv("AGENT_RELAY_CLIENT_SECRET", "test-client-secret")

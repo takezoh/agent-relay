@@ -116,7 +116,7 @@ type TokenDocument struct {
 
 // Config is the daemon's resolved configuration.
 type Config struct {
-	// WorkerURL is the Worker's /ws/device endpoint.
+	// WorkerURL is the Worker's /device/ws endpoint.
 	WorkerURL string
 	// DeviceName is a human label; the device id itself comes from the token.
 	DeviceName string
@@ -247,7 +247,7 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 	return cfg, cfg.Validate()
 }
 
-// NormalizeWorkerURL adds the default /ws/device path when the URL has none.
+// NormalizeWorkerURL adds the default /device/ws path when the URL has none.
 func NormalizeWorkerURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -258,7 +258,7 @@ func NormalizeWorkerURL(raw string) string {
 		return raw
 	}
 	if u.Path == "" || u.Path == "/" {
-		u.Path = "/ws/device"
+		u.Path = "/device/ws"
 	}
 	return u.String()
 }
@@ -346,7 +346,7 @@ func (c Config) Validate() error {
 	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
 
 	if c.WorkerURL == "" {
-		add("%s is required (e.g. wss://relay.example.com/ws/device)", EnvURL)
+		add("%s is required (e.g. wss://relay.example.com/device/ws)", EnvURL)
 	} else {
 		u, err := url.Parse(c.WorkerURL)
 		switch {

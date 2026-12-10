@@ -2,7 +2,7 @@
  * Shared helpers for the workerd (Miniflare) tests.
  *
  * Every integration test goes through the real Worker and the real Durable
- * Objects. A test device is a WebSocket opened on `/ws/device` that speaks
+ * Objects. A test device is a WebSocket opened on `/device/ws` that speaks
  * protocol v2 by hand: hello, agents_snapshot, agent_call.
  */
 
@@ -29,7 +29,7 @@ export async function fetchAs(path: string, init: RequestInit, envOverrides: Par
 export interface DeviceOptions {
   clientId?: string;
   secret?: string;
-  /** Sent as `X-Relay-Host` on `/ws/device`, as a daemon does. */
+  /** Sent as `X-Relay-Host` on `/device/ws`, as a daemon does. */
   host?: string;
   envOverrides?: Partial<RelayEnv>;
 }
@@ -78,8 +78,8 @@ export async function connectDevice(options: DeviceOptions = {}): Promise<Opened
     },
   };
   const response = options.envOverrides
-    ? await fetchAs("/ws/device", init, options.envOverrides)
-    : await SELF.fetch(`${ORIGIN}/ws/device`, init);
+    ? await fetchAs("/device/ws", init, options.envOverrides)
+    : await SELF.fetch(`${ORIGIN}/device/ws`, init);
   return openDeviceSocket(response);
 }
 

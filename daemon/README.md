@@ -37,7 +37,7 @@ Flags take precedence over environment variables. If both are absent, the defaul
 
 | Flag | Environment variable | Meaning | Default |
 |---|---|---|---|
-| `--url` | `AGENT_RELAY_WS_URL` | Worker's `/ws/device` URL. Use `wss://`, or `ws://` for a local Worker. | Required |
+| `--url` | `AGENT_RELAY_WS_URL` | Worker's device WebSocket, `/device/ws`. A URL without a path gets `/device/ws`. Use `wss://`, or `ws://` for a local Worker. | Required |
 | `--device-name` | `AGENT_RELAY_DEVICE_NAME` | Device display name | Host name |
 | `--host-name` | `AGENT_RELAY_HOST_NAME` | Stable name of this computer, lower-cased. Sent as `X-Relay-Host`; the Worker keys the device by `ws:<client id>:<host name>`, so daemons that share one Service Token stay separate. Changing it creates a new device. | OS host name |
 | `--token-file` | `AGENT_RELAY_TOKEN_FILE` | Service Token JSON file with mode 0600 | None |
@@ -88,14 +88,14 @@ Without executors, a bot on another Orca server, such as `orca.sbx`, may reject 
 go build -o relayd ./daemon/cmd/relayd
 
 # Check configuration without sending
-./relayd doctor --url wss://relay.example.com/ws/device --token-file ~/.config/agent-relay/token.json
+./relayd doctor --url wss://relay.example.com/device/ws --token-file ~/.config/agent-relay/token.json
 
 # Read the bot inventory
 ./relayd inventory
 ./relayd inventory --json
 
 # Run continuously. Stop with Ctrl-C or SIGTERM.
-./relayd run --url wss://relay.example.com/ws/device --token-file ~/.config/agent-relay/token.json
+./relayd run --url wss://relay.example.com/device/ws --token-file ~/.config/agent-relay/token.json
 ```
 
 `doctor` reports every item even if an earlier one fails: configuration, state directory, Service Token, agent token file mode, Local MCP address, Orca CLI (`--version`), bot list, executors file and tool registration.
@@ -187,7 +187,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/bin/relayd run --token-file %h/.config/agent-relay/token.json --url wss://relay.example.com/ws/device
+ExecStart=%h/bin/relayd run --token-file %h/.config/agent-relay/token.json --url wss://relay.example.com/device/ws
 Restart=on-failure
 RestartSec=5
 Environment=AGENT_RELAY_STATE_DIR=%h/.local/state/agent-relay
@@ -209,7 +209,7 @@ journalctl --user -u agent-relay -f
 ```powershell
 # Example logon task. HKCU credentials require no admin privileges.
 $action  = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\agent-relay\relayd.exe" `
-  -Argument "run --token-file `"$env:APPDATA\agent-relay\token.json`" --url wss://relay.example.com/ws/device"
+  -Argument "run --token-file `"$env:APPDATA\agent-relay\token.json`" --url wss://relay.example.com/device/ws"
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
   -StartWhenAvailable

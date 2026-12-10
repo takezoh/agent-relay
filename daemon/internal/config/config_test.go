@@ -42,7 +42,7 @@ func TestSecretNeverPrints(t *testing.T) {
 
 func TestLoadDefaultsAndEnv(t *testing.T) {
 	cfg, err := Load(Flags{}, env(map[string]string{
-		EnvURL:          "wss://relay.example.com/ws/device",
+		EnvURL:          "wss://relay.example.com/device/ws",
 		EnvClientID:     "id",
 		EnvClientSecret: "secret",
 		EnvStateDir:     "/tmp/relay-state",
@@ -77,7 +77,7 @@ func TestFlagsWinOverEnvironment(t *testing.T) {
 		MCPAddr:    "127.0.0.1:9999",
 		Heartbeat:  5 * time.Second,
 	}, env(map[string]string{
-		EnvURL:        "wss://env.example/ws/device",
+		EnvURL:        "wss://env.example/device/ws",
 		EnvDeviceName: "env-device",
 		EnvMCPAddr:    "127.0.0.1:1111",
 	}))
@@ -87,7 +87,7 @@ func TestFlagsWinOverEnvironment(t *testing.T) {
 	if cfg.DeviceName != "flag-device" || cfg.MCPAddr != "127.0.0.1:9999" || cfg.Heartbeat != 5*time.Second {
 		t.Fatalf("flags did not win: %+v", cfg)
 	}
-	if cfg.WorkerURL != "ws://127.0.0.1:8787/ws/device" {
+	if cfg.WorkerURL != "ws://127.0.0.1:8787/device/ws" {
 		t.Fatalf("default path not added: %q", cfg.WorkerURL)
 	}
 }
@@ -171,7 +171,7 @@ func TestLoadTokenFileAndEnvConflict(t *testing.T) {
 }
 
 func TestNormalizeWorkerURL(t *testing.T) {
-	if got := NormalizeWorkerURL("wss://relay.example.com"); got != "wss://relay.example.com/ws/device" {
+	if got := NormalizeWorkerURL("wss://relay.example.com"); got != "wss://relay.example.com/device/ws" {
 		t.Fatalf("got %q", got)
 	}
 	if got := NormalizeWorkerURL("wss://relay.example.com/custom"); got != "wss://relay.example.com/custom" {
@@ -221,7 +221,7 @@ func TestSendTypeFollowsFlagThenEnvironment(t *testing.T) {
 // contract and --orca-timeout can make it shorter or longer.
 func TestOrcaTimeoutDefaultsAndFlag(t *testing.T) {
 	base := map[string]string{
-		EnvURL:          "wss://relay.example.com/ws/device",
+		EnvURL:          "wss://relay.example.com/device/ws",
 		EnvClientID:     "id",
 		EnvClientSecret: "secret",
 	}
@@ -242,7 +242,7 @@ func TestOrcaTimeoutDefaultsAndFlag(t *testing.T) {
 	}
 
 	cfg.OrcaTimeout = 0
-	if err := (Config{WorkerURL: "wss://relay.example.com/ws/device", OrcaTimeout: 0}).Validate(); err == nil ||
+	if err := (Config{WorkerURL: "wss://relay.example.com/device/ws", OrcaTimeout: 0}).Validate(); err == nil ||
 		!strings.Contains(err.Error(), "orca timeout") {
 		t.Fatalf("a zero orca timeout must be refused, got %v", err)
 	}
@@ -252,7 +252,7 @@ func TestOrcaTimeoutDefaultsAndFlag(t *testing.T) {
 // setting, and the daemon can also discover it; empty means "discover".
 func TestOrcaOnComesFromFlagOrEnvironment(t *testing.T) {
 	base := map[string]string{
-		EnvURL:          "wss://relay.example.com/ws/device",
+		EnvURL:          "wss://relay.example.com/device/ws",
 		EnvClientID:     "id",
 		EnvClientSecret: "secret",
 	}

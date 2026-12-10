@@ -1,6 +1,6 @@
 /**
  * The router through the real Worker and Durable Object: devices connect on
- * /ws/device, speak protocol v2 by hand, and call operations for their Agents.
+ * /device/ws, speak protocol v2 by hand, and call operations for their Agents.
  */
 
 import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
@@ -64,7 +64,7 @@ describe("connection", () => {
       await device.closed;
     }
     const bad = await fetchAs(
-      "/ws/device",
+      "/device/ws",
       { headers: { upgrade: "websocket", "cf-access-client-id": TEST_CLIENT_ID, "cf-access-client-secret": "test-client-secret", "x-relay-host": "a b" } },
       {},
     );

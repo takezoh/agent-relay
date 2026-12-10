@@ -29,7 +29,7 @@ func newTestServer(t *testing.T, onConn func(ctx context.Context, conn *websocke
 	t.Helper()
 	ts := &testServer{}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/ws/device", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/device/ws", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			InsecureSkipVerify: true,
 			OnPingReceived: func(context.Context, []byte) bool {
@@ -54,7 +54,7 @@ func newTestServer(t *testing.T, onConn func(ctx context.Context, conn *websocke
 }
 
 func (ts *testServer) wsURL() string {
-	return "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/device"
+	return "ws" + strings.TrimPrefix(ts.URL, "http") + "/device/ws"
 }
 
 // refreshFrameInbound is a router frame the device must answer: agents_refresh.
@@ -262,7 +262,7 @@ func TestRejectedCredentialKeepsRetrying(t *testing.T) {
 			var logs []string
 			var mu sync.Mutex
 			client, err := New(Options{
-				URL:       "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/device",
+				URL:       "ws" + strings.TrimPrefix(server.URL, "http") + "/device/ws",
 				Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 				Heartbeat: time.Hour,
 				BaseDelay: 5 * time.Millisecond,
@@ -390,7 +390,7 @@ func TestBackoffGrowsAndCaps(t *testing.T) {
 
 func TestSendWithoutConnection(t *testing.T) {
 	client, err := New(Options{
-		URL:   "ws://127.0.0.1:1/ws/device",
+		URL:   "ws://127.0.0.1:1/device/ws",
 		Hello: func(context.Context) (wire.Hello, error) { return testHello(), nil },
 	})
 	if err != nil {
@@ -424,7 +424,7 @@ func TestHeadersAreSentToTheServer(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client, err := New(Options{
-		URL:       "ws" + strings.TrimPrefix(plain.URL, "http") + "/ws/device",
+		URL:       "ws" + strings.TrimPrefix(plain.URL, "http") + "/device/ws",
 		Headers:   http.Header{"CF-Access-Client-Id": []string{"the-id"}, "CF-Access-Client-Secret": []string{"the-secret"}},
 		Hello:     func(context.Context) (wire.Hello, error) { return testHello(), nil },
 		Heartbeat: time.Hour,

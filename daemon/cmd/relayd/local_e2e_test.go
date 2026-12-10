@@ -77,7 +77,7 @@ func startLocal(t *testing.T, o *fake.Orca, tune func(*orca.OrcaCliAdapter)) *lo
 			Declare:       registrar.Declare,
 			Delivery:      relay.OrcaDelivery{Orca: cli},
 			ToolName:      "agent_relay",
-			URL:           "wss://relay.invalid/ws/device",
+			URL:           "wss://relay.invalid/device/ws",
 			DeviceName:    "local-test-device",
 			Platform:      "test/test",
 			DaemonVersion: "test",

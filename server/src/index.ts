@@ -4,7 +4,7 @@
  * Order is deliberate: route (pure) -> check the settings -> authenticate the
  * caller -> hand the request to a Durable Object.
  *
- *   /ws/device       a daemon (Service Token) -> the MessageRouter, as a device
+ *   /device/ws       a daemon (Service Token) -> the MessageRouter, as a device
  *   /mcp/<agent_id>  an MCP client (owner login) -> the RemoteMcpDevice, which is
  *                    itself a device of the router (same Worker, own DO class)
  *
@@ -38,7 +38,7 @@ const VERSION = "0.3.0";
 const verifiers = new Map<string, AccessJwtVerifier>();
 
 /**
- * Access verification is per route: `/ws/device` sits behind the Service Token
+ * Access verification is per route: `/device/*` sits behind the Service Token
  * application and `/mcp` behind the owner-login one, so each trusts its own
  * AUD. Sharing one AUD would let a holder of one credential cross to the other
  * route.

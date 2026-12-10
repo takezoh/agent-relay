@@ -64,5 +64,5 @@ node.exe scripts/relay-orca-e2e.mjs --orca $relayOrcaCli `
 
 ## Runs so far
 
-- Protocol v2, on the Windows development host (2026-12-10): the first `PASS` with 5 declared Agents and both refusals, then `STOPPED BEFORE DELIVERY`, because no dedicated test bot was available.
+- Protocol v2, on the Windows development host (2026-12-10, and again on 2026-12-11 after the device WebSocket moved to `/device/ws`): the first `PASS` with 5 declared Agents and both refusals, then `STOPPED BEFORE DELIVERY`, because no dedicated test bot was available.
 - The hand-over to a dedicated test bot and a run on a Linux host with protocol v2 have not been done.

@@ -4,7 +4,7 @@
  * API.
  *
  * It has one entrance, `/ws`, and it is internal: the Worker entry reaches it
- * after authenticating a daemon on `/ws/device`, and the Remote MCP device
+ * after authenticating a daemon on `/device/ws`, and the Remote MCP device
  * reaches it through the Durable Object binding. Either way the caller sets
  * `x-relay-device`, and that is the only place a device id comes from. There
  * is no MCP endpoint here: MCP is the Remote MCP device's business.

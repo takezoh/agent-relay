@@ -150,7 +150,7 @@ try {
   });
   await waitFor("local Worker health", () => healthy(remote + "/healthz"));
 
-  start("relayd", daemon, ["run", "--url", remote.replace("http:", "ws:") + "/ws/device",
+  start("relayd", daemon, ["run", "--url", remote.replace("http:", "ws:") + "/device/ws",
     "--state-dir", join(state, "daemon"), "--mcp-addr", `127.0.0.1:${mcpPort}`,
     "--orca", options.orca, "--device-name", "relay-orca-e2e", "--register-tools=false",
     ...(target ? ["--orca-from", options.sender, "--sanitize-orca-env"] : [])], {

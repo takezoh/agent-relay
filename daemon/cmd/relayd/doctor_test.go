@@ -32,7 +32,7 @@ func writeFakeOrca(t *testing.T, body string) string {
 // a daemon that happens to be running.
 func doctorEnv(t *testing.T, bin string) {
 	t.Helper()
-	t.Setenv("AGENT_RELAY_WS_URL", "wss://relay.example.com/ws/device")
+	t.Setenv("AGENT_RELAY_WS_URL", "wss://relay.example.com/device/ws")
 	t.Setenv("AGENT_RELAY_CLIENT_ID", "test-client-id")
 	t.Setenv("AGENT_RELAY_CLIENT_SECRET", "test-client-secret")
 	t.Setenv("AGENT_RELAY_STATE_DIR", t.TempDir())

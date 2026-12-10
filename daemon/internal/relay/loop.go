@@ -27,7 +27,7 @@ type Options struct {
 	// ToolName is the Local MCP server name the mail tells the bot to use.
 	ToolName string
 
-	// URL is the router's /ws/device endpoint.
+	// URL is the router's /device/ws endpoint.
 	URL string
 	// Headers carry the Access Service Token and the host name (never logged).
 	Headers http.Header

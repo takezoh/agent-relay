@@ -39,9 +39,10 @@ env.d.ts                Env type. Secrets are optional so the Worker can start a
 | Route | Caller | Authentication | Goes to |
 |---|---|---|---|
 | `GET /healthz` | anyone | none | the Worker |
-| `GET /ws/device` (WebSocket) | a daemon | Access Service Token, audience `ACCESS_AUD_DEVICE` | `MessageRouter` `/ws`, with device id `ws:<client id>[:<host>]` |
+| `GET /device/ws` (WebSocket) | a daemon | Access Service Token, audience `ACCESS_AUD_DEVICE` | `MessageRouter` `/ws`, with device id `ws:<client id>[:<host>]` |
 | `POST /mcp/<agent_id>` | an MCP client | Access owner login, audience `ACCESS_AUD_MCP` | `RemoteMcpDevice`, as Agent `<agent_id>` |
 
+- Every device route is under `/device/`, which one Access application (path `/device/*`) protects. Only `/device/ws` exists today. The v1 path `/ws/device` was removed with protocol v1 and returns 404.
 - `/mcp` alone returns 404 `agent_required`. An agent id is 1–63 characters of `[a-z0-9_-]`, starting with a letter or digit; anything else is `invalid_agent_path`.
 - MCP is Streamable HTTP with JSON responses only: one JSON-RPC message per POST. Other methods return 405.
 - The router's `/ws` is not routed from outside. The Worker entry reaches it after authenticating a daemon, and the Remote MCP device reaches it through the Durable Object binding. Either way the caller sets `x-relay-device`, and that is the only place a device id comes from.
@@ -102,7 +103,7 @@ npm run dev           # = wrangler dev --local (no deployment)
 - `DEVICE_AUTH` denies by default. `reject`, an unset value and unknown values all return 401.
 - `DEVICE_AUTH=stub` compares `CF-Access-Client-Id` and `CF-Access-Client-Secret` against `DEVICE_AUTH_STUB_CLIENT_ID/SECRET` in constant time. Use it only for local testing.
 - `DEVICE_AUTH=access-jwt` verifies `Cf-Access-Jwt-Assertion`. It fetches JWKS from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, verifies RS256, checks `iss` against the team domain, checks that `aud` includes the route's audience, and validates `exp` and `nbf` with 30 seconds of clock skew. The Worker refuses every request until `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE` and `ACCESS_AUD_MCP` are all set.
-- On `/ws/device` the device id is `ws:<client id>`, plus `:<host>` from `X-Relay-Host` when present. The identity comes from the first available claim in this order: `common_name` (Service Token), `email`, `sub`.
+- On `/device/ws` the device id is `ws:<client id>`, plus `:<host>` from `X-Relay-Host` when present. The identity comes from the first available claim in this order: `common_name` (Service Token), `email`, `sub`.
 - On `/mcp/<agent_id>` the identity only admits the caller; the Agent is the path. Anyone admitted by the `/mcp` Access policy can act as any MCP Agent, so that policy must admit only the owner.
 
 ## Settings and secrets

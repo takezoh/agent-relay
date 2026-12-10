@@ -2,7 +2,7 @@
  * Caller authentication for the relay Worker.
  *
  * Two kinds of caller reach the Worker through Cloudflare Access: a device
- * daemon on `/ws/device` (Service Token) and an MCP client of the Remote MCP
+ * daemon on `/device/ws` (Service Token) and an MCP client of the Remote MCP
  * device on `/mcp/<agent_id>` (owner login). The credential is an Access JWT
  * (`Cf-Access-Jwt-Assertion`). The mode is explicit and the DEFAULT DENIES:
  *
@@ -10,7 +10,7 @@
  *   DEVICE_AUTH=stub             -> compare headers with DEVICE_AUTH_STUB_*
  *   DEVICE_AUTH=access-jwt       -> verify the JWT (JWKS, iss, aud, exp)
  *
- * In access-jwt mode the trusted audience depends on the route: `/ws/device` is
+ * In access-jwt mode the trusted audience depends on the route: `/device/*` is
  * behind the Service Token application and `/mcp` behind the owner-login one,
  * so the Worker holds two AUDs (ACCESS_AUD_DEVICE / ACCESS_AUD_MCP) and neither
  * path is served until both are configured.
@@ -19,7 +19,7 @@
  * (design F10): `ws:<client id>`. The authentication mode is a property of the
  * whole deployment, so it is not part of the id. Several computers may share
  * one Service Token, so the daemon also sends a host name in `X-Relay-Host` on
- * `/ws/device`; it is folded into the id as `ws:<client id>:<host>`. The host
+ * `/device/ws`; it is folded into the id as `ws:<client id>:<host>`. The host
  * name is a label within one token, not a credential, so it is never read on
  * `/mcp`. On `/mcp` the identity only decides whether the caller may use the
  * Remote MCP device; the Agent is the path.
@@ -27,14 +27,14 @@
 
 /** A verified caller. */
 export interface Principal {
-  /** `ws:<client id>[:<host>]`; meaningful for `/ws/device` only. */
+  /** `ws:<client id>[:<host>]`; meaningful for `/device/ws` only. */
   deviceId: string;
   /** Access service token id (or user email / subject for a user token). */
   clientId: string;
   via: "stub" | "access-jwt";
 }
 
-/** Prefix of every device id derived from an Access credential on `/ws/device`. */
+/** Prefix of every device id derived from an Access credential on `/device/ws`. */
 export const DEVICE_ID_PREFIX = "ws";
 
 export type DeviceAuthMode = "reject" | "stub" | "access-jwt";
@@ -50,7 +50,7 @@ export type AccessAudienceKind = "device" | "mcp";
 /** Everything the Access JWT verifier needs, per application. */
 export interface AccessConfig {
   teamDomain: string;
-  /** AUD of the application in front of `/ws/device` (Service Token). */
+  /** AUD of the application in front of `/device/*` (Service Token). */
   device: string;
   /** AUD of the application in front of `/mcp` (owner login). */
   mcp: string;
@@ -160,7 +160,7 @@ export function deviceIdFor(clientId: string, host?: string): string {
 
 export interface AuthenticateInput {
   headers: HeaderSource;
-  /** Raw `X-Relay-Host` value; pass it only for `/ws/device`. */
+  /** Raw `X-Relay-Host` value; pass it only for `/device/ws`. */
   host?: string;
   mode?: unknown;
   config?: DeviceAuthConfig;

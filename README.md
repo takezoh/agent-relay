@@ -12,7 +12,7 @@ Remote MCP client (Muse, …)                    Orca bots on a computer
         │ (Access, owner login)                       │ Local MCP /t/<token>/mcp
         ▼                                             │
 ┌─ Cloudflare Worker (server/) ─────────────┐   daemon/ relayd (Go, one per computer)
-│ RemoteMcpDevice DO  "cf:remote-mcp"       │         │ WSS /ws/device
+│ RemoteMcpDevice DO  "cf:remote-mcp"       │         │ WSS /device/ws
 │   one device; each MCP path is one Agent  │         │ (Access Service Token)
 │        │ internal WebSocket (DO binding)  │         │
 │        ▼                                  │         │
@@ -106,7 +106,7 @@ A bot inside a sandbox VM calls the Local MCP server through `host.docker.intern
 
 - **The credential alone establishes the device.** The Worker derives the device id from the verified Access JWT (or the stub credentials in tests) and passes it to the router. A frame cannot claim another device.
 - **A device speaks only for its own Agents.** Every `agent_call` names an Agent the calling device declared; anything else is `unknown_agent`.
-- `DEVICE_AUTH` denies by default. `/ws/device` and `/mcp/<agent_id>` are verified against separate Access audiences.
+- `DEVICE_AUTH` denies by default. `/device/ws` and `/mcp/<agent_id>` are verified against separate Access audiences.
 - The Remote MCP device trusts the Agent named in the path. Anyone who passes the `/mcp` Access policy can act as any MCP Agent, so that policy must admit only the owner.
 - A bot's Local MCP token names the calling bot. It is a label between bots on one computer, not isolation between them. The server listens on loopback only.
 - The daemon invokes the Orca CLI with an executable and an argument array and sends the body on stdin. It sends only to `bot:<uuid>`.
@@ -118,7 +118,8 @@ The deployed Worker still runs protocol v1. Deploying this version is the owner'
 
 1. The deploy applies Durable Object migration `v2`, which creates `RemoteMcpDevice`. The router's v2 tables (`relay_*`) are new; the v1 tables are left as they are and are no longer read.
 2. Daemons must be updated at the same time: the router answers a v1 `hello` with `protocol_mismatch` and closes the socket.
-3. The Muse connector URL becomes `https://<host>/mcp/muse`. `/mcp` alone returns 404 `agent_required`.
-4. The new settings in `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_*`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request if the retention period is shorter than the MCP idle period.
+3. The device WebSocket moves from `/ws/device` to `/device/ws`, with no alias. Every device route is now under `/device/`, so the Access device application's path changes to `/device/*` at the same time as the deploy. Daemons configured with only the host (`wss://<host>`) get the new path by default.
+4. The Muse connector URL becomes `https://<host>/mcp/muse`. `/mcp` alone returns 404 `agent_required`.
+5. The new settings in `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_*`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request if the retention period is shorter than the MCP idle period.
 
 See `docs/operations/deploy-cloudflare-muse.md` for the runbook.

@@ -14,7 +14,7 @@ func TestNormalizedToolName(t *testing.T) {
 }
 
 func TestRedactURLKeepsOnlySchemeAndHost(t *testing.T) {
-	if got := redactURL("wss://relay.example.com/ws/device?token=secret"); got != "wss://relay.example.com" {
+	if got := redactURL("wss://relay.example.com/device/ws?token=secret"); got != "wss://relay.example.com" {
 		t.Fatalf("got %q", got)
 	}
 	if got := redactURL("ws://127.0.0.1:8787"); got != "ws://127.0.0.1:8787" {

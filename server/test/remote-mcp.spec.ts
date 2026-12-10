@@ -1,7 +1,7 @@
 /**
  * The Remote MCP device through the real Worker: an MCP client posts to
  * /mcp/<agent_id>, the RemoteMcpDevice relays each tool call to the router over
- * its own device socket, and a daemon-like test device on /ws/device is on the
+ * its own device socket, and a daemon-like test device on /device/ws is on the
  * other side.
  */
 

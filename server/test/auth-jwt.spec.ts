@@ -250,7 +250,7 @@ describe("Access JWT verification", () => {
 describe("worker boundary with Access JWT", () => {
   const MCP_AUD = "aud-mcp";
   const DEVICE_AUD = "aud-device";
-  // Both AUDs are required: /ws/device trusts the Service Token application,
+  // Both AUDs are required: /device/ws trusts the Service Token application,
   // /mcp/<agent> the owner-login one.
   const accessEnv = {
     DEVICE_AUTH: "access-jwt" as const,
@@ -269,7 +269,7 @@ describe("worker boundary with Access JWT", () => {
     mockJwks([primary.jwk]);
     const jwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], common_name: "svc-1.access" }));
     const response = await fetchAs(
-      "/ws/device",
+      "/device/ws",
       { headers: { upgrade: "websocket", "cf-access-jwt-assertion": jwt, "x-relay-host": "studio-mac" } },
       accessEnv,
     );
@@ -288,23 +288,23 @@ describe("worker boundary with Access JWT", () => {
     const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
     const mcpJwt = await signToken(primary, claimsAt({ aud: [MCP_AUD] }));
 
-    const deviceOk = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": deviceJwt }), accessEnv);
+    const deviceOk = await fetchAs("/device/ws", deviceRequest({ "cf-access-jwt-assertion": deviceJwt }), accessEnv);
     expect(deviceOk.status).toBe(426);
     expect(((await deviceOk.json()) as { error: { code: string } }).error.code).toBe("upgrade_required");
 
-    const deviceWrongAud = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": mcpJwt }), accessEnv);
+    const deviceWrongAud = await fetchAs("/device/ws", deviceRequest({ "cf-access-jwt-assertion": mcpJwt }), accessEnv);
     expect(deviceWrongAud.status).toBe(403);
     expect(((await deviceWrongAud.json()) as { error: { code: string } }).error.code).toBe("invalid_access_jwt");
   });
 
   it("refuses a missing or expired JWT", async () => {
     mockJwks([primary.jwk]);
-    const missing = await fetchAs("/ws/device", deviceRequest(), accessEnv);
+    const missing = await fetchAs("/device/ws", deviceRequest(), accessEnv);
     expect(missing.status).toBe(401);
 
     const now = Math.floor(Date.now() / 1000);
     const expired = await signToken(primary, claimsAt({ aud: [DEVICE_AUD], exp: now - 120 }));
-    const denied = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": expired }), accessEnv);
+    const denied = await fetchAs("/device/ws", deviceRequest({ "cf-access-jwt-assertion": expired }), accessEnv);
     expect(denied.status).toBe(403);
   });
 
@@ -322,7 +322,7 @@ describe("worker boundary with Access JWT", () => {
       { ...envWithout, ACCESS_AUD_DEVICE: DEVICE_AUD },
       { ...accessEnv, ACCESS_TEAM_DOMAIN: "" },
     ]) {
-      const response = await fetchAs("/ws/device", deviceRequest({ "cf-access-jwt-assertion": deviceJwt }), overrides);
+      const response = await fetchAs("/device/ws", deviceRequest({ "cf-access-jwt-assertion": deviceJwt }), overrides);
       expect(response.status, JSON.stringify(overrides)).toBe(401);
       expect(((await response.json()) as { error: { code: string } }).error.code).toBe("device_auth_unconfigured");
     }
@@ -330,7 +330,7 @@ describe("worker boundary with Access JWT", () => {
 
   it("refuses stub credentials when DEVICE_AUTH is reject", async () => {
     const response = await fetchAs(
-      "/ws/device",
+      "/device/ws",
       deviceRequest({ "cf-access-client-id": "test-client-id", "cf-access-client-secret": "test-client-secret" }),
       { DEVICE_AUTH: "reject" },
     );

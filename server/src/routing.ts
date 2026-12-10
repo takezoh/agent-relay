@@ -3,7 +3,7 @@
  * Worker entry turns the returned plan into a Response.
  *
  *   GET  /healthz           health, no authentication
- *   GET  /ws/device         a device's WebSocket to the router (Service Token)
+ *   GET  /device/ws         a device's WebSocket to the router (Service Token)
  *   POST /mcp/<agent_id>    an MCP client of the Remote MCP device (owner login)
  */
 
@@ -16,6 +16,8 @@ export type RouteMatch =
   | { kind: "error"; status: number; code: string; message: string };
 
 export const MAX_PATH_LENGTH = 512;
+/** The device WebSocket. Every device route is under `/device/`. */
+export const DEVICE_WS_PATH = "/device/ws";
 
 export function normalisePath(rawPath: string): string {
   let path = rawPath.split("?")[0]?.split("#")[0] ?? "/";
@@ -35,7 +37,10 @@ export function matchRoute(request: { method: string; path: string }): RouteMatc
   if (path === "/healthz") {
     return method === "GET" ? { kind: "health" } : methodNotAllowed("GET", path);
   }
-  if (path === "/ws/device") {
+  // Everything a device calls lives under /device/ (one Access application,
+  // path /device/*). Only the WebSocket exists today; the old /ws/device is gone
+  // with protocol v1 and has no alias.
+  if (path === DEVICE_WS_PATH) {
     return method === "GET" ? { kind: "device-ws" } : methodNotAllowed("GET", path);
   }
   if (path === "/mcp" || path.startsWith("/mcp/")) {

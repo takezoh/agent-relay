@@ -42,7 +42,7 @@ A fixture is named `<sender>-<frame>[-<variant>].json` and must match `schema/<f
 
 ## Connection
 
-- The daemon opens `/ws/device` through Cloudflare Access with its Service Token and sends `X-Relay-Host: <host name>`. The Worker derives `ws:<client id>[:<host>]`. The host name is lower-cased and must be 1-63 letters, digits, `.`, `_` or `-`, starting and ending with a letter or digit.
+- The daemon opens `/device/ws` through Cloudflare Access with its Service Token and sends `X-Relay-Host: <host name>`. The Worker derives `ws:<client id>[:<host>]`. The host name is lower-cased and must be 1-63 letters, digits, `.`, `_` or `-`, starting and ending with a letter or digit.
 - The Remote MCP device runs in the same Worker and connects to the router's internal endpoint through the Durable Object binding. Its device id is `cf:remote-mcp`, set by the Worker's own code.
 - The first frame on a socket must be `hello`. Any other frame is answered with `error` (`hello_required`).
 
