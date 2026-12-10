@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -135,11 +135,11 @@ try {
   const worker = join(state, "worker");
   cpSync(join(server, "src"), join(worker, "src"), { recursive: true });
   cpSync(join(server, "wrangler.toml"), join(worker, "wrangler.toml"));
+  // The Worker imports protocol/tools.json from the repository root (src/../../protocol).
+  cpSync(join(root, "protocol"), join(state, "protocol"), { recursive: true });
   const emptyEnv = join(state, "empty.env");
   writeFileSync(emptyEnv, "# isolated local E2E\n");
   const remote = `http://127.0.0.1:${workerPort}`;
-  const local = `http://127.0.0.1:${mcpPort}`;
-  const mcp = remote + "/mcp";
   start("Wrangler", process.execPath, [wrangler, "dev", "--local", "--ip", "127.0.0.1",
     "--port", String(workerPort), "--inspector-ip", "127.0.0.1", "--inspector-port", String(inspectorPort),
     "--persist-to", join(state, "worker-data"), "--env-file", emptyEnv,
@@ -150,47 +150,40 @@ try {
   });
   await waitFor("local Worker health", () => healthy(remote + "/healthz"));
 
-  const mailbox = target
-    ? ["--orca-from", options.sender, "--orca-mailbox", options.sender, "--sanitize-orca-env", "--reply-poll", "2s"]
-    : [];
   start("relayd", daemon, ["run", "--url", remote.replace("http:", "ws:") + "/ws/device",
     "--state-dir", join(state, "daemon"), "--mcp-addr", `127.0.0.1:${mcpPort}`,
-    "--orca", options.orca, "--device-name", "relay-orca-e2e", "--register-tools=false", ...mailbox], {
+    "--orca", options.orca, "--device-name", "relay-orca-e2e", "--register-tools=false",
+    ...(target ? ["--orca-from", options.sender, "--sanitize-orca-env"] : [])], {
     env: { ...env, AGENT_RELAY_CLIENT_ID: runID, AGENT_RELAY_CLIENT_SECRET: secret },
   });
-  const tokenFile = join(state, "daemon", "mcp-token");
-  await waitFor("daemon local MCP health", async () => {
-    let token;
-    try {
-      ({ token } = JSON.parse(readFileSync(tokenFile, "utf8")));
-    } catch (error) {
-      if (error.code === "ENOENT" || error instanceof SyntaxError) return false;
-      throw error;
-    }
-    return healthy(local + "/healthz", { Authorization: `Bearer ${token}` });
-  });
+  // The E2E client is an MCP client of the Remote MCP device, as Muse is.
+  const mcp = remote + "/mcp/e2e";
   const initialized = await call(mcp, "initialize", { protocolVersion: "2025-06-18",
     capabilities: {}, clientInfo: { name: "relay-orca-e2e", version: "1" } });
   assert.equal(initialized.serverInfo.name, "agent-relay");
-  const bots = await waitFor("real Orca bot list via daemon WebSocket and Remote MCP", async () => {
-    const snapshot = await tool(mcp, "list_bots");
-    return snapshot.devices.some((device) => device.connected) && snapshot.bots.length ? snapshot.bots : null;
+  const daemonDevice = `ws:${runID}`;
+  const agents = await waitFor("real Orca bots declared by the daemon, seen through the Remote MCP device", async () => {
+    const listed = await tool(mcp, "list_agents");
+    const fromDaemon = listed.agents.filter((agent) => agent.device.device_id.startsWith(daemonDevice));
+    return fromDaemon.some((agent) => agent.device.connected) ? fromDaemon : null;
   });
-  await tool(mcp, "send_message", { bot_id: randomUUID(), body: "Unknown E2E destination" }, "unknown_bot");
-  assert.deepEqual((await tool(mcp, "list_messages", { direction: "sent" })).messages, []);
-  console.log(`PASS: real Wrangler/workerd, Remote MCP, daemon, WebSocket, Orca CLI inventory (${bots.length} bots), and unknown-recipient refusal.`);
+  const deviceId = agents[0].device.device_id;
+  await tool(mcp, "send_message", { to: `${deviceId}/${randomUUID()}`, body: "Unknown E2E agent" }, "unknown_agent");
+  await tool(mcp, "send_message", { to: "ws:nowhere/x", body: "Unknown E2E device" }, "device_unreachable");
+  assert.deepEqual((await tool(mcp, "list_messages", { box: "sent" })).messages, []);
+  console.log(`PASS: real Wrangler/workerd, Remote MCP device, daemon, WebSocket, Orca CLI inventory (${agents.length} agents), and both refusals.`);
 
   if (target === undefined) {
     console.log("STOPPED BEFORE DELIVERY: no dedicated test Bot and test sender were supplied.");
   } else {
-    const matching = bots.filter((bot) => bot.name === testBotName);
+    const matching = agents.filter((agent) => agent.name === testBotName);
     assert.equal(matching.length, 1, `Expected exactly one Bot named "${testBotName}".`);
-    assert.equal(matching[0].bot_id.toLowerCase(), target, "The test Bot name and UUID must both match.");
+    assert.equal(matching[0].agent_id.toLowerCase(), target, "The test Bot name and UUID must both match.");
     const marker = `relay-e2e-${runID}`;
     const args = {
-      bot_id: target,
+      to: matching[0].agent,
       subject: "Agent Relay E2E",
-      body: `This is a loopback test. Reply using your normal Orca chat answer with exactly this text: ${marker}. Do not call tools.`,
+      body: `This is a loopback test of message delivery. No answer is needed: ${marker}.`,
       idempotency_key: runID,
     };
     const first = await tool(mcp, "send_message", args);
@@ -201,27 +194,14 @@ try {
     assert.equal(second.message.message_id, id);
     await tool(mcp, "send_message", { ...args, body: marker }, "idempotency_conflict");
 
-    const status = await waitFor("Orca receipt and correlated reply", async () => {
-      const current = await tool(mcp, "get_message_status", { message_id: id });
-      assert.ok(!["failed", "unknown", "expired"].includes(current.state), JSON.stringify(current));
-      return current.has_reply ? current : null;
+    // The daemon reads the bot's inbox, hands the message to Orca, and then
+    // acknowledges it: the sender sees it read.
+    await waitFor("hand-over to the test Bot (message read)", async () => {
+      const current = await tool(mcp, "get_message", { message_id: id });
+      return current.message.state === "read" ? current : null;
     }, 180_000);
-    assert.ok(status.acks.daemon_at && status.acks.orca_at && status.orca_message_id, JSON.stringify(status));
-    assert.equal(status.attempts, 1);
-    // The mailbox is peeked, so the daemon encounters the same answer again.
-    await delay(5000, undefined, { signal: interrupted.signal });
-    const sent = await tool(mcp, "list_messages", { direction: "sent" });
-    const inbox = await tool(mcp, "list_messages", { direction: "received", conversation: id });
-    assert.equal(sent.messages.length, 1);
-    assert.equal(inbox.messages.length, 1);
-    assert.equal(inbox.messages[0].reply_to, id);
-    assert.equal(inbox.messages[0].body.trim(), marker);
-    const outbox = JSON.parse(readFileSync(join(state, "daemon", "outbox.json"), "utf8"));
-    const record = outbox.records.find((entry) => entry.message_id === id);
-    assert.equal(record.attempts, 1);
-    assert.equal(record.orca_message_id, status.orca_message_id);
-    assert.deepEqual(record.replies.map((reply) => reply.via), ["mailbox"]);
-    console.log(`PASS: one delivery and one mailbox reply for ${id}, including replay and conflict checks.`);
+    assert.equal((await tool(mcp, "list_messages", { box: "sent" })).messages.length, 1);
+    console.log(`PASS: one hand-over of ${id} to the test Bot, including replay and conflict checks.`);
   }
 } catch (error) {
   for (const entry of children) {
