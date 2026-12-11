@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
 
 func TestPlanPrefersDirectHoldersAndNeverRoutesThroughAServer(t *testing.T) {

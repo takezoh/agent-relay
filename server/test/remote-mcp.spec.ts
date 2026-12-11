@@ -1,6 +1,6 @@
 /**
  * The Remote MCP device through the real Worker: an MCP client posts to
- * /mcp/<agent_id>, the RemoteMcpDevice relays each tool call to the router over
+ * /<device>/mcp, the MCP host relays each tool call to the router over
  * its own device socket, and a daemon-like test device on /device/ws is on the
  * other side.
  */
@@ -73,7 +73,7 @@ async function withLaptop(run: (laptop: OpenedSocket) => Promise<void>): Promise
 }
 
 describe("MCP endpoint", () => {
-  it("serves initialize and the tools of protocol/tools.json on /mcp/<agent_id>", async () => {
+  it("serves initialize and the tools of protocol/tools.json on /<device>/mcp", async () => {
     const init = await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" });
     expect(init.status).toBe(200);
     expect(init.body.result).toMatchObject({ serverInfo: { name: "agent-relay" } });
@@ -91,10 +91,10 @@ describe("MCP endpoint", () => {
     expect((await museTool("abort_transfer",id)).structured).toMatchObject({state:"aborted"});
   });
 
-  it("names no agent on a bare /mcp", async () => {
+  it("retires the generic /mcp route", async () => {
     const bare = await mcpPost("/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" });
     expect(bare.status).toBe(404);
-    expect((bare.body.error as Frame).code).toBe("agent_required");
+    expect((bare.body.error as Frame).code).toBe("not_found");
   });
 });
 

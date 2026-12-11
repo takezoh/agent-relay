@@ -26,11 +26,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/device"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/relay"
-	"github.com/takezoh/agent-relay/daemon/internal/relay/fake"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host/fake"
 	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 )
 
@@ -59,7 +59,7 @@ func startLocal(t *testing.T, o *fake.Orca, tune func(*orca.OrcaCliAdapter)) *lo
 // localSetup is how a test daemon reaches Orca: the port (one adapter, or a
 // fleet of executors), how it registers the tool, and the thread chats.
 type localSetup struct {
-	port   relay.OrcaPort
+	port   host.OrcaPort
 	ensure func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error
 	chats  *threadchat.Book
 }
@@ -89,10 +89,10 @@ func startWith(t *testing.T, o *fake.Orca, setup localSetup) *localDaemon {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- relay.Run(ctx, relay.Options{
-			Resolver:      device.New(setup.port.BotList, time.Minute),
+		done <- host.Run(ctx, host.Options{
+			Resolver:      agents.New(setup.port.BotList, time.Minute),
 			Declare:       registrar.Declare,
-			Delivery:      relay.OrcaDelivery{Orca: setup.port},
+			Delivery:      host.OrcaDelivery{Orca: setup.port},
 			ToolName:      "agent_relay",
 			Chats:         setup.chats,
 			URL:           "wss://relay.invalid/device/ws",
@@ -104,7 +104,7 @@ func startWith(t *testing.T, o *fake.Orca, setup localSetup) *localDaemon {
 			MaxDelay:      10 * time.Millisecond,
 			CallTimeout:   2 * time.Second,
 			Transport:     router,
-			OnCaller: func(caller *relay.Caller) {
+			OnCaller: func(caller *host.Caller) {
 				server.SetCaller(func(ctx context.Context, agentID, op string, args json.RawMessage) (json.RawMessage, error) {
 					return caller.Call(ctx, agentID, op, args)
 				})

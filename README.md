@@ -21,17 +21,17 @@ Remote MCP client (Muse, Duet, Dots)          Orca bots on a computer
 │ MessageRouter DO  "router"  ◀─────────────┼─────────┘
 │   devices, Agents, inboxes, read positions│
 └───────────────────────────────────────────┘
-adapters/orca/   OrcaCliAdapter for the daemon (environment cleanup, --on, --retry-request)
+daemon/internal/devices/orca/  The Orca device (CLI binding, inventory, hand-over, host loop)
 protocol/        The router–device contract: version, JSON Schema, fixtures, tools.json
 agent-auth       Human approval service, in its own repository (not in this tree)
 ```
 
 - **Router** (`server/src/router/`). One `MessageRouter` Durable Object named `router`. It keeps the device directory, each device's Agent list, the messages, and one read position per recipient Agent. It has no MCP endpoint: every caller is a device on a WebSocket.
-- **Remote MCP devices** (`server/src/remote-mcp/`). Muse, Duet, and Dots share a Durable Object class and connect independently to the router. Muse retains its existing inbox at the address `cf:remote-mcp/muse`. See the [dedicated client configuration](server/README.md#dedicated-client-configuration).
+- **MCP devices** (`server/src/devices/`, mounted at `server/src/mounts/mcp/`). Muse, Duet, and Dots are separate device implementations that share the MCP mount and connect independently to the router. Muse retains its existing inbox at the address `cf:remote-mcp/muse`. See the [dedicated client configuration](server/README.md#dedicated-client-configuration).
 - **Daemon** (`daemon/`). One `relayd` per computer. It declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and relays the bot's own tool calls from its Local MCP server to the router.
 - **Human approval** ([agent-auth](https://github.com/takezoh/agent-auth)). A separate Worker with its own origin and two Access applications (machine Service Token, human interactive login). It stores one immutable operation per request, binds the designated approver, and serves the decision page. Consumers call `request_approval` / `get_approval_status` and execute only from the frozen operation.
 
-The Go module lives at the repository root (`github.com/takezoh/agent-relay`). Go's `internal` rule keeps `daemon/internal/*` private to `daemon/`, so `adapters/orca` stays independent of the daemon.
+The Go module lives at the repository root (`github.com/takezoh/agent-relay`). Go's `internal` rule keeps `daemon/internal/*` private to `daemon/`; the Orca device and its CLI binding live together under `daemon/internal/devices/orca`.
 
 ## Model
 
@@ -46,7 +46,7 @@ The full contract, with frames, rules and boundaries, is in `protocol/README.md`
 
 ## Tools
 
-Agents share the relay tool definitions (`protocol/tools.json`). [Private handoff tools](server/HANDOFF.md) require an enabled handoff configuration and an authorized caller. Remote clients use their dedicated or generic MCP endpoint. The daemon serves Local MCP tools to its authenticated bots.
+Agents share the relay tool definitions (`protocol/tools.json`). [Private handoff tools](server/HANDOFF.md) require an enabled handoff configuration and an authorized caller. Remote clients use their dedicated MCP endpoint. The daemon serves Local MCP tools to its authenticated bots.
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -92,7 +92,7 @@ These checks need no Cloudflare account.
 cd server && npm ci && npm test && npm run typecheck
 # Agent Auth lives in its own repository: https://github.com/takezoh/agent-auth
 
-# Go 1.26, from the repository root: daemon, adapters/orca and protocol together
+# Go 1.26, from the repository root: daemon, its devices and protocol together
 go vet ./...
 go test ./...
 go build -o relayd ./daemon/cmd/relayd
@@ -113,7 +113,7 @@ A bot inside a sandbox VM calls the Local MCP server through `host.docker.intern
 
 - **The credential alone establishes the device.** The Worker derives the device id from the verified Access JWT (or the stub credentials in tests) and passes it to the router. A frame cannot claim another device.
 - **A device speaks only for its own Agents.** Every `agent_call` names an Agent the calling device declared; anything else is `unknown_agent`.
-- `DEVICE_AUTH` denies by default. `/device/ws` and `/mcp/<agent_id>` are verified against separate Access audiences.
+- `DEVICE_AUTH` denies by default. `/device/ws` and each `/<device>/mcp` are verified against separate Access audiences.
 - The Remote MCP device trusts the Agent named in the path. Anyone who passes the `/mcp` Access policy can act as any MCP Agent, so that policy must admit only the owner.
 - A bot's Local MCP token names the calling bot. It is a label between bots on one computer, not isolation between them. The server listens on loopback only.
 - The daemon invokes the Orca CLI with an executable and an argument array and sends the body on stdin. It sends only to `bot:<uuid>`.

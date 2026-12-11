@@ -10,7 +10,7 @@ Run one `relayd` process per computer. It is a device of the relay (protocol v2,
 
 ```text
 go.mod at repository root   github.com/takezoh/agent-relay, Go 1.26
-adapters/orca/              OrcaCliAdapter: environment cleanup, --from, --on resolution, --retry-request, failure classification
+internal/devices/orca/      The Orca device: CLI binding, Agent inventory, hand-over rules, host loop
 protocol/                   The contract, embedded for Go (version, tools.json)
 daemon/
   cmd/relayd/main.go        Subcommands: run / inventory / doctor / mcp-stdio / version
@@ -21,15 +21,15 @@ daemon/
   cmd/relayd/doctor.go      Checks configuration and CLI connectivity without sending
   cmd/relayd/mcpstdio.go    mcp-stdio: a bot's stdio MCP relayed to its Local MCP endpoint
   internal/config/          Reads and validates configuration. Secret values stay out of output.
-  internal/wss/             Long-running WebSocket client with reconnection and heartbeats
-  internal/relay/           The loop: hello, notify, agent_call / agent_result, hand-over worker, ports
-  internal/handoff/         Pure hand-over rules: the in-order pass, the notify queue, the Orca mail format
+  internal/transport/       Long-running WebSocket client with reconnection and heartbeats
+  internal/devices/orca/host/       The loop: hello, notify, agent_call / agent_result, hand-over worker, ports
+  internal/devices/orca/handoff/    Pure hand-over rules: the in-order pass, the notify queue, the Orca mail format
   internal/threadchat/      Which bot chat each relay thread runs in: pure table, retention, file store
   internal/localmcp/        Streamable HTTP MCP server on loopback, one token per bot
   internal/mcpbridge/       Pure JSON-RPC relay between two MCP connections (used by mcp-stdio)
-  internal/device/          Bot snapshot with TTL, resolution at hand-over, Agent declaration
+  internal/devices/orca/agents/     Bot snapshot with TTL, resolution at hand-over, Agent declaration
   internal/fleet/           Bots across several Orca executors
-  internal/wire/            Frame types defined by the protocol/ contract
+  internal/contract/        Frame types defined by the protocol/ contract
 ```
 
 The two direct dependencies are `github.com/modelcontextprotocol/go-sdk` for MCP and `github.com/coder/websocket` for WebSocket. TLS uses the standard library. The build produces one binary, and a single command cross-compiles it for windows/amd64.
@@ -130,7 +130,7 @@ Startup configuration errors exit immediately. Retrying would not fix a missing 
 
 ## What the daemon does on the socket
 
-The frames are defined in `protocol/README.md`; the Go types are in `internal/wire/frames.go`.
+The frames are defined in `protocol/README.md`; the Go types are in `internal/contract/frames.go`.
 
 - **`hello`**, once per connection. The daemon re-reads every executor's bot list, ends the calls still waiting on the previous socket, and declares the bots. If the read fails it declares the cached snapshot with its real observation time, or omits `observed_at` so the router keeps the list it has.
 - **`agents_refresh`**. The daemon re-reads the bots and answers `agents_snapshot`, or `agents_refresh_failed` with `cli_timeout` or `bot_list_failed`. A bot that left Orca is no longer declared.
@@ -139,7 +139,7 @@ The frames are defined in `protocol/README.md`; the Go types are in `internal/wi
 
 ## Hand-over to Orca bots
 
-The rules are in `internal/handoff`, pure and tested without a socket or an Orca process.
+The rules are in `internal/devices/orca/handoff`, pure and tested without a socket or an Orca process.
 
 1. A pass reads the bot's unread messages in inbox order, 20 at a time.
 2. For each message it re-reads the bot list to pin the bot, formats the Orca mail and runs `orca orchestration send`.
@@ -183,7 +183,7 @@ The relay's header comes first and the sender's text follows between two boundar
 
 ### Orca CLI failures and recovery
 
-`adapters/orca.OrcaCliAdapter` handles Orca-specific failures. It returns typed `orca.Reason` values and bounds its own recovery to one retry per cause.
+`devices/orca.OrcaCliAdapter` handles Orca-specific failures. It returns typed `orca.Reason` values and bounds its own recovery to one retry per cause.
 
 | Observed symptom | Cause | Adapter behaviour |
 |---|---|---|
@@ -193,7 +193,7 @@ The relay's header comes first and the sender's text follows between two boundar
 | Timeout | The CLI did not return in time. | Return `timeout` without retrying. The pass stops, and the next pass resends with the same `--retry-request`. |
 | `not_found` | The bot is missing. | Return the reason. The bot is withdrawn from the declaration at the next `agents_refresh` or `hello`. |
 
-`daemon/internal/relay/fake.Orca` reproduces these failures, including the `--retry-request` replay, for `orca_failure_test.go` and `cmd/relayd/local_e2e_test.go`.
+`daemon/internal/devices/orca/host/fake.Orca` reproduces these failures, including the `--retry-request` replay, for `orca_failure_test.go` and `cmd/relayd/local_e2e_test.go`.
 
 ## Local MCP for bots
 
@@ -268,13 +268,13 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 
 | Target | Coverage |
 |---|---|
-| `adapters/orca` | Fixed argument array with body and subject absent from argv, `--chat new` for the own bot, `--chat new|<id>` with `--full` for a thread's chat and the chat id read from `message.to_handle`, `bot_chat_not_found` as a gone chat, `--retry-request` derived from the key as a UUID, `messageId` parsing, `toolNameTaken` as success, refusal and unknown outcome classification. |
+| `daemon/internal/devices/orca` | Fixed argument array with body and subject absent from argv, `--chat new` for the own bot, `--chat new|<id>` with `--full` for a thread's chat and the chat id read from `message.to_handle`, `bot_chat_not_found` as a gone chat, `--retry-request` derived from the key as a UUID, `messageId` parsing, `toolNameTaken` as success, refusal and unknown outcome classification. |
 | `internal/threadchat` | A thread's first message starts a chat and the rest follow it, per bot; the starting message repeats its send; a gone chat is forgotten only if still current; retention by age and count; the file survives a restart with mode 0600, and a corrupt one is an error. |
-| `internal/handoff` | In-order pass across pages, stop at the first failure and resume there, stop when acknowledge fails, no loop when the position does not move, notify coalescing, the mail format and boundary, the idempotency key. |
-| `internal/relay` | `agents_refresh` answers, call matching and failure on link loss, and the Orca failure recoveries above. |
+| `internal/devices/orca/handoff` | In-order pass across pages, stop at the first failure and resume there, stop when acknowledge fails, no loop when the position does not move, notify coalescing, the mail format and boundary, the idempotency key. |
+| `internal/devices/orca/host` | `agents_refresh` answers, call matching and failure on link loss, and the Orca failure recoveries above. |
 | `internal/localmcp` | The protocol tools, calls relayed for the bot that made them, router refusals as tool errors, only declared bots' tokens, per-bot URLs, loopback-only binding and clients, token file mode 0600 across restarts. |
-| `internal/wss` | Hello and refresh round trip, reconnect, heartbeat, retry on rejected credentials and dial failures, reason codes, backoff, headers. |
-| `internal/wire`, `protocol` | Frames match the schemas; fixtures round-trip. |
+| `internal/transport` | Hello and refresh round trip, reconnect, heartbeat, retry on rejected credentials and dial failures, reason codes, backoff, headers. |
+| `internal/contract`, `protocol` | Frames match the schemas; fixtures round-trip. |
 | `cmd/relayd` (tool registration) | One registration per bot, a bot that cannot be registered is not declared and is retried, a bot that left is withdrawn and keeps its token, per-executor hosts. |
 | `cmd/relayd` (local end to end) | Against the in-memory router (`relay/fake.Router`) and the scripted Orca CLI: hand-over with `--on` learning, a bot answering through its own Local MCP URL, a refused send stopping the pass and resuming in order, an unknown outcome resent and replayed once, messages stored while away handed over after `hello`, a bot that left Orca withdrawn; one chat per thread for the local and the sbx executor, a gone chat started over, the mapping kept across a restart, a resent starting message replayed. |
 

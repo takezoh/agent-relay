@@ -1,6 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { clearAccessJwksCache } from "../src/access-jwt.js";
+import { clearAccessJwksCache } from "../src/edge/auth/access-jwt.js";
 import { connectDevice, fetchAs, sayHello } from "./helpers.js";
 
 const algorithm = {
@@ -46,7 +46,7 @@ beforeAll(async () => {
     if (url === team + "/cdn-cgi/access/certs") return Response.json({ keys: [{ ...jwk, kid: "handoff-test-key" }] });
     return originalFetch(input, init);
   };
-  mcpJwt = await issue("test-aud-mcp", recipient);
+  mcpJwt = await issue("test-aud-duet", recipient);
   readerJwt = await issue("test-aud-reader", recipient);
   wrongReaderJwt = await issue("test-aud-reader", "another-subject");
 });
@@ -64,7 +64,7 @@ function auth(jwt: string) {
   return { "cf-access-jwt-assertion": jwt };
 }
 
-async function rpc(method: string, params: Record<string, unknown>, jwt = mcpJwt, agent = "handoff-client"): Promise<Response> {
+async function rpc(method: string, params: Record<string, unknown>, jwt = mcpJwt, agent = "/duet/mcp"): Promise<Response> {
   return request(agent.startsWith("/") ? agent : `/mcp/${agent}`, {
     method: "POST",
     headers: { ...auth(jwt), "content-type": "application/json" },
@@ -187,13 +187,13 @@ describe("handoff through the real remote MCP and human HTTP routes", () => {
     expect((await submit(allocation, [{ key: "large", type: "text", value: "x".repeat(1024 * 1024) }])).status).toBe(413);
     expect((await submit(allocation)).status).toBe(201);
     expect(await status(allocation)).toEqual({ state: "submitted" });
-    expect(await status(allocation, "other-agent")).toMatchObject({ error: { status: 404 } });
-    expect(await status(allocation, undefined, await issue("test-aud-mcp", "other-subject"))).toMatchObject({ error: { status: 404 } });
+    expect(await status(allocation, "/muse/mcp", await issue("test-aud-muse", recipient))).toMatchObject({ error: { status: 404 } });
+    expect(await status(allocation, undefined, await issue("test-aud-duet", "other-subject"))).toMatchObject({ error: { status: 404 } });
     expect((await request(new URL(allocation.read_url).pathname + "/data")).status).toBe(401);
     expect((await read(allocation, await issue("test-aud-device", "device", "dummy-device"))).status).toBe(403);
     expect((await read(allocation, await issue("test-aud-reader", recipient, "dummy-device"))).status).toBe(403);
     expect((await read(allocation, mcpJwt)).status).toBe(403);
-    expect((await read(allocation, await issue(["test-aud-reader", "test-aud-mcp"], recipient))).status).toBe(403);
+    expect((await read(allocation, await issue(["test-aud-reader", "test-aud-duet"], recipient))).status).toBe(403);
     expect((await read(allocation, readerJwt, true)).status).toBe(200);
     expect((await read(allocation, mcpJwt, true)).status).toBe(403);
     const received = await read(allocation);
@@ -236,7 +236,7 @@ describe("handoff through the real remote MCP and human HTTP routes", () => {
   it.each(["muse", "duet", "dots"])("allocates through the dedicated %s entry", async (profile) => {
     const path = `/${profile}/mcp`;
     const jwt = await issue(`test-aud-${profile}`, recipient);
-    expect((await rpc("tools/list", {}, mcpJwt, path)).status).toBe(403);
+    expect((await rpc("tools/list", {}, await issue("test-aud-e2e", recipient), path)).status).toBe(403);
     const tools = await rpc("tools/list", {}, jwt, path);
     expect(tools.status).toBe(200);
     expect(await tools.json()).toMatchObject({ result: { tools: expect.arrayContaining([
@@ -252,7 +252,8 @@ describe("handoff through the real remote MCP and human HTTP routes", () => {
     expect((await read(allocation, jwt)).status).toBe(403);
     expect((await rpc("tools/list", {}, mcpJwt, "/mcp/muse")).status).toBe(404);
     if (profile !== "muse") {
-      expect(await status(allocation, profile)).toMatchObject({ error: { status: 404 } });
+      expect(await status(allocation, "/muse/mcp", await issue("test-aud-muse", recipient)))
+        .toMatchObject({ error: { status: 404 } });
     }
   });
 

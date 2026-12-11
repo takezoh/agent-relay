@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bindings, defineConfig, exports as workerExports } from "cf/config";
-import { isAgentId } from "./src/router/core/address.ts";
+import { isAgentId } from "./src/contract/agent.ts";
 
 const worker = "agent-relay";
 
@@ -12,7 +12,7 @@ export default defineConfig(({ mode, isPreview }) => {
   return {
     worker: {
       name: worker,
-      entrypoint: "src/index.ts",
+      entrypoint: "src/edge/index.ts",
       compatibilityDate: "2026-08-22",
       workersDev: false,
       previewUrls: false,

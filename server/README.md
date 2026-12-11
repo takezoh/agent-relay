@@ -8,29 +8,48 @@ The Worker hosts the relay: the `MessageRouter` Durable Object, which keeps devi
 
 ```text
 src/
-  index.ts              fetch entry: route -> check settings -> authenticate -> hand to a Durable Object
-  routing.ts            HTTP routing as a pure function
-  auth.ts               Caller authentication, denied by default; device id from the credential
-  access-jwt.ts         Cloudflare Access JWT verification (JWKS / RS256 / iss / aud / exp)
-  config.ts             Settings and the cross-setting checks
-  wire.ts               Router–device frames: parsers, encoder, PROTOCOL_VERSION
-  router/
-    durable-object.ts   MessageRouter: the internal /ws endpoint, hello, agent_call, notify, lazy maintenance
-    store.ts            StorePort and its SQL implementation (relay_* tables)
-    app/ops.ts          The five operations, run against the StorePort
-    core/               Pure rules and the primary test targets
-      address.ts        Agent addresses (<device_id>/<agent_id>)
+  edge/
+    index.ts            fetch entry: route -> check settings -> authenticate -> hand to a Durable Object
+    routing.ts          HTTP routing as a pure function
+    auth/               Caller authentication, denied by default; device id from the credential
+    config.ts           Settings and the cross-setting checks
+    http-body.ts        Bounded request-body read
+  contract/             Agents on Device (the leaf both router and devices import)
+    device.ts           The Device interface
+    frames.ts           Router-device frames: parsers, encoder, PROTOCOL_VERSION
+    agent.ts            Agent addresses (<device_id>/<agent_id>)
+    tools.ts            Tool definitions and declared-list checks
+  router/               The center
+    domain/             Pure rules and the primary test targets
       directory.ts      Reachability, staleness, refresh failures
       messaging.ts      Validation, idempotency, retention, cursors, the public message shape
       policy.ts         Who may call, send, see and acknowledge
       notify.ts         Which notify frames to send on store and on hello
-      tools.ts          Device tools: declared list checks, call_device_tool arguments, device answers
-  remote-mcp/
-    device-object.ts    RemoteMcpDevice: MCP over HTTP, the Agent registry, the link to the router
-    core/agents.ts      Which MCP Agents are declared (idle rule)
-    core/jsonrpc.ts     JSON-RPC for MCP Streamable HTTP (initialize / tools/list / tools/call)
-    core/relay.ts       Tools from protocol/tools.json; results and errors as MCP tool results
-    core/path.ts        /mcp/<agent_id> validation
+      transfers.ts      Attachment capability rules
+    ports/store.ts      StorePort and its row types (interfaces only)
+    app/ops.ts          The operations, run against the StorePort
+    client.ts           Router name, device/principal headers, principal type
+    extensions.ts       Op extensions registered by a surface (Handoff)
+    worker/
+      durable-object.ts MessageRouter: the internal /ws endpoint, hello, agent_call, notify, lazy maintenance
+      store.ts          The SQL implementation of StorePort (relay_* tables)
+      transfers.ts      Attachment transfer implementation
+  devices/              Device implementations (what the router sees as a device)
+    muse/               Muse device: descriptor, reply scope, Gmail notice, runtime
+    duet/               Duet device: descriptor and empty runtime
+    dots/               Dots device: events, unread scan, alarm, runtime
+    registry.ts         Device descriptors, runtimeFor(name, owner, ctx)
+  mounts/mcp/           /<device>/mcp: MCP over HTTP with a device mounted
+    host.ts             The Durable Object host, the Agent registry, the link to the router
+    device.ts           DeviceRuntime / DeviceContext (the host-device boundary)
+    agents.ts           Which MCP Agents are declared (idle rule)
+  adapters/
+    mcp/                JSON-RPC for MCP Streamable HTTP, tool results
+  surfaces/
+    handoff/            Private handoffs (not on the device contract); extension.ts registers its op
+    transfers/http.ts   /cap/transfers
+  shared/
+    identity.ts         SUBJECT and the exclusive-audience check
 test/                   Vitest on workerd, without deployment
 env.d.ts                Env type. Secrets are optional so the Worker can start and deny requests without them.
 ```
@@ -41,7 +60,6 @@ env.d.ts                Env type. Secrets are optional so the Worker can start a
 |---|---|---|---|
 | `GET /healthz` | anyone | none | the Worker |
 | `GET /device/ws` (WebSocket) | a daemon | Access Service Token, audience `ACCESS_AUD_DEVICE` | `MessageRouter` `/ws`, with device id `ws:<client id>[:<host>]` |
-| `POST /mcp/<agent_id>` | an MCP client | Access owner login, audience `ACCESS_AUD_MCP` | `RemoteMcpDevice`, as Agent `<agent_id>` |
 | `POST /muse/mcp` | Muse | `ACCESS_AUD_MUSE` | `cf:remote-mcp/muse` |
 | `POST /duet/mcp` | Duet | `ACCESS_AUD_DUET` | `cf:duet/duet` |
 | `POST /dots/mcp` | Dots | `ACCESS_AUD_DOTS` and `DOTS_ACCESS_SUBJECTS` | `cf:dots:<SHA-256 of verified subject>/dots` |
@@ -72,7 +90,7 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 
 ## The Remote MCP device
 
-Each dedicated device runs as its own `RemoteMcpDevice` instance. Muse uses the existing object named `remote-mcp`, device id `cf:remote-mcp`, which also serves the remaining generic MCP agents.
+Each device runs as its own `RemoteMcpDevice` host instance. Muse uses the object named `remote-mcp`, device id `cf:remote-mcp`; Duet and Dots use their own objects. The generic `/mcp/<agent>` route is retired: a client reaches a device only through its `/<device>/mcp` mount.
 
 - An MCP Agent is registered on its first call and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Active Dots subscriptions keep their agent declared. Messages stay in the router until the retention period ends.
 - Each tool call becomes an `agent_call` on the device's one WebSocket to the router. `last_call_at` is recorded before any await, and the declaration is sent before the call, so the router always sees the Agent declared before its call.
@@ -83,7 +101,7 @@ Each dedicated device runs as its own `RemoteMcpDevice` instance. Muse uses the 
 
 ### Dedicated client configuration
 
-Keep the existing `ACCESS_AUD_MCP` and its owner-only Access policy for generic agents. Create a separate owner-only Access application and unique audience for each dedicated URL. Point the Muse connector at `/muse/mcp`. The connector uses the existing agent address and inbox. `list_agents` returns the address to use when sending to any client.
+The generic `/mcp/<agent>` route is retired: create one owner-only Access application and unique audience per `/<device>/mcp` URL. `ACCESS_AUD_MCP` is kept only as an optional exclusion audience. Point the Muse connector at `/muse/mcp`. The connector uses the existing agent address and inbox. `list_agents` returns the address to use when sending to any client.
 
 - **Muse** sends a Gmail notice from the owner to the fixed Muse mailbox. Its only message-specific field is the Relay message ID. One unread scan can coalesce multiple items into one notice. Each item is durably claimed before sending, including when the provider response is lost. The inbox stays available through the relay tools. See [Muse Gmail setup and acceptance](../docs/operations/muse-gmail.md).
 - **Duet** supports all relay tools and has no outbound notification configuration.
@@ -112,7 +130,7 @@ npm run dev           # = wrangler dev --local (no deployment)
 | Device tools: list checks, call arguments and device answers (pure), and both ops against a fake store and a fake call hook | `test/device-tools-core.spec.ts`, `test/device-tools-ops.spec.ts` |
 | Device tools on workerd: a test device declares tools and answers `tool_call`; results, refusals, a foreign answer, timeouts, a disconnect, the per-device limit, and a call from an MCP client | `test/device-tools.spec.ts` |
 | The router Durable Object on workerd: hello, protocol mismatch, agent_call, notify and resync, refresh, grace, retention | `test/router.spec.ts` |
-| Remote MCP Agent rules and paths | `test/remote-mcp-core.spec.ts` |
+| MCP Agent idle rules and the MCP JSON-RPC surface | `test/remote-mcp-core.spec.ts` |
 | The Remote MCP Durable Object end to end: MCP calls, registration on first call, the idle rule, messages between an MCP Agent and a daemon Agent | `test/remote-mcp.spec.ts` |
 | Frames against the protocol fixtures and version | `test/wire.spec.ts` |
 | Authentication modes, Access JWT verification with a test JWKS, routing | `test/auth.spec.ts`, `test/auth-jwt.spec.ts`, `test/routing.spec.ts` |
@@ -123,9 +141,9 @@ npm run dev           # = wrangler dev --local (no deployment)
 
 - `DEVICE_AUTH` denies by default. `reject`, an unset value and unknown values all return 401.
 - `DEVICE_AUTH=stub` compares `CF-Access-Client-Id` and `CF-Access-Client-Secret` against `DEVICE_AUTH_STUB_CLIENT_ID/SECRET` in constant time. Use it only for local testing.
-- `DEVICE_AUTH=access-jwt` verifies `Cf-Access-Jwt-Assertion`. It fetches JWKS from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, verifies RS256, checks `iss` against the team domain, checks that `aud` includes the route's audience, and validates `exp` and `nbf` with 30 seconds of clock skew. The Worker refuses every request until `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE` and `ACCESS_AUD_MCP` are all set.
+- `DEVICE_AUTH=access-jwt` verifies `Cf-Access-Jwt-Assertion`. It fetches JWKS from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, verifies RS256, checks `iss` against the team domain, checks that `aud` includes the route's audience, and validates `exp` and `nbf` with 30 seconds of clock skew. The Worker refuses every request until `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD_DEVICE` are set.
 - On `/device/ws` the device id is `ws:<client id>`, plus `:<host>` from `X-Relay-Host` when present. The identity comes from the first available claim in this order: `common_name` (Service Token), `email`, `sub`.
-- On `/mcp/<agent_id>` the identity only admits the caller; the Agent is the path. Anyone admitted by the `/mcp` Access policy can act as any MCP Agent, so that policy must admit only the owner.
+- On `/<device>/mcp` the identity only admits the caller; the Agent is the device's declared Agent. Anyone admitted by that device's Access policy can act as that Agent, so each policy must admit only the owner.
 
 ## Settings and secrets
 
@@ -148,7 +166,8 @@ Use `wrangler secret put` for the following.
 
 | Name | Purpose |
 |---|---|
-| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP` | Access JWT verification, one audience per route |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE` | Access JWT verification for the device route |
+| `ACCESS_AUD_MCP`, `ACCESS_AUD_{MUSE,DUET,DOTS}` | Optional legacy exclusion audience and the per-device MCP audiences |
 | `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET` | Credentials used only for `stub` authentication |
 
 ## Observed pitfalls

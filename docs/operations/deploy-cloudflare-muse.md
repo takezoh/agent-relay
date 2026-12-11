@@ -4,7 +4,7 @@
 
 **Protocol v2 is not deployed.** §2.1 lists what the v2 deploy changes and what the owner does around it. Nothing in this repository deploys, changes Access, or changes the Muse connector.
 
-**Validate the audience for each route.** `/device/*` uses the device application's AUD and `/mcp/<agent_id>` uses the MCP application's AUD. Accepting one audience on both routes would let credentials for one route authorize access to the other.
+**Validate the audience for each route.** `/device/*` uses the device application's AUD and each `/<device>/mcp` uses that device's application AUD. Accepting one audience on both routes would let credentials for one route authorize access to the other.
 
 ## 0. Prerequisites
 
@@ -78,7 +78,7 @@ Team domain `<team>.cloudflareaccess.com`.
 
 The table is the v1 configuration. For v2 the device application's path becomes `/device/*` (§2.1, step 4).
 
-In v2 the MCP policy decides who may act as an MCP Agent: the Agent is the path, so anyone the policy admits can use any `/mcp/<agent_id>`. Keep it at the owner only.
+In v2 the MCP policy decides who may act as an MCP Agent: the Agent is the path, so anyone the policy admits can act as that device's Agent. Keep each policy at the owner only.
 
 ## 4.1 Set secrets (completed)
 
@@ -95,9 +95,9 @@ npx wrangler secret list   # Confirm these three secrets are set and ACCESS_AUD 
 ## 4.2 Validate the audience per route (implemented)
 
 - `accessConfigFromEnv` in `server/src/auth.ts` reads `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, and `ACCESS_AUD_MCP`. If any is missing, every request is refused. Partial configuration fails closed.
-- `server/src/index.ts` uses `ACCESS_AUD_DEVICE` for `/device/ws` and `ACCESS_AUD_MCP` for `/mcp/<agent_id>`. `/healthz` requires no Access authentication.
+- `server/src/index.ts` uses `ACCESS_AUD_DEVICE` for `/device/ws` and the dedicated `ACCESS_AUD_{MUSE,DUET,DOTS}` for `/<device>/mcp`. `/healthz` requires no Access authentication.
 - JWT verification in `src/access-jwt.ts` checks JWKS, issuer, audience, expiry, and key ID rotation.
-- `test/auth-jwt.spec.ts` verifies that the device AUD authenticates on `/device/ws` and that the generic MCP and dedicated MCP paths require their respective audiences.
+- `test/auth-jwt.spec.ts` verifies that the device AUD authenticates on `/device/ws` and that the dedicated MCP paths require their respective audiences.
 
 ## 4.3 Switch DEVICE_AUTH and redeploy (completed)
 

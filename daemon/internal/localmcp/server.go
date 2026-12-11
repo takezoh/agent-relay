@@ -30,7 +30,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/takezoh/agent-relay/daemon/internal/wire"
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/protocol"
 )
 
@@ -44,7 +44,7 @@ const LoopbackHost = "127.0.0.1"
 // MaxBodyBytes bounds one MCP request body.
 const MaxBodyBytes = 1 << 20
 
-// CallFunc runs one router operation for an Agent (relay.Caller.Call).
+// CallFunc runs one router operation for an Agent (host.Caller.Call).
 type CallFunc func(ctx context.Context, agentID, op string, args json.RawMessage) (json.RawMessage, error)
 
 // Options configures the server.
@@ -164,7 +164,7 @@ func (s *Server) serverFor(agentID string) *mcp.Server {
 			// Checked per call: an admitted bot completes the handshake (Orca's
 			// registration probe), but only a declared Agent acts on the router.
 			if !s.opts.Tokens.Declared(agentID) {
-				return errorResult(&wire.CallError{Code: "agent_not_declared",
+				return errorResult(&contract.CallError{Code: "agent_not_declared",
 					Message: "This bot is not declared to the relay yet (its tool registration has not finished); try again shortly.",
 					Status:  403}), nil
 			}
@@ -180,15 +180,15 @@ func (s *Server) relay(ctx context.Context, agentID, op string, args json.RawMes
 	call := s.call
 	s.mu.RUnlock()
 	if call == nil {
-		return errorResult(&wire.CallError{Code: "relay_not_connected", Message: "The daemon is not connected to the relay yet; try again shortly.", Status: 503})
+		return errorResult(&contract.CallError{Code: "relay_not_connected", Message: "The daemon is not connected to the relay yet; try again shortly.", Status: 503})
 	}
 	result, err := call(ctx, agentID, op, args)
 	if err != nil {
-		var refused *wire.CallError
+		var refused *contract.CallError
 		if errors.As(err, &refused) {
 			return errorResult(refused)
 		}
-		return errorResult(&wire.CallError{Code: "relay_unavailable", Message: err.Error(), Status: 503})
+		return errorResult(&contract.CallError{Code: "relay_unavailable", Message: err.Error(), Status: 503})
 	}
 	if op == "begin_transfer" || op == "transfer_status" {
 		origin, _ := ctx.Value(transferOriginKey{}).(string)
@@ -203,7 +203,7 @@ func (s *Server) relay(ctx context.Context, agentID, op string, args json.RawMes
 	}
 }
 
-func errorResult(err *wire.CallError) *mcp.CallToolResult {
+func errorResult(err *contract.CallError) *mcp.CallToolResult {
 	raw, _ := json.Marshal(map[string]any{"error": err})
 	return &mcp.CallToolResult{
 		IsError:           true,

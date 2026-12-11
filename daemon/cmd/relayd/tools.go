@@ -5,10 +5,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/device"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/wire"
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 )
 
 // toolRegistrar decides which bots the daemon declares as Agents, and makes
@@ -67,7 +67,7 @@ func newToolRegistrar(ensure func(context.Context, orca.Bot, func(host string) s
 
 // Declare returns the Agents to declare for this bot list and makes exactly
 // their tokens valid.
-func (r *toolRegistrar) Declare(ctx context.Context, bots []orca.Bot) []wire.Agent {
+func (r *toolRegistrar) Declare(ctx context.Context, bots []orca.Bot) []contract.Agent {
 	usable := make([]orca.Bot, 0, len(bots))
 	ids := make([]string, 0, len(bots))
 	for _, bot := range bots {
@@ -81,7 +81,7 @@ func (r *toolRegistrar) Declare(ctx context.Context, bots []orca.Bot) []wire.Age
 		r.logf("warning: agent tokens could not be saved: %v; no bot is declared until they can", err)
 		r.tokens.Admit(nil)
 		r.tokens.SetActive(nil)
-		return []wire.Agent{}
+		return []contract.Agent{}
 	}
 	// The registration probes the URL (Orca's `bot tools add` sends an MCP
 	// initialize first), so every bot of the snapshot must answer the handshake
@@ -106,7 +106,7 @@ func (r *toolRegistrar) Declare(ctx context.Context, bots []orca.Bot) []wire.Age
 		active = append(active, bot.ID)
 	}
 	r.tokens.SetActive(active)
-	return device.Agents(declared)
+	return agents.Agents(declared)
 }
 
 func (r *toolRegistrar) registerAll(ctx context.Context, bots []orca.Bot) []orca.Bot {

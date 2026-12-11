@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/relay/fake"
-	"github.com/takezoh/agent-relay/daemon/internal/wire"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host/fake"
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 )
 
 const qaBotID = "00000000-0000-4000-8000-000000000002"
@@ -39,7 +39,7 @@ func registrarFor(o *fake.Orca, logs *[]string) (*toolRegistrar, *localmcp.Token
 	}, toolURLFor(tokens), tokens, "agent_relay", true, logf), tokens
 }
 
-func agentIDs(agents []wire.Agent) []string {
+func agentIDs(agents []contract.Agent) []string {
 	out := make([]string, 0, len(agents))
 	for _, agent := range agents {
 		out = append(out, agent.AgentID)
@@ -215,7 +215,7 @@ func TestDeclareRegistersAVMBotThroughMCPStdio(t *testing.T) {
 	o := fake.NewOrca("")
 	o.ProbeTools = true // orcad probes URL sources only
 	bots := []orca.Bot{{ID: fake.DeveloperBotID, Name: "Developer"}}
-	register := func(tokens *localmcp.Tokens) []wire.Agent {
+	register := func(tokens *localmcp.Tokens) []contract.Agent {
 		cli := o.CLI()
 		reg := newToolRegistrar(func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error {
 			return cli.EnsureTool(ctx, bot.Name, orca.StdioToolSource(relaydInVM, urlFor("host.docker.internal")))

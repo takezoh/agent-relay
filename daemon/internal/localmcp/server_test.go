@@ -15,7 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/takezoh/agent-relay/daemon/internal/wire"
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/protocol"
 )
 
@@ -163,7 +163,7 @@ func TestABridgeFromASandboxVMIsServedDespiteItsHostHeader(t *testing.T) {
 
 func TestRouterRefusalsAreToolErrors(t *testing.T) {
 	_, tokens, ts := newTestServer(t, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
-		return nil, &wire.CallError{Code: "device_unreachable", Message: "gone", Status: 404}
+		return nil, &contract.CallError{Code: "device_unreachable", Message: "gone", Status: 404}
 	})
 	session := connect(t, endpointFor(t, ts, tokens, botA))
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{

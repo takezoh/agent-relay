@@ -22,7 +22,7 @@ export const deviceIdFor = (clientId = TEST_CLIENT_ID, host?: string): string =>
 
 /** Call the Worker's exported fetch directly with a test-specific env. */
 export async function fetchAs(path: string, init: RequestInit, envOverrides: Partial<RelayEnv>): Promise<Response> {
-  const worker = (await import("../src/index.js")).default;
+  const worker = (await import("../src/edge/index.js")).default;
   return worker.fetch(new Request(`${ORIGIN}${path}`, init), { ...env, ...envOverrides } as RelayEnv, createExecutionContext());
 }
 

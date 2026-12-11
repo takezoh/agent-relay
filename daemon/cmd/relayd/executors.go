@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
 	"github.com/takezoh/agent-relay/daemon/internal/fleet"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"

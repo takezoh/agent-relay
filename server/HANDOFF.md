@@ -4,7 +4,7 @@ Each handoff accepts one final batch of named text or binary entries. Anyone hol
 
 ## Use a handoff
 
-1. Call `allocate_handoff` with `expires_in_seconds` from Muse, Duet, Dots, an authenticated generic MCP client, or the ToolSmith `agent_relay_handoff` connector. The tool returns `id`, `expires_at`, `write_url` and `read_url`.
+1. Call `allocate_handoff` with `expires_in_seconds` from Muse, Duet, Dots, or the ToolSmith `agent_relay_handoff` connector. The tool returns `id`, `expires_at`, `write_url` and `read_url`.
 2. Share the write link only with the intended submitter. Treat it as a credential and keep it out of logs. Share the read link with the relay owner.
 3. Open the write page, add named text or file entries, and submit the whole batch. The page removes the URL fragment after loading and keeps it in memory for retry. After a refresh, reopen the original link. The relay owner signs in to display text or download files from the read page.
 4. Call get_handoff_status with the ID from the same authenticated identity and logical Agent that allocated it. The response contains pending, submitted or expired. It can return unavailable after metadata cleanup. Status exposes submission state and polling can reveal submission timing.
@@ -24,7 +24,7 @@ The batch limit is 1 MiB of JSON, 1–32 entries and at most 128 UTF-16 code uni
 
 The Windows `cf` deployment uses `server/cloudflare.config.ts`. Test bindings point to local workerd.
 
-- Use an exact HTTPS origin in HANDOFF_ORIGIN. Set ACCESS_AUD_HUMAN to the audience of the human Access application covering /handoff/read/* on that origin. Keep the existing generic MCP, device, Muse, Duet and Dots audiences distinct from it. Device approvals are served by the separate [Agent Auth](https://github.com/takezoh/agent-auth) Worker and have their own origin, audience and rollback. Keep the write paths and static handoff assets accessible to unauthenticated browsers. Confirm that aliases or alternate hosts cannot serve handoffs.
+- Use an exact HTTPS origin in HANDOFF_ORIGIN. Set ACCESS_AUD_HUMAN to the audience of the human Access application covering /handoff/read/* on that origin. Keep the device, Muse, Duet and Dots audiences distinct from it. Device approvals are served by the separate [Agent Auth](https://github.com/takezoh/agent-auth) Worker and have their own origin, audience and rollback. Keep the write paths and static handoff assets accessible to unauthenticated browsers. Confirm that aliases or alternate hosts cannot serve handoffs.
 - Limit the human Access application to the sole owner. The Worker verifies the issuer, signature, expiry, exclusive application audience and human identity. Keep human credentials out of MCP clients. Legacy allocations retain their original stored subject restriction until expiry.
 - In production, use `--mode handoffs-toolsmith` and register the ToolSmith stdio connector backed by its dedicated Service Token. The Worker reserves that credential for the two Handoff tools at `/device/handoff/mcp`. It denies the credential on the shared WebSocket route. See the production record for the compatible recovery mode.
 - Retain the SQLite Durable Object binding `HANDOFFS` and the dedicated private R2 binding `HANDOFF_BUCKET`. Keep public bucket access, R2 public URLs, custom bucket domains and presigned read URLs disabled.

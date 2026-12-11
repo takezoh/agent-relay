@@ -1,24 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { healthBody, matchRoute, normalisePath } from "../src/routing.js";
+import { healthBody, matchRoute, normalisePath } from "../src/edge/routing.js";
 
 describe("http routing", () => {
   it("matches the health, device and MCP routes", () => {
     expect(matchRoute({ method: "GET", path: "/healthz" })).toEqual({ kind: "health" });
     expect(matchRoute({ method: "GET", path: "/device/ws" })).toEqual({ kind: "device-ws" });
-    expect(matchRoute({ method: "POST", path: "/mcp/e2e" })).toEqual({ kind: "mcp", agentId: "e2e" });
     expect(matchRoute({ method: "POST", path: "/muse/mcp/" })).toEqual({ kind: "dedicated-mcp", device: "muse" });
   });
 
-  it("names no agent for a bare /mcp and refuses a malformed agent path", () => {
-    for (const [path, code] of [
-      ["/mcp", "agent_required"],
-      ["/mcp/", "agent_required"],
-      ["/mcp/Muse", "invalid_agent_path"],
-      ["/mcp/a/b", "invalid_agent_path"],
-      ["/mcp/-x", "invalid_agent_path"],
-    ] as const) {
-      expect(matchRoute({ method: "POST", path }), path).toMatchObject({ kind: "error", status: 404, code });
+  it("retires the generic /mcp route", () => {
+    for (const path of ["/mcp", "/mcp/", "/mcp/Muse", "/mcp/a/b", "/mcp/e2e"]) {
+      expect(matchRoute({ method: "POST", path }), path).toMatchObject({ kind: "error", status: 404, code: "not_found" });
     }
   });
 

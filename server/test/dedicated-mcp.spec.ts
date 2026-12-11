@@ -1,6 +1,6 @@
 import { env, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { sha256 } from "../src/remote-mcp/dots.js";
+import { sha256 } from "../src/devices/dots/index.js";
 import { authHeaders, BOT_DEVELOPER, connectDevice, fetchAs, okResult, ORIGIN, routerStub, sayHello, TEST_CLIENT_ID } from "./helpers.js";
 
 const MUSE = "cf:remote-mcp/muse";
@@ -115,8 +115,14 @@ it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppress
     }));
     expect(replay.idempotent_replay).toBe(true);
     for (const [messageId, createdAt] of [[id, new Date().toISOString()], ["msg_111111111111", "2001-01-01T00:00:00.000Z"]]) {
-      const response = await muse.fetch("https://device.internal/unread-request", {
-        method: "POST", body: JSON.stringify({ id: messageId, createdAt, number: "0123456789abcdef" }),
+      const response = await muse.fetch("https://device.internal/on-stored", {
+        method: "POST",
+        body: JSON.stringify({
+          id, createdAt,
+          body: messageId === id
+            ? JSON.stringify({ operation: "count_unread_and_reply", request_number: "0123456789abcdef" })
+            : "not a request",
+        }),
       });
       expect(response.status).toBe(204);
     }

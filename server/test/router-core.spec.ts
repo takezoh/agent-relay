@@ -10,15 +10,15 @@
 
 import { describe, expect, it } from "vitest";
 
-import { readSettings, settingsProblems } from "../src/config.js";
-import { formatAgentRef, parseAgentRef } from "../src/router/core/address.js";
+import { readSettings, settingsProblems } from "../src/edge/config.js";
+import { formatAgentRef, parseAgentRef } from "../src/contract/agent.js";
 import {
   clampObservedAt,
   isReachable,
   reachableUntil,
   snapshotStaleness,
   unreachableDeviceIds,
-} from "../src/router/core/directory.js";
+} from "../src/router/domain/directory.js";
 import {
   createMessage,
   decideIdempotency,
@@ -30,15 +30,15 @@ import {
   retentionCutoff,
   validateSendInput,
   type MessageRecord,
-} from "../src/router/core/messaging.js";
-import { resyncTargets, notifyOnStore } from "../src/router/core/notify.js";
+} from "../src/router/domain/messaging.js";
+import { resyncTargets, notifyOnStore } from "../src/router/domain/notify.js";
 import {
   checkAcknowledge,
   checkCaller,
   checkReplyTo,
   resolveTo,
   visibleMessage,
-} from "../src/router/core/policy.js";
+} from "../src/router/domain/policy.js";
 
 const SEVEN_DAYS = 7 * 24 * 60 * 60;
 const T0 = "2026-12-01T00:00:00.000Z";

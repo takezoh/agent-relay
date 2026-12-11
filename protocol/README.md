@@ -4,9 +4,9 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 
 | Implementation | Location |
 |---|---|
-| Router (TypeScript) | `server/src/wire.ts`, `server/src/router/` |
-| Remote MCP device (TypeScript) | `server/src/wire.ts`, `server/src/remote-mcp/` |
-| Daemon (Go) | `daemon/internal/wire/` |
+| Router (TypeScript) | `server/src/contract/frames.ts`, `server/src/router/` |
+| MCP devices (TypeScript) | `server/src/contract/frames.ts`, `server/src/devices/`, `server/src/mounts/mcp/` |
+| Daemon (Go) | `daemon/internal/contract/` |
 | Embedded contract for Go | `protocol/protocol.go` (`version`, `tools.json`) |
 
 ## Model
@@ -105,9 +105,9 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 
 | Implementation | Location |
 |---|---|
-| Router (TypeScript) | `server/src/wire.ts`, `server/src/router/` |
-| Remote MCP device (TypeScript) | `server/src/wire.ts`, `server/src/remote-mcp/` |
-| Daemon (Go) | `daemon/internal/wire/` |
+| Router (TypeScript) | `server/src/contract/frames.ts`, `server/src/router/` |
+| MCP devices (TypeScript) | `server/src/contract/frames.ts`, `server/src/devices/`, `server/src/mounts/mcp/` |
+| Daemon (Go) | `daemon/internal/contract/` |
 | Embedded contract for Go | `protocol/protocol.go` (`version`, `tools.json`) |
 
 ## Model
@@ -226,7 +226,7 @@ Each recipient Agent has one read position: the highest `seq` it acknowledged. A
 | Suite | Assertion |
 |---|---|
 | `protocol/protocol_test.go` | Every fixture matches its schema; `tools.json` names equal the `agent_call` op enum; the version is 2. |
-| `daemon/internal/wire` | Frames the daemon produces match the schemas; fixtures round-trip through the Go types. |
+| `daemon/internal/contract` | Frames the daemon produces match the schemas; fixtures round-trip through the Go types. |
 | `server/test/wire.spec.ts` | Fixtures parse with the Worker's parsers and encode back unchanged; the version matches. |
 
 ```sh

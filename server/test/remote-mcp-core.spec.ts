@@ -1,6 +1,6 @@
 /**
- * The Remote MCP device's pure parts: the 7-day declaration rule, the agent
- * path, and the MCP JSON-RPC surface over a fake tool caller.
+ * The MCP device's pure parts: the 7-day declaration rule and the MCP
+ * JSON-RPC surface over a fake tool caller.
  */
 
 import { describe, expect, it } from "vitest";
@@ -12,10 +12,9 @@ import {
   isDeclared,
   nextExpiryAt,
   type AgentEntry,
-} from "../src/remote-mcp/core/agents.js";
-import { handleJsonRpc, parseJsonRpcBody, type ToolResult } from "../src/remote-mcp/core/jsonrpc.js";
-import { resolveAgentPath } from "../src/remote-mcp/core/path.js";
-import { TOOLS, errorToolResult, okToolResult, toolOp } from "../src/remote-mcp/core/relay.js";
+} from "../src/mounts/mcp/agents.js";
+import { handleJsonRpc, parseJsonRpcBody, type ToolResult } from "../src/adapters/mcp/jsonrpc.js";
+import { TOOLS, errorToolResult, okToolResult, toolOp } from "../src/adapters/mcp/relay.js";
 
 const SEVEN_DAYS = 7 * 24 * 60 * 60;
 const T0 = "2026-12-01T00:00:00.000Z";
@@ -49,14 +48,6 @@ describe("declaration (7 days, inclusive)", () => {
     expect(declarationChanged(["muse"], wanted)).toBe(false);
     expect(declarationChanged([], wanted)).toBe(true);
     expect(declarationChanged(["muse"], [])).toBe(true);
-  });
-});
-
-describe("agent path", () => {
-  it("takes the agent from /mcp/<agent_id> and refuses a bare /mcp", () => {
-    expect(resolveAgentPath("/mcp/e2e")).toEqual({ ok: true, agentId: "e2e" });
-    expect(resolveAgentPath("/mcp")).toMatchObject({ ok: false, code: "agent_required" });
-    expect(resolveAgentPath("/mcp/MUSE")).toMatchObject({ ok: false, code: "invalid_agent_path" });
   });
 });
 

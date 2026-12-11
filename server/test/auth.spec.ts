@@ -10,7 +10,7 @@ import {
   normaliseMode,
   readDeviceCredentials,
   readHeader,
-} from "../src/auth.js";
+} from "../src/edge/auth/index.js";
 
 const headers = (init: Record<string, string>) => new Headers(init);
 
@@ -235,24 +235,20 @@ describe("header helpers", () => {
     });
   });
 
-  it("needs both application AUDs before Access verification is usable", () => {
+  it("needs the team domain and the device audience before Access verification is usable", () => {
     const base = {
       ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
       ACCESS_AUD_DEVICE: "aud-device",
-      ACCESS_AUD_MCP: "aud-mcp",
     };
     expect(accessConfigFromEnv(base)).toEqual({
       teamDomain: "team.cloudflareaccess.com",
       device: "aud-device",
-      mcp: "aud-mcp",
     });
-    // Trims, and refuses a half-configured deployment either way round.
-    expect(accessConfigFromEnv({ ...base, ACCESS_AUD_MCP: "  " })).toBeUndefined();
     expect(accessConfigFromEnv({ ...base, ACCESS_AUD_DEVICE: "" })).toBeUndefined();
     expect(accessConfigFromEnv({ ...base, ACCESS_TEAM_DOMAIN: undefined })).toBeUndefined();
     expect(
       accessConfigFromEnv({ ...base, ACCESS_TEAM_DOMAIN: " team.cloudflareaccess.com " }),
-    ).toEqual({ teamDomain: "team.cloudflareaccess.com", device: "aud-device", mcp: "aud-mcp" });
+    ).toEqual({ teamDomain: "team.cloudflareaccess.com", device: "aud-device" });
   });
 });
 

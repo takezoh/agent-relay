@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
 
 // Target is one executor: the name the operator gave it and the adapter that
@@ -25,7 +25,7 @@ type Target struct {
 	ToolRelayd string
 }
 
-// Fleet is the side-effect layer. It implements relay.OrcaPort, so the engine
+// Fleet is the side-effect layer. It implements host.OrcaPort, so the engine
 // and the resolver use it exactly as they use one CLI.
 type Fleet struct {
 	targets []Target
@@ -118,7 +118,7 @@ func (f *Fleet) Refresh(ctx context.Context) (Table, error) {
 	return table, nil
 }
 
-// BotList implements relay.OrcaPort: the routed bots from a fresh read of every
+// BotList implements host.OrcaPort: the routed bots from a fresh read of every
 // executor.
 func (f *Fleet) BotList(ctx context.Context) ([]orca.Bot, error) {
 	table, err := f.Refresh(ctx)
@@ -128,7 +128,7 @@ func (f *Fleet) BotList(ctx context.Context) ([]orca.Bot, error) {
 	return table.Bots(), nil
 }
 
-// SendDetailed implements relay.OrcaPort. The send goes through the executor
+// SendDetailed implements host.OrcaPort. The send goes through the executor
 // that holds the bot directly, with the adapter's DirectOnly rule: no `--on`.
 // The route comes from the last read; a bot missing from it triggers one re-read.
 func (f *Fleet) SendDetailed(ctx context.Context, req orca.SendRequest) (orca.SendResult, error) {

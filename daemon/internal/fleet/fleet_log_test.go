@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
 
 // answerer answers `bot list` with a fixed result and nothing else.

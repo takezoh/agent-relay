@@ -16,7 +16,7 @@ import {
   parseToolList,
   resultTooLarge,
   validateCallInput,
-} from "../src/router/core/tools.js";
+} from "../src/contract/tools.js";
 
 const tool = (name: string, extra: Record<string, unknown> = {}) => ({
   name,

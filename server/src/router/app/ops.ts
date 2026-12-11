@@ -8,15 +8,15 @@
  * hooks (test/router-ops.spec.ts), without a Durable Object.
  */
 
-import type { Transfers } from "../transfers.js";
-import { formatAgentRef, isDeviceId, type AgentRef } from "../core/address.js";
+import type { Transfers } from "../worker/transfers.js";
+import { formatAgentRef, isDeviceId, type AgentRef } from "../../contract/agent.js";
 import {
   describeRefreshFailure,
   isReachable,
   reachableUntil,
   snapshotStaleness,
   type RefreshOutcome,
-} from "../core/directory.js";
+} from "../domain/directory.js";
 import {
   createMessage,
   decideIdempotency,
@@ -28,13 +28,13 @@ import {
   retentionCutoff,
   validateSendInput,
   type Failure,
-} from "../core/messaging.js";
-import { notifyOnStore } from "../core/notify.js";
-import { deviceFailure, findTool, resultTooLarge, validateCallInput } from "../core/tools.js";
-import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../core/policy.js";
-import type { Principal } from "../core/principal.js";
-import type { AgentOp, CallError, HandoffOp } from "../../wire.js";
-import type { DeviceRow, StorePort } from "../store.js";
+} from "../domain/messaging.js";
+import { notifyOnStore } from "../domain/notify.js";
+import { deviceFailure, findTool, resultTooLarge, validateCallInput } from "../../contract/tools.js";
+import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../domain/policy.js";
+import type { Principal } from "../client.js";
+import type { AgentOp, CallError, HandoffOp } from "../../contract/frames.js";
+import type { DeviceRow, StorePort } from "../ports/store.js";
 
 export const DEFAULT_LIST_LIMIT = 20;
 export const MAX_LIST_LIMIT = 100;
@@ -59,7 +59,7 @@ export interface OpContext {
   refreshAgents(deviceId: string): Promise<RefreshOutcome>;
   /** Fire-and-forget `notify` to a connected device. */
   notify(deviceId: string, agentId: string): void;
-  museStored?(id: string, createdAt: string, body: string): void;
+  onStored?(to: { device_id: string; agent_id: string }, id: string, createdAt: string, body: string): void;
   newMessageId(): string;
   handoff?(op: HandoffOp, args: Record<string, unknown>): Promise<OpResult>;
   /**
@@ -282,9 +282,10 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   const stored = requestedIds.length && ctx.transfers ? ctx.transfers.transaction(insert) : insert();
   if (!stored.inserted) return replay() ?? fail(failure("idempotency_conflict","Message already exists.",409));
 
-  if (input.to.device_id === "cf:remote-mcp" && input.to.agent_id === "muse" && record.kind === "message" &&
+  // Any MCP device may want to react to a stored message; the device decides.
+  if (input.to.device_id.startsWith("cf:") && record.kind === "message" &&
       !input.reply_to && input.subject === undefined && requestedIds.length === 0) {
-    ctx.museStored?.(record.id, record.created_at, record.body);
+    ctx.onStored?.(input.to, record.id, record.created_at, record.body);
   }
   if (notifyOnStore({ recipientConnected: ctx.isConnected(input.to.device_id), recipientDeclared: true })) {
     ctx.notify(input.to.device_id, input.to.agent_id);

@@ -4,11 +4,11 @@
  * read model: one read position (highest acknowledged seq) per recipient Agent.
  */
 
-import type { AgentRef } from "../src/router/core/address.js";
-import type { MessageRecord } from "../src/router/core/messaging.js";
-import type { ToolDefinition } from "../src/router/core/tools.js";
-import type { AgentRow, DeviceRow, DeviceToolsRow, MessagePage, MessageQuery, StorePort } from "../src/router/store.js";
-import type { AgentDecl } from "../src/wire.js";
+import type { AgentRef } from "../src/contract/agent.js";
+import type { MessageRecord } from "../src/router/domain/messaging.js";
+import type { ToolDefinition } from "../src/contract/tools.js";
+import type { AgentRow, DeviceRow, DeviceToolsRow, MessagePage, MessageQuery, StorePort } from "../src/router/ports/store.js";
+import type { AgentDecl } from "../src/contract/frames.js";
 
 export class MemoryStore implements StorePort {
   readonly devices = new Map<string, DeviceRow>();

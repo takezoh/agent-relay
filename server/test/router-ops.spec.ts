@@ -7,9 +7,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { runOp, type OpContext, type OpResult } from "../src/router/app/ops.js";
-import { principalOf } from "../src/router/core/principal.js";
-import type { RefreshOutcome } from "../src/router/core/directory.js";
-import type { AgentOp } from "../src/wire.js";
+import type { RefreshOutcome } from "../src/router/domain/directory.js";
+import type { AgentOp } from "../src/contract/frames.js";
 import { MemoryStore } from "./fake-store.js";
 
 const SEVEN_DAYS = 7 * 24 * 60 * 60;
@@ -46,7 +45,7 @@ function harness(): Harness {
       const ctx: OpContext = {
         store: h.store,
         caller,
-        principal: principalOf(caller.device_id),
+        principal: "machine",
         now: h.now,
         settings: { deviceGraceSeconds: 600, retentionSeconds: SEVEN_DAYS, agentsStaleSeconds: 900 },
         isConnected: (deviceId) => h.connected.has(deviceId),

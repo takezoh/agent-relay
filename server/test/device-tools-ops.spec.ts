@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 
 import { runOp, type OpContext, type OpResult, type ToolCallOutcome, type ToolCallRequest } from "../src/router/app/ops.js";
-import type { AgentOp } from "../src/wire.js";
+import type { AgentOp } from "../src/contract/frames.js";
 import { MemoryStore } from "./fake-store.js";
 
 const T0 = "2026-12-01T00:00:00.000Z";

@@ -30,7 +30,7 @@ import {
   encodeFrame,
   parseDeviceFrame,
   parseRouterFrame,
-} from "../src/wire.js";
+} from "../src/contract/frames.js";
 
 describe("protocol version", () => {
   it("matches protocol/version", () => {

@@ -4,7 +4,7 @@
  */
 
 import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
-import { SCHEMA } from "../src/router/store.js";
+import { SCHEMA } from "../src/router/worker/store.js";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {

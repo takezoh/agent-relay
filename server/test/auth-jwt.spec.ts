@@ -5,7 +5,7 @@ import {
   clearAccessJwksCache,
   createAccessJwtVerifier,
   parseAccessJwt,
-} from "../src/access-jwt.js";
+} from "../src/edge/auth/access-jwt.js";
 import { reset } from "cloudflare:test";
 import { fetchAs, openDeviceSocket, sayHello } from "./helpers.js";
 
@@ -251,12 +251,13 @@ describe("worker boundary with Access JWT", () => {
   const MCP_AUD = "aud-mcp";
   const DEVICE_AUD = "aud-device";
   // Both AUDs are required: /device/ws trusts the Service Token application,
-  // /mcp/<agent> the owner-login one.
+  // /<device>/mcp the owner-login one.
   const accessEnv = {
     DEVICE_AUTH: "access-jwt" as const,
     ACCESS_TEAM_DOMAIN: TEAM,
     ACCESS_AUD_DEVICE: DEVICE_AUD,
-    ACCESS_AUD_MCP: MCP_AUD,
+    ACCESS_AUD_MCP: "aud-mcp-legacy",
+    ACCESS_AUD_MUSE: MCP_AUD,
   };
 
   /** A GET without the upgrade header: past auth the Worker answers 426. */
@@ -308,7 +309,7 @@ describe("worker boundary with Access JWT", () => {
     expect(denied.status).toBe(403);
   });
 
-  it("refuses every request until both AUDs and the team domain are set", async () => {
+  it("refuses every request until the team domain and device AUD are set", async () => {
     mockJwks([primary.jwk]);
     const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
     const envWithout = {
@@ -319,7 +320,6 @@ describe("worker boundary with Access JWT", () => {
     };
     for (const overrides of [
       envWithout,
-      { ...envWithout, ACCESS_AUD_DEVICE: DEVICE_AUD },
       { ...accessEnv, ACCESS_TEAM_DOMAIN: "" },
     ]) {
       const response = await fetchAs("/device/ws", deviceRequest({ "cf-access-jwt-assertion": deviceJwt }), overrides);
@@ -346,7 +346,8 @@ describe("Remote MCP route with Access JWT", () => {
     DEVICE_AUTH: "access-jwt" as const,
     ACCESS_TEAM_DOMAIN: TEAM,
     ACCESS_AUD_DEVICE: DEVICE_AUD,
-    ACCESS_AUD_MCP: MCP_AUD,
+    ACCESS_AUD_MCP: "aud-mcp-legacy",
+    ACCESS_AUD_MUSE: MCP_AUD,
   };
   const initialize = (headers: Record<string, string>) =>
     ({
@@ -355,23 +356,23 @@ describe("Remote MCP route with Access JWT", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
     }) satisfies RequestInit;
 
-  it("accepts an owner JWT for the MCP application on /mcp/<agent_id>", async () => {
+  it("accepts an owner JWT for a device MCP application", async () => {
     mockJwks([primary.jwk]);
     const jwt = await signToken(primary, claimsAt({ aud: [MCP_AUD], common_name: undefined, email: "owner@example.test" }));
-    const response = await fetchAs("/mcp/e2e", initialize({ "cf-access-jwt-assertion": jwt }), accessEnv);
+    const response = await fetchAs("/muse/mcp", initialize({ "cf-access-jwt-assertion": jwt }), accessEnv);
     expect(response.status).toBe(200);
     expect(((await response.json()) as { result: { serverInfo: { name: string } } }).result.serverInfo.name).toBe(
       "agent-relay",
     );
   });
 
-  it("refuses the device application's JWT and a missing one on /mcp/<agent_id>", async () => {
+  it("refuses the device application's JWT and a missing one on a device MCP route", async () => {
     mockJwks([primary.jwk]);
     const deviceJwt = await signToken(primary, claimsAt({ aud: [DEVICE_AUD] }));
-    const wrong = await fetchAs("/mcp/e2e", initialize({ "cf-access-jwt-assertion": deviceJwt }), accessEnv);
+    const wrong = await fetchAs("/muse/mcp", initialize({ "cf-access-jwt-assertion": deviceJwt }), accessEnv);
     expect(wrong.status).toBe(403);
     expect(((await wrong.json()) as { error: { code: string } }).error.code).toBe("invalid_access_jwt");
-    const missing = await fetchAs("/mcp/e2e", initialize({}), accessEnv);
+    const missing = await fetchAs("/muse/mcp", initialize({}), accessEnv);
     expect(missing.status).toBe(401);
   });
 
@@ -385,7 +386,7 @@ describe("Remote MCP route with Access JWT", () => {
       DOTS_ACCESS_SUBJECTS: "allowed-owner",
     };
     for (const [path, audience] of [
-      ["/muse/mcp", "aud-muse"], ["/duet/mcp", "aud-duet"], ["/dots/mcp", "aud-dots"], ["/mcp/e2e", MCP_AUD],
+      ["/muse/mcp", "aud-muse"], ["/duet/mcp", "aud-duet"], ["/dots/mcp", "aud-dots"],
     ] as const) {
       const jwt = await signToken(primary, claimsAt({ aud: [audience], sub: "allowed-owner" }));
       const init = initialize({ "cf-access-jwt-assertion": jwt, "x-relay-mcp-owner": "spoofed-owner" });

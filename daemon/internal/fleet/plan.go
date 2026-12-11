@@ -4,7 +4,7 @@
 // The split is deliberate. Plan is pure: it takes each executor's bot list and
 // returns the routing table. Fleet is the side-effect layer: it runs
 // `orca bot list --json` on every executor and hands the send to the one that
-// holds the bot directly. The daemon's relay code sees only the relay.OrcaPort
+// holds the bot directly. The daemon's relay code sees only the host.OrcaPort
 // interface, so Fleet replaces the single Orca CLI without touching the engine.
 package fleet
 
@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
 
 // Listing is one executor's answer to `orca bot list --json`. Err is set when

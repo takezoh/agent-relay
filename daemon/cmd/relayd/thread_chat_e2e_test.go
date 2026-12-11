@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/takezoh/agent-relay/adapters/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/fleet"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/relay/fake"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host/fake"
 	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 )
 
