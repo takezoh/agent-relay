@@ -4,6 +4,16 @@
 // requests) with nothing configured. See README "Predeployment checklist".
 
 interface RelayEnv {
+  readonly DEVICE_APPROVALS?: DurableObjectNamespace;
+  readonly ACCESS_APPROVAL_CLIENT_ID?: string;
+  readonly HANDOFFS?: DurableObjectNamespace;
+  readonly HANDOFF_BUCKET?: R2Bucket;
+  readonly HANDOFF_ENABLED?: string;
+  readonly HANDOFF_ORIGIN?: string;
+  readonly HANDOFF_LOCAL_AGENT?: string;
+  readonly HANDOFF_TOOLSMITH_CLIENT_ID?: string;
+  readonly HANDOFF_TOOLSMITH_AGENT?: string;
+  readonly ACCESS_AUD_HUMAN?: string;
   readonly RELAY_BLOBS: R2Bucket;
   readonly RELAY_PUBLIC_ORIGIN: string;
   /** The MessageRouter Durable Object (one instance, "router"). */

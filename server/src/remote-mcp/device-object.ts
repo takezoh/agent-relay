@@ -19,10 +19,13 @@
 
 import { DurableObject } from "cloudflare:workers";
 
+import { handoffConfig } from "../handoff/http.js";
+import { runHandoff, MCP_SUBJECT_HEADER } from "../handoff/mcp.js";
+import { SUBJECT } from "../handoff/batch.js";
 import { readSettings, type RelaySettings } from "../config.js";
 import { DEVICE_HEADER, ROUTER_NAME } from "../router/durable-object.js";
 import { callerWaitSeconds } from "../router/core/tools.js";
-import { encodeFrame, parseRouterFrame, PROTOCOL_VERSION, type DeviceFrame, type RouterFrame } from "../wire.js";
+import { encodeFrame, isHandoffOp, parseRouterFrame, PROTOCOL_VERSION, type DeviceFrame, type RouterFrame } from "../wire.js";
 import { declarationChanged, declaredAgents, nextExpiryAt, type AgentEntry } from "./core/agents.js";
 import {
   handleJsonRpc,
@@ -32,7 +35,7 @@ import {
   type ToolResult,
 } from "./core/jsonrpc.js";
 import { isMcpAgentId } from "./core/path.js";
-import { errorToolResult, okToolResult, toolOp, TOOLS } from "./core/relay.js";
+import { errorToolResult, okToolResult, toolOp, TOOLS, HANDOFF_TOOLS } from "./core/relay.js";
 import { DotsEvents, DOTS_SCHEMA } from "./dots.js";
 import { museMail, MUSE_SCHEMA } from "./muse.js";
 
@@ -118,9 +121,18 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     const parsed = parseJsonRpcBody(body);
     if (!parsed.ok) return json(parsed.response, 200, mcpHeaders());
     const dots = this.dots;
+    const handoff = handoffConfig(this.env);
+    const subject = request.headers.get(MCP_SUBJECT_HEADER);
     const response = await handleJsonRpc(parsed.message, {
-      tools: TOOLS,
-      callTool: (name, args) => this.callTool(agentId, name, args),
+      tools: handoff && subject && SUBJECT.test(subject) ? [...TOOLS, ...HANDOFF_TOOLS] : TOOLS,
+      callTool: async (tool, args) => {
+        if (!isHandoffOp(tool)) return this.callTool(agentId, tool, args);
+        if (!handoff || !subject) {
+          return errorToolResult({ code: "handoff_unavailable", message: "Handoff is unavailable for this caller.", status: 403 });
+        }
+        const result = await runHandoff(handoff, { kind: "remote", subject, device: name, agent: agentId }, tool, args);
+        return result.ok ? okToolResult(result.result) : errorToolResult(result.error);
+      },
       ...(dots ? { events: (method, params, id) => dots.handle(method, params, id) } : {}),
     });
     if (this.dots) await this.scheduleAlarm(new Date().toISOString());

@@ -32,7 +32,7 @@ import {
 import { notifyOnStore } from "../core/notify.js";
 import { deviceFailure, findTool, resultTooLarge, validateCallInput } from "../core/tools.js";
 import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../core/policy.js";
-import type { AgentOp, CallError } from "../../wire.js";
+import type { AgentOp, CallError, HandoffOp } from "../../wire.js";
 import type { DeviceRow, StorePort } from "../store.js";
 
 export const DEFAULT_LIST_LIMIT = 20;
@@ -57,6 +57,7 @@ export interface OpContext {
   /** Fire-and-forget `notify` to a connected device. */
   notify(deviceId: string, agentId: string): void;
   newMessageId(): string;
+  handoff?(op: HandoffOp, args: Record<string, unknown>): Promise<OpResult>;
   /**
    * Send `tool_call` to a connected device and wait for its `tool_result`, at
    * most `timeoutMs`. The pending call lives in memory only.
@@ -103,6 +104,10 @@ export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpC
   if (!caller.ok) return fail(caller);
 
   switch (op) {
+    case "allocate_handoff":
+    case "get_handoff_status":
+      return ctx.handoff ? await ctx.handoff(op, args) :
+        fail(failure("handoff_unavailable", "Handoff is unavailable for this caller.", 403));
     case "begin_transfer":
     case "transfer_status":
     case "complete_transfer":

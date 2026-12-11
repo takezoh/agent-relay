@@ -78,7 +78,7 @@ describe("MCP endpoint", () => {
     expect(init.status).toBe(200);
     expect(init.body.result).toMatchObject({ serverInfo: { name: "agent-relay" } });
     const tools = await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 2, method: "tools/list" });
-    expect((tools.body.result as { tools: unknown }).tools).toEqual(toolsJson);
+    expect((tools.body.result as { tools: unknown }).tools).toEqual(toolsJson.filter(tool => tool.name !== "allocate_handoff" && tool.name !== "get_handoff_status"));
   });
 
   it("returns an agent-scoped upload URL and missing chunk indices through dedicated MCP", async () => {

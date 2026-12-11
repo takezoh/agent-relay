@@ -24,3 +24,7 @@ mcp-token.json
 
 # Editor / OS
 .DS_Store
+
+# Local Worker build and development state
+/server/.cloudflare/
+/server/.wrangler/

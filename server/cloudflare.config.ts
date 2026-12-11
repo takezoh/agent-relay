@@ -1,0 +1,86 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { bindings, defineConfig, exports as workerExports } from "cf/config";
+import { isAgentId } from "./src/router/core/address.ts";
+
+const worker = "agent-relay";
+
+export default defineConfig(({ mode, isPreview }) => {
+  const handoffsEnabled = (mode === "handoffs" || mode === "handoffs-toolsmith") && !isPreview;
+  const toolSmith = (mode === "handoffs-toolsmith" || mode === "handoffs-toolsmith-recovery") && !isPreview;
+  const approvalBindings = (mode === "approvals" || handoffsEnabled || toolSmith) && !isPreview ? toolSmithApprovalBindings() : {};
+  return {
+    worker: {
+      name: worker,
+      entrypoint: "src/index.ts",
+      compatibilityDate: "2026-08-22",
+      workersDev: false,
+      previewUrls: false,
+      domains: ["<relay-host>", "<relay-host>"],
+      exports: {
+        MessageRouter: workerExports.durableObject({ storage: "sqlite" }),
+        RemoteMcpDevice: workerExports.durableObject({ storage: "sqlite" }),
+        DeviceApproval: workerExports.durableObject({ storage: "sqlite" }),
+        Handoff: workerExports.durableObject({ storage: "sqlite" }),
+      },
+      env: {
+        RELAY_ROUTER: bindings.durableObject({ worker, exportName: "MessageRouter" }),
+        REMOTE_MCP: bindings.durableObject({ worker, exportName: "RemoteMcpDevice" }),
+        DEVICE_APPROVALS: bindings.durableObject({ worker, exportName: "DeviceApproval" }),
+        HANDOFFS: bindings.durableObject({ worker, exportName: "Handoff" }),
+        RELAY_BLOBS: bindings.r2({ name: "agent-relay-attachments" }),
+        RELAY_PUBLIC_ORIGIN: bindings.text("https://<relay-host>"),
+        HANDOFF_BUCKET: bindings.r2({ name: "agent-relay-handoffs" }),
+        MUSE_EMAIL: bindings.sendEmail(),
+        DEVICE_AUTH: bindings.text("access-jwt"),
+        RELAY_DEVICE_GRACE_SECONDS: bindings.text("600"),
+        RELAY_MESSAGE_RETENTION_SECONDS: bindings.text("604800"),
+        RELAY_AGENTS_STALE_SECONDS: bindings.text("900"),
+        RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS: bindings.text("5"),
+        RELAY_MCP_AGENT_IDLE_SECONDS: bindings.text("604800"),
+        ACCESS_AUD_DEVICE: bindings.secret(),
+        ACCESS_AUD_DOTS: bindings.secret(),
+        ACCESS_AUD_DUET: bindings.secret(),
+        ACCESS_AUD_MCP: bindings.secret(),
+        ACCESS_AUD_MUSE: bindings.secret(),
+        ACCESS_TEAM_DOMAIN: bindings.secret(),
+        DOTS_ACCESS_SUBJECTS: bindings.secret(),
+        RELAY_MCP_ADMINS: bindings.secret(),
+        RELAY_MCP_LIST_DEVICES_CLIENT_ID: bindings.secret(),
+        ...approvalBindings,
+        ...(handoffsEnabled ? { HANDOFF_ENABLED: bindings.text("true") } : {}),
+        ...(toolSmith ? toolSmithHandoffBindings() : {}),
+      },
+    },
+  };
+});
+
+function toolSmithHandoffBindings() {
+  const config = loadToolSmithConfig("handoff-transport.json");
+  if (typeof config.clientId !== "string" || !/^[a-f0-9]{32}\.access$/.test(config.clientId) ||
+      !isAgentId(config.agent)) {
+    throw new Error("Invalid ToolSmith Handoff identity");
+  }
+  return {
+    HANDOFF_TOOLSMITH_CLIENT_ID: bindings.text(config.clientId),
+    HANDOFF_TOOLSMITH_AGENT: bindings.text(config.agent),
+  };
+}
+
+function toolSmithApprovalBindings() {
+  const config = loadToolSmithConfig("approval-deploy.json");
+  if (!/^[a-f0-9]{32}\.access$/.test(config.clientId) || !/^[a-f0-9]{64}$/.test(config.audience)) {
+    throw new Error("Invalid ToolSmith approval Client ID or Access audience");
+  }
+  return {
+    ACCESS_APPROVAL_CLIENT_ID: bindings.text(config.clientId),
+    ACCESS_AUD_HUMAN: bindings.text(config.audience),
+    HANDOFF_ORIGIN: bindings.text("https://<relay-host>"),
+  };
+}
+
+function loadToolSmithConfig(file: string) {
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) throw new Error("The deployment mode requires the Windows ToolSmith configuration");
+  return JSON.parse(readFileSync(join(localAppData, "AgentRelay", "ToolSmith", file), "utf8"));
+}

@@ -21,6 +21,10 @@ const stdioBot = "c915bfa1-c423-4deb-96f3-3552d45f0222"
 // localMCP serves the real Local MCP handler with one declared bot and returns
 // the bot's endpoint and its token.
 func localMCP(t *testing.T, call localmcp.CallFunc) (endpoint, token string) {
+	return localMCPWithHandoff(t, call, "")
+}
+
+func localMCPWithHandoff(t *testing.T, call localmcp.CallFunc, handoffAgent string) (endpoint, token string) {
 	t.Helper()
 	tokens, err := localmcp.OpenTokens("")
 	if err != nil {
@@ -30,7 +34,7 @@ func localMCP(t *testing.T, call localmcp.CallFunc) (endpoint, token string) {
 		t.Fatal(err)
 	}
 	tokens.SetActive([]string{stdioBot})
-	server, err := localmcp.New(localmcp.Options{Addr: "127.0.0.1:0", Tokens: tokens})
+	server, err := localmcp.New(localmcp.Options{Addr: "127.0.0.1:0", Tokens: tokens, HandoffAgentID: handoffAgent})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +111,29 @@ func TestMCPStdioRelaysABotsCallsToTheLocalMCPServer(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("mcp-stdio did not end after the bot closed stdin")
+	}
+}
+
+func TestMCPStdioUsesTheDeclaredBotForHandoff(t *testing.T) {
+	type call struct{ agent, op string }
+	calls := make(chan call, 2)
+	endpoint, token := localMCPWithHandoff(t, func(_ context.Context, agentID, op string, _ json.RawMessage) (json.RawMessage, error) {
+		calls <- call{agentID, op}
+		return json.RawMessage(`{"state":"pending"}`), nil
+	}, stdioBot)
+	base := strings.TrimSuffix(endpoint, "/t/"+token+"/mcp")
+	session, _, _ := stdioSessionWith(t, []string{"--url", base + "/mcp", "--token-sha256", orca.TokenFingerprint(token)}, token)
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, op := range []string{"allocate_handoff", "get_handoff_status"} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: op})
+		if err != nil || result.IsError {
+			t.Fatalf("%s: %v, %v", op, result, err)
+		}
+		if got := <-calls; got != (call{stdioBot, op}) {
+			t.Fatalf("caller = %+v, want %s for %s", got, stdioBot, op)
+		}
 	}
 }
 

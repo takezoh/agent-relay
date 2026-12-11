@@ -63,6 +63,7 @@ func runCommand(args []string) error {
 	cf.add(fs)
 	sanitizeOrcaEnv := fs.Bool("sanitize-orca-env", false, "drop inherited Orca session variables from CLI calls")
 	dryRun := fs.Bool("dry-run", false, "log the Orca send instead of running it (nothing is handed over, so nothing is acknowledged)")
+	handoffAgent := fs.String("handoff-agent-id", "", "stable Orca Bot ID allowed to see handoff tools in Local MCP")
 	registerTools := fs.Bool("register-tools", true, "register the local MCP tool with every bot; only bots registered this way are declared (false declares every bot and leaves the tool URLs to you)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -114,13 +115,14 @@ func runCommand(args []string) error {
 		return err
 	}
 	mcpServer, err := localmcp.New(localmcp.Options{
-		RouterURL:  cfg.WorkerURL,
-		StateDir:   cfg.StateDir,
-		Addr:       cfg.MCPAddr,
-		Tokens:     tokens,
-		ServerName: normalizedToolName(cfg.ToolName),
-		Version:    Version,
-		Log:        logf,
+		RouterURL:      cfg.WorkerURL,
+		StateDir:       cfg.StateDir,
+		Addr:           cfg.MCPAddr,
+		HandoffAgentID: strings.TrimSpace(*handoffAgent),
+		Tokens:         tokens,
+		ServerName:     normalizedToolName(cfg.ToolName),
+		Version:        Version,
+		Log:            logf,
 	})
 	if err != nil {
 		return err

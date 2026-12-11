@@ -18,6 +18,7 @@ compatibility_date = "2026-08-22"
 # Token and the MCP path with an Access JWT; `*.workers.dev` would be a way
 # around Access, so the deploy must not create it (handoff §9 / C-10).
 workers_dev = false
+preview_urls = false
 
 # Keep the legacy hostname until existing clients have migrated.
 routes = [
@@ -45,6 +46,14 @@ new_sqlite_classes = ["MessageRouter"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["RemoteMcpDevice"]
+
+[[durable_objects.bindings]]
+name = "DEVICE_APPROVALS"
+class_name = "DeviceApproval"
+
+[[migrations]]
+tag = "v3-device-approval"
+new_sqlite_classes = ["DeviceApproval"]
 
 [[send_email]]
 name = "MUSE_EMAIL"
@@ -89,6 +98,8 @@ RELAY_MCP_AGENT_IDLE_SECONDS = "604800"
 #   DEVICE_AUTH_STUB_CLIENT_SECRET   (only when DEVICE_AUTH=stub)
 #   ACCESS_TEAM_DOMAIN               <team>.cloudflareaccess.com
 #   ACCESS_AUD_DEVICE                AUD of the app in front of /device/*
+#   ACCESS_AUD_HUMAN                 AUD of the human app covering /handoff/read/* and /approval/*
+#   ACCESS_APPROVAL_CLIENT_ID        Exact Cloudflare Access Client ID for ToolSmith
 #   ACCESS_AUD_MCP                   AUD of the app in front of /mcp
 #   ACCESS_AUD_MUSE                  AUD of the app in front of /muse/mcp
 #   ACCESS_AUD_DUET                  AUD of the app in front of /duet/mcp

@@ -49,7 +49,13 @@ func runMCPStdio(args []string, envToken string, stdin io.ReadCloser, stdout io.
 		return err
 	}
 	redact := mcpbridge.Redactor(token)
+	return relayMCPStdio(stdin, stdout, &mcp.StreamableClientTransport{
+		Endpoint:             u.String(),
+		DisableStandaloneSSE: true,
+	}, redact)
+}
 
+func relayMCPStdio(stdin io.ReadCloser, stdout io.WriteCloser, transport *mcp.StreamableClientTransport, redact func(string) string) error {
 	ctx, stop := signalContext()
 	defer stop()
 
@@ -57,12 +63,7 @@ func runMCPStdio(args []string, envToken string, stdin io.ReadCloser, stdout io.
 	if err != nil {
 		return fmt.Errorf("mcp-stdio: stdio: %s", redact(err.Error()))
 	}
-	server, err := (&mcp.StreamableClientTransport{
-		Endpoint: u.String(),
-		// The Local MCP server is stateless and sends nothing unasked, so there
-		// is no stream to hold open; every answer comes back on its POST.
-		DisableStandaloneSSE: true,
-	}).Connect(ctx)
+	server, err := transport.Connect(ctx)
 	if err != nil {
 		_ = client.Close()
 		return fmt.Errorf("mcp-stdio: %s", redact(err.Error()))

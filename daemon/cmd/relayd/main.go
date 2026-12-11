@@ -49,6 +49,8 @@ func run(args []string) error {
 		return doctorCommand(args[1:])
 	case "mcp-stdio":
 		return mcpStdioCommand(args[1:])
+	case "handoff-stdio":
+		return handoffStdioCommand(args[1:])
 	case "version", "--version", "-version":
 		fmt.Println(Version)
 		return nil
@@ -69,6 +71,7 @@ commands:
   inventory   print the bots from "orca bot list --json"
   doctor      check configuration and Orca CLI connectivity
   mcp-stdio   relay a bot's stdio MCP to the local MCP server (registered by run)
+  handoff-stdio  relay ToolSmith stdio to the dedicated Handoff MCP endpoint
   version     print the daemon version
 
 run "relayd <command> -h" for the flags of a command.

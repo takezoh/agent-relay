@@ -13,6 +13,12 @@ import { parseToolList, TOOL_NAME_PATTERN, type ToolDefinition } from "./router/
 export const PROTOCOL_VERSION = 2 as const;
 
 /** The agent_call ops; they are the tool names in protocol/tools.json. */
+export type HandoffOp = "allocate_handoff" | "get_handoff_status";
+
+export function isHandoffOp(op: string): op is HandoffOp {
+  return op === "allocate_handoff" || op === "get_handoff_status";
+}
+
 export const AGENT_OPS = [
   "list_agents",
   "send_message",
@@ -25,6 +31,8 @@ export const AGENT_OPS = [
   "transfer_status",
   "complete_transfer",
   "abort_transfer",
+  "allocate_handoff",
+  "get_handoff_status",
 ] as const;
 export type AgentOp = (typeof AGENT_OPS)[number];
 

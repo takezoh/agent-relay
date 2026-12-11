@@ -59,6 +59,8 @@ type Options struct {
 	ServerName string
 	// Version is reported in the MCP handshake.
 	Version string
+	// HandoffAgentID exposes handoff tools only to this token-authenticated Agent.
+	HandoffAgentID string
 	// Log receives lifecycle events.
 	Log func(format string, args ...any)
 }
@@ -150,6 +152,9 @@ func (s *Server) serverFor(agentID string) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: s.opts.ServerName, Version: s.opts.Version}, nil)
 	for _, tool := range s.tools {
 		op := tool.Name
+		if protocol.IsHandoffTool(op) && agentID != s.opts.HandoffAgentID {
+			continue
+		}
 		server.AddTool(&mcp.Tool{
 			Name:        tool.Name,
 			Title:       tool.Title,

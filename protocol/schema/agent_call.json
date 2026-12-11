@@ -17,7 +17,7 @@
       "pattern": "^[\\x21-\\x2e\\x30-\\x7e]{1,128}$"
     },
     "op": {
-      "enum": ["list_agents", "send_message", "list_messages", "get_message", "acknowledge", "get_device_tools", "call_device_tool", "begin_transfer", "transfer_status", "complete_transfer", "abort_transfer"],
+      "enum": ["list_agents", "send_message", "list_messages", "get_message", "acknowledge", "get_device_tools", "call_device_tool", "begin_transfer", "transfer_status", "complete_transfer", "abort_transfer", "allocate_handoff", "get_handoff_status"],
       "description": "The operation; the names and arguments are the tools in protocol/tools.json."
     },
     "args": { "type": "object" }

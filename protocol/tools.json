@@ -185,5 +185,29 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "allocate_handoff",
+    "title": "Allocate a handoff",
+    "description": "Create a write link, a read link for the relay owner, and an ID for checking submission status. Treat the write link as a secret.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "expires_in_seconds": { "type": "integer", "minimum": 1, "maximum": 604800 }
+      },
+      "required": ["expires_in_seconds"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_handoff_status",
+    "title": "Get handoff status",
+    "description": "Check whether a handoff you allocated is pending, submitted, expired, or unavailable.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "id": { "type": "string", "description": "ID returned by allocate_handoff." } },
+      "required": ["id"],
+      "additionalProperties": false
+    }
   }
 ]

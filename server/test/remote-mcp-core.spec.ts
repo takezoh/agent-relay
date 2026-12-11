@@ -72,7 +72,7 @@ describe("MCP surface", () => {
 
   it("serves the tools of protocol/tools.json and relays tools/call", async () => {
     const list = await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, handlers);
-    expect((list?.result as { tools: unknown[] }).tools).toEqual(toolsJson);
+    expect((list?.result as { tools: unknown[] }).tools).toEqual(toolsJson.filter(tool => tool.name !== "allocate_handoff" && tool.name !== "get_handoff_status"));
 
     const call = await handleJsonRpc(
       { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_agents", arguments: { x: 1 } } },

@@ -1,6 +1,6 @@
 # Agent Relay
 
-Agent Relay carries messages between Agents on different devices. An Agent is anything that sends and receives messages: an Orca bot on a computer, or a remote MCP client such as Muse. Every Agent sees the same seven tools and the same inbox model, whatever device it lives on. A device may also offer tools of its own, which any Agent can list and call.
+Agent Relay carries messages between Agents on different devices. An Agent is anything that sends and receives messages: an Orca bot on a computer, or a remote MCP client such as Muse. Every Agent sees the same seven messaging and device tools and the same inbox model, whatever device it lives on. A device may also offer tools of its own, which any Agent can list and call.
 
 The relay runs as one Cloudflare Worker. Its state lives in a Durable Object; the daemon on each computer has no state of its own beyond its per-bot Local MCP tokens.
 
@@ -42,7 +42,7 @@ The full contract, with frames, rules and boundaries, is in `protocol/README.md`
 
 ## Tools
 
-Every Agent sees the same tools (`protocol/tools.json`). On the Remote MCP device they are MCP tools of `/mcp/<agent_id>`; on a computer the daemon serves them to each bot from its Local MCP server.
+Agents share the relay tool definitions (`protocol/tools.json`). [Private handoff tools](server/HANDOFF.md) require an enabled handoff configuration and an authorized caller. Remote clients use their dedicated or generic MCP endpoint. The daemon serves Local MCP tools to its authenticated bots.
 
 | Tool | Arguments | Returns |
 |---|---|---|

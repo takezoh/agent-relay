@@ -24,6 +24,8 @@ import { Transfers, transferSchema } from "./transfers.js";
 import { TransferError } from "./core/transfers.js";
 import { DurableObject } from "cloudflare:workers";
 
+import { handoffConfig } from "../handoff/http.js";
+import { runHandoff } from "../handoff/mcp.js";
 import { readSettings, type RelaySettings } from "../config.js";
 import {
   encodeFrame,
@@ -33,7 +35,7 @@ import {
   type RouterFrame,
 } from "../wire.js";
 import { runOp, type ToolCallOutcome, type ToolCallRequest } from "./app/ops.js";
-import { isDeviceId } from "./core/address.js";
+import { formatAgentRef, isDeviceId } from "./core/address.js";
 import { clampObservedAt, unreachableDeviceIds, type RefreshOutcome } from "./core/directory.js";
 import { newMessageId, retentionCutoff } from "./core/messaging.js";
 import { resyncTargets } from "./core/notify.js";
@@ -226,10 +228,15 @@ export class MessageRouter extends DurableObject<Env> {
         return;
 
       case "agent_call": {
+        const caller = { device_id: deviceId, agent_id: frame.agent_id };
+        const handoff = deviceId.startsWith("ws:") && this.env.HANDOFF_LOCAL_AGENT === formatAgentRef(caller)
+          ? handoffConfig(this.env) : undefined;
         const result = await runOp(frame.op, frame.args, {
           store: this.store,
+          caller,
+          handoff: handoff ? (op, args) =>
+            runHandoff(handoff, { kind: "local", device: deviceId, agent: frame.agent_id }, op, args) : undefined,
           transfers: this.transfers,
-          caller: { device_id: deviceId, agent_id: frame.agent_id },
           now,
           settings,
           isConnected: (id) => this.openSockets(id).length > 0,

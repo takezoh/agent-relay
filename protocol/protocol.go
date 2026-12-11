@@ -50,6 +50,11 @@ func Tools() ([]Tool, error) {
 	return tools, nil
 }
 
+// IsHandoffTool identifies the router operations that require an explicit grant.
+func IsHandoffTool(name string) bool {
+	return name == "allocate_handoff" || name == "get_handoff_status"
+}
+
 // ToolNames lists the tool names in tools.json order; they are also the
 // agent_call ops.
 func ToolNames() []string {

@@ -170,3 +170,7 @@ Use `wrangler secret put` for the following.
 - SSE and server-initiated MCP notifications. MCP clients poll their inbox.
 - Attachments (binary transfer). Planned as a later phase.
 - CI execution. Tests ran locally.
+
+See [Private handoffs](HANDOFF.md) for the opt-in MCP tools, human pages, Access configuration, and local verification.
+
+See [Device approvals](DEVICE-APPROVAL.md) for the authenticated device HTTP operations, browser decisions, local deduplication demo, and shared human audience migration.

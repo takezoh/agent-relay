@@ -17,6 +17,8 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
       miniflare: {
+        durableObjects: { HANDOFFS: { className: "Handoff", useSQLite: true } },
+        r2Buckets: ["RELAY_BLOBS", "HANDOFF_BUCKET"],
         bindings: {
           DEVICE_AUTH: "stub",
           DEVICE_AUTH_STUB_CLIENT_ID: "test-client-id",
@@ -26,7 +28,15 @@ export default defineConfig({
           // test/auth-jwt.spec.ts overrides them per case.
           ACCESS_AUD_DEVICE: "test-aud-device",
           ACCESS_AUD_MCP: "test-aud-mcp",
-          DOTS_ACCESS_SUBJECTS: "test-client-id,dots-other",
+          ACCESS_AUD_MUSE: "test-aud-muse",
+          ACCESS_AUD_DUET: "test-aud-duet",
+          ACCESS_AUD_DOTS: "test-aud-dots",
+          ACCESS_AUD_HUMAN: "test-aud-reader",
+          ACCESS_APPROVAL_CLIENT_ID: "dummy-device",
+          HANDOFF_ORIGIN: "https://relay.test",
+          HANDOFF_ENABLED: "true",
+          HANDOFF_LOCAL_AGENT: "ws:test-client-id/fixture-toolsmith",
+          DOTS_ACCESS_SUBJECTS: "test-client-id,dots-other,recipient-subject",
           DOTS_CALLBACK_HOSTS: "callbacks.example.com",
           DOTS_EGRESS_URL: "https://egress.example.com/deliver",
           DOTS_EGRESS_TOKEN: "local-fake-egress-token",
