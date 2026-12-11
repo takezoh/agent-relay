@@ -18,6 +18,18 @@ interface RelayEnv {
   readonly ACCESS_AUD_DEVICE?: string;
   /** AUD of the Access application guarding `/mcp` (owner login). */
   readonly ACCESS_AUD_MCP?: string;
+  readonly ACCESS_AUD_MUSE?: string;
+  readonly ACCESS_AUD_DUET?: string;
+  readonly ACCESS_AUD_DOTS?: string;
+  readonly DOTS_ACCESS_SUBJECTS?: string;
+  readonly DOTS_CALLBACK_HOSTS?: string;
+  readonly DOTS_EGRESS_URL?: string;
+  readonly DOTS_EGRESS_TOKEN?: string;
+  readonly MUSE_EMAIL?: {
+    send(message: { from: string; to: string; subject: string; text: string }): Promise<unknown>;
+  };
+  readonly MUSE_EMAIL_FROM?: string;
+  readonly MUSE_EMAIL_TO?: string;
   /** How long a disconnected device stays reachable (default 600). */
   readonly RELAY_DEVICE_GRACE_SECONDS?: string;
   /** How long a message is kept after it was created (default 604800, 7 days). */

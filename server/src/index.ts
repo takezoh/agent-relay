@@ -5,8 +5,8 @@
  * caller -> hand the request to a Durable Object.
  *
  *   /device/ws       a daemon (Service Token) -> the MessageRouter, as a device
- *   /mcp/<agent_id>  an MCP client (owner login) -> the RemoteMcpDevice, which is
- *                    itself a device of the router (same Worker, own DO class)
+ *   /mcp/<agent_id>  a generic MCP client (owner login)
+ *   /<device>/mcp   Muse, Duet or Dots (device-specific owner login)
  *
  * The Worker never reads a device identity from the caller: it derives it from
  * the verified credential and passes it in `x-relay-device` (design F10).
@@ -25,7 +25,8 @@ import {
 import { createAccessJwtVerifier } from "./access-jwt.js";
 import { readSettings, settingsProblems } from "./config.js";
 import { DEVICE_HEADER, ROUTER_NAME } from "./router/durable-object.js";
-import { MAX_MCP_BODY_BYTES, MCP_AGENT_HEADER, REMOTE_MCP_NAME } from "./remote-mcp/device-object.js";
+import { MAX_MCP_BODY_BYTES, MCP_AGENT_HEADER, MCP_DEVICE_HEADER, MCP_OWNER_HEADER, REMOTE_MCP_NAME } from "./remote-mcp/device-object.js";
+import { dotsOwnerAllowed, sha256 } from "./remote-mcp/dots.js";
 import { healthBody, matchRoute } from "./routing.js";
 
 export { MessageRouter } from "./router/durable-object.js";
@@ -38,13 +39,9 @@ const VERSION = "0.3.0";
 const verifiers = new Map<string, AccessJwtVerifier>();
 
 /**
- * Access verification is per route: `/device/*` sits behind the Service Token
- * application and `/mcp` behind the owner-login one, so each trusts its own
- * AUD. Sharing one AUD would let a holder of one credential cross to the other
- * route.
+ * Access verification is per route. Each application uses its own audience.
  */
-function accessVerifierFor(config: AccessConfig, kind: AccessAudienceKind): AccessJwtVerifier {
-  const audience = kind === "device" ? config.device : config.mcp;
+function accessVerifierFor(config: AccessConfig, audience: string): AccessJwtVerifier {
   const cacheKey = `${config.teamDomain}\u0000${audience}`;
   let verifier = verifiers.get(cacheKey);
   if (!verifier) {
@@ -75,7 +72,21 @@ export default {
 
     const kind: AccessAudienceKind = route.kind === "device-ws" ? "device" : "mcp";
     const accessConfig = accessConfigFromEnv(env);
-    const verifyAccessJwt = accessConfig ? accessVerifierFor(accessConfig, kind) : undefined;
+    const dedicated = {
+      muse: env.ACCESS_AUD_MUSE?.trim(),
+      duet: env.ACCESS_AUD_DUET?.trim(),
+      dots: env.ACCESS_AUD_DOTS?.trim(),
+    };
+    const audience = route.kind === "dedicated-mcp" ? dedicated[route.device] : accessConfig?.[kind];
+    const audiences = [accessConfig?.device, accessConfig?.mcp, ...Object.values(dedicated)].filter(Boolean);
+    const dedicatedMisconfigured = route.kind === "dedicated-mcp" &&
+      (!audience || audiences.filter((value) => value === audience).length !== 1);
+    if (dedicatedMisconfigured && normaliseMode(env.DEVICE_AUTH) === "access-jwt") {
+      return json({ ok: false, error: { code: "device_auth_unconfigured", message: "Configure a unique Access audience for this endpoint." } }, 401);
+    }
+    const verifyAccessJwt = accessConfig && audience
+      ? accessVerifierFor(accessConfig, audience)
+      : undefined;
     const decision = await authenticateDevice({
       headers: request.headers,
       // The host name is a device label, read only on the daemon's route.
@@ -100,18 +111,29 @@ export default {
       return stub.fetch(new Request(new URL("/ws", url.origin), { headers }));
     }
 
-    // route.kind === "mcp": the identity only admitted the caller; the Agent is the path.
+    const agentId = route.kind === "mcp" ? route.agentId : route.device;
+    const profile = route.kind === "dedicated-mcp" ? route.device : "legacy";
+    const owner = decision.identity.subject ?? (decision.identity.via === "stub" ? decision.identity.clientId : "");
+    if (profile === "dots" && !dotsOwnerAllowed(env, owner)) {
+      return json({ ok: false, error: { code: "forbidden", message: "Dots access is unavailable for this principal." } }, 403);
+    }
     const body = await request.text();
     if (new TextEncoder().encode(body).length > MAX_MCP_BODY_BYTES) {
       return json({ ok: false, error: { code: "body_too_large", message: "Max 1 MiB." } }, 413);
     }
     const devices = env.REMOTE_MCP;
     if (!devices || typeof devices.idFromName !== "function") return unbound("REMOTE_MCP");
-    const device = devices.get(devices.idFromName(REMOTE_MCP_NAME));
+    const deviceName = profile === "dots" ? `dots:${await sha256(owner)}` : profile === "duet" ? "duet" : REMOTE_MCP_NAME;
+    const device = devices.get(devices.idFromName(deviceName));
     return device.fetch(
-      new Request(new URL(`/mcp/${route.agentId}`, url.origin), {
+      new Request(new URL(`/mcp/${agentId}`, url.origin), {
         method: "POST",
-        headers: { "content-type": "application/json", [MCP_AGENT_HEADER]: route.agentId },
+        headers: {
+          "content-type": "application/json",
+          [MCP_AGENT_HEADER]: agentId,
+          [MCP_DEVICE_HEADER]: deviceName,
+          ...(profile === "dots" ? { [MCP_OWNER_HEADER]: owner } : {}),
+        },
         body,
       }),
     );

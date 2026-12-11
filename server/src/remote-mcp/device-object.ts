@@ -1,14 +1,15 @@
 /**
- * RemoteMcpDevice: the device that carries MCP clients (Muse) as Agents.
+ * RemoteMcpDevice: shared transport for the MCP relay devices.
  *
  * To the router it is a device like the daemon: it holds one WebSocket to the
  * MessageRouter, declares its Agents with hello / agents_snapshot, and runs
  * every MCP tool call as an `agent_call`. It lives in the same Worker as the
  * router, as its own Durable Object class, and connects through the Durable
- * Object binding; its device id (`cf:remote-mcp`) is set by this code.
+ * Object binding. Each device has its own object and router identity. Muse
+ * retains the original object and `cf:remote-mcp/muse` address.
  *
- * MCP clients only pull (list_messages, acknowledge), so `notify` frames are
- * ignored. The device keeps no messages: the inbox is the router's.
+ * The router owns inboxes. The device handles notification hints according to
+ * its profile and persists delivery state locally.
  *
  * Ordering (design v6 §1.10, hole 5): a call records `last_call_at` before its
  * first await, and declaration frames are built from the registry at the moment
@@ -32,11 +33,15 @@ import {
 } from "./core/jsonrpc.js";
 import { isMcpAgentId } from "./core/path.js";
 import { errorToolResult, okToolResult, toolOp, TOOLS } from "./core/relay.js";
+import { DotsEvents, DOTS_SCHEMA } from "./dots.js";
+import { museMail, MUSE_SCHEMA } from "./muse.js";
 
 export const REMOTE_MCP_NAME = "remote-mcp";
 export const REMOTE_MCP_DEVICE_ID = "cf:remote-mcp";
 /** Set by the Worker entry: the Agent the request's path names. */
 export const MCP_AGENT_HEADER = "x-relay-mcp-agent";
+export const MCP_DEVICE_HEADER = "x-relay-mcp-device";
+export const MCP_OWNER_HEADER = "x-relay-mcp-owner";
 export const MAX_MCP_BODY_BYTES = 1024 * 1024;
 
 const SCHEMA = [
@@ -46,6 +51,11 @@ const SCHEMA = [
      first_seen TEXT NOT NULL,
      last_call_at TEXT NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS mcp_device (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, owner TEXT NOT NULL
+  )`,
+  MUSE_SCHEMA,
+  ...DOTS_SCHEMA,
 ];
 
 interface PendingCall {
@@ -60,12 +70,18 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   private sentDeclaration: string[] | null = null;
   private readonly pending = new Map<string, PendingCall>();
   private callSeq = 0;
+  private deviceName = REMOTE_MCP_NAME;
+  private dots: DotsEvents | undefined;
+  private scanning: Promise<void> | undefined;
+  private rescan = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const sql = ctx.storage.sql;
     ctx.blockConcurrencyWhile(async () => {
       for (const statement of SCHEMA) sql.exec(statement);
+      const profile = sql.exec<{ name: string; owner: string }>("SELECT name, owner FROM mcp_device").toArray()[0];
+      if (profile) this.setProfile(profile.name, profile.owner);
     });
   }
 
@@ -84,6 +100,15 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     if (new TextEncoder().encode(body).length > MAX_MCP_BODY_BYTES) {
       return json({ error: { code: "body_too_large", message: "Max 1 MiB." } }, 413);
     }
+    const name = request.headers.get(MCP_DEVICE_HEADER) ?? REMOTE_MCP_NAME;
+    const owner = request.headers.get(MCP_OWNER_HEADER) ?? "";
+    if (this.deviceName !== name && this.deviceName !== REMOTE_MCP_NAME) {
+      return json({ error: { code: "bad_request", message: "Device identity mismatch." } }, 400);
+    }
+    if (name !== REMOTE_MCP_NAME && this.deviceName === REMOTE_MCP_NAME) {
+      this.ctx.storage.sql.exec("INSERT INTO mcp_device (singleton, name, owner) VALUES (1, ?, ?)", name, owner);
+      this.setProfile(name, owner);
+    }
 
     // Every request counts as a call: record it before anything awaits.
     const now = new Date().toISOString();
@@ -92,12 +117,21 @@ export class RemoteMcpDevice extends DurableObject<Env> {
 
     const parsed = parseJsonRpcBody(body);
     if (!parsed.ok) return json(parsed.response, 200, mcpHeaders());
+    const dots = this.dots;
     const response = await handleJsonRpc(parsed.message, {
       tools: TOOLS,
       callTool: (name, args) => this.callTool(agentId, name, args),
+      ...(dots ? { events: (method, params, id) => dots.handle(method, params, id) } : {}),
     });
+    if (this.dots) await this.scheduleAlarm(new Date().toISOString());
+    if (this.dots?.active) this.ctx.waitUntil(this.ensureLink().then(() => undefined).catch(() => undefined));
     if (response === null) return new Response(null, { status: 202, headers: mcpHeaders() });
     return json(response, 200, mcpHeaders());
+  }
+
+  private setProfile(name: string, owner: string): void {
+    this.deviceName = name;
+    if (name.startsWith("dots:")) this.dots = new DotsEvents(this.ctx.storage.sql, this.env, owner);
   }
 
   private async callTool(agentId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
@@ -184,7 +218,10 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     const namespace = this.env.RELAY_ROUTER;
     const stub = namespace.get(namespace.idFromName(ROUTER_NAME));
     const response = await stub.fetch("https://router.internal/ws", {
-      headers: { upgrade: "websocket", [DEVICE_HEADER]: REMOTE_MCP_DEVICE_ID },
+      headers: {
+        upgrade: "websocket",
+        [DEVICE_HEADER]: this.deviceName === REMOTE_MCP_NAME ? REMOTE_MCP_DEVICE_ID : `cf:${this.deviceName}`,
+      },
     });
     const ws = response.webSocket;
     if (!ws) throw new Error(`router refused the device socket (HTTP ${response.status})`);
@@ -200,7 +237,11 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       type: "hello",
       protocol: PROTOCOL_VERSION,
       observed_at: now,
-      device: { name: "Remote MCP", platform: "cloudflare-workers", version: SERVER_INFO.version },
+      device: {
+        name: this.dots ? "Dots" : this.deviceName === "duet" ? "Duet" : "Remote MCP",
+        platform: "cloudflare-workers",
+        version: SERVER_INFO.version,
+      },
       agents,
       skipped_agents: 0,
     });
@@ -241,12 +282,68 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       case "error":
         if (frame.code === "protocol_mismatch") this.onLinkClosed(ws);
         return;
-      // MCP clients pull their inbox: a new-mail hint needs no action here.
       case "notify":
+        if ((frame.agent_id === "muse" && this.deviceName === REMOTE_MCP_NAME && museMail(this.env)) ||
+            (frame.agent_id === "dots" && this.dots?.active)) {
+          this.ctx.waitUntil(this.scan(frame.agent_id));
+        }
+        return;
       case "welcome":
       case "pong":
         return;
     }
+  }
+
+  private scan(agentId: string): Promise<void> {
+    this.rescan = true;
+    if (!this.scanning) {
+      this.scanning = (async () => {
+        while (this.rescan) {
+          this.rescan = false;
+          await this.scanUnread(agentId);
+        }
+      })().catch(() => {
+        // The next alarm or router resync can reread the inbox.
+      }).finally(() => {
+        this.scanning = undefined;
+      });
+    }
+    return this.scanning;
+  }
+
+  private async scanUnread(agentId: string): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const mail = agentId === "muse" ? museMail(this.env) : null;
+    const dots = agentId === "dots" ? this.dots : undefined;
+    if (!mail && !dots?.active) return;
+    if (mail) sql.exec("DELETE FROM muse_hints WHERE occurred < ?",
+      new Date(Date.now() - this.settings().retentionSeconds * 1000).toISOString());
+    let cursor: string | null = null;
+    let hintSent = false;
+    do {
+      const result = await this.callTool(agentId, "list_messages", { unread_only: true, limit: 100, cursor });
+      if (result.isError || !Array.isArray(result.structured.messages)) return;
+      for (const message of result.structured.messages) {
+        if (typeof message?.message_id !== "string" || typeof message.created_at !== "string") continue;
+        dots?.enqueue(message.message_id, message.created_at);
+        if (!mail) continue;
+        const inserted = sql.exec(
+          "INSERT OR IGNORE INTO muse_hints (message_id, occurred) VALUES (?, ?)", message.message_id, message.created_at,
+        );
+        if (!inserted.rowsWritten || hintSent) continue;
+        // Claim before calling the provider. An ambiguous provider response must
+        // not produce a second email. The inbox remains available if mail fails.
+        hintSent = true;
+        try {
+          await this.ctx.storage.sync();
+          await mail();
+        } catch {
+          console.warn("Muse unread email could not be sent.");
+        }
+      }
+      cursor = typeof result.structured.next_cursor === "string" ? result.structured.next_cursor : null;
+    } while (cursor);
+    if (dots) await this.scheduleAlarm(new Date().toISOString());
   }
 
   private onLinkClosed(ws: WebSocket): void {
@@ -273,11 +370,15 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     const now = new Date().toISOString();
     const settings = this.settings();
+    if (this.dots?.active) this.touchAgent("dots", now);
     const declared = declaredAgents(this.registry(), now, settings.mcpAgentIdleSeconds);
     if (declared.length > 0) {
       try {
         const ws = await this.ensureLink();
         this.syncDeclaration(ws, new Date().toISOString());
+        if (this.dots?.active) await this.scan("dots");
+        if (this.deviceName === REMOTE_MCP_NAME && museMail(this.env) &&
+          declared.some((agent) => agent.agent_id === "muse")) await this.scan("muse");
       } catch {
         // the next alarm retries
       }
@@ -291,18 +392,20 @@ export class RemoteMcpDevice extends DurableObject<Env> {
         // already closed
       }
     }
+    await this.dots?.drain(settings.retentionSeconds);
     await this.scheduleAlarm(now);
   }
 
   private async scheduleAlarm(now: string): Promise<void> {
     const settings = this.settings();
     const expiry = nextExpiryAt(this.registry(), now, settings.mcpAgentIdleSeconds);
-    if (expiry === null) {
+    const dotsAlarm = this.dots?.nextAlarm ?? Infinity;
+    if (expiry === null && dotsAlarm === Infinity) {
       await this.ctx.storage.deleteAlarm();
       return;
     }
     const keepalive = Date.parse(now) + settings.mcpKeepaliveSeconds * 1000;
-    await this.ctx.storage.setAlarm(Math.min(keepalive, Date.parse(expiry)));
+    await this.ctx.storage.setAlarm(Math.min(keepalive, expiry === null ? Infinity : Date.parse(expiry), dotsAlarm));
   }
 }
 

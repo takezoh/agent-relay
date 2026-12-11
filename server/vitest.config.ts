@@ -26,6 +26,10 @@ export default defineConfig({
           // test/auth-jwt.spec.ts overrides them per case.
           ACCESS_AUD_DEVICE: "test-aud-device",
           ACCESS_AUD_MCP: "test-aud-mcp",
+          DOTS_ACCESS_SUBJECTS: "test-client-id,dots-other",
+          DOTS_CALLBACK_HOSTS: "callbacks.example.com",
+          DOTS_EGRESS_URL: "https://egress.example.com/deliver",
+          DOTS_EGRESS_TOKEN: "local-fake-egress-token",
           // The Durable Object reads its own settings from these bindings (a
           // per-request env override does not reach `this.env`), so the
           // bounded wait for an Agent re-read is shortened here: one test has to

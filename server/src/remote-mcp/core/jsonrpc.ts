@@ -38,6 +38,7 @@ export interface ToolResult {
 export interface McpHandlers {
   tools: readonly ToolDefinition[];
   callTool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
+  events?: (method: string, params: Record<string, unknown>, id: JsonRpcId) => Promise<JsonRpcResponse>;
 }
 
 /** Handle one JSON-RPC message; null for a notification that needs no answer. */
@@ -54,7 +55,7 @@ export async function handleJsonRpc(message: JsonRpcRequest, handlers: McpHandle
       if (isNotification) return null;
       return rpcResult(message.id ?? null, {
         protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, ...(handlers.events ? { events: {} } : {}) },
         serverInfo: SERVER_INFO,
       });
     case "notifications/initialized":
@@ -81,6 +82,9 @@ export async function handleJsonRpc(message: JsonRpcRequest, handlers: McpHandle
       });
     }
     default:
+      if (!isNotification && handlers.events && method.startsWith("events/")) {
+        return handlers.events(method, message.params ?? {}, message.id ?? null);
+      }
       return isNotification ? null : rpcError(message.id ?? null, -32601, `Method not found: ${method}`);
   }
 }
@@ -89,8 +93,8 @@ export function rpcResult(id: JsonRpcId, result: Record<string, unknown>): JsonR
   return { jsonrpc: "2.0", id, result };
 }
 
-export function rpcError(id: JsonRpcId, code: number, message: string): JsonRpcResponse {
-  return { jsonrpc: "2.0", id, error: { code, message } };
+export function rpcError(id: JsonRpcId, code: number, message: string, data?: Record<string, unknown>): JsonRpcResponse {
+  return { jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } };
 }
 
 export function parseJsonRpcBody(body: string): { ok: true; message: JsonRpcRequest } | { ok: false; response: JsonRpcResponse } {

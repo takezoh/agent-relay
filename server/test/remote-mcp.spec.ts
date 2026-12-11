@@ -46,7 +46,7 @@ async function mcpPost(path: string, message: Record<string, unknown>): Promise<
 
 /** One MCP tool call as Muse; returns the MCP result (structuredContent, isError). */
 async function museTool(name: string, args: Record<string, unknown> = {}, agent = "muse"): Promise<{ isError: boolean; structured: Frame }> {
-  const response = await mcpPost(`/mcp/${agent}`, {
+  const response = await mcpPost(agent === "muse" ? "/muse/mcp" : `/mcp/${agent}`, {
     jsonrpc: "2.0",
     id: (rpcId += 1),
     method: "tools/call",
@@ -74,10 +74,10 @@ async function withLaptop(run: (laptop: OpenedSocket) => Promise<void>): Promise
 
 describe("MCP endpoint", () => {
   it("serves initialize and the tools of protocol/tools.json on /mcp/<agent_id>", async () => {
-    const init = await mcpPost("/mcp/muse", { jsonrpc: "2.0", id: 1, method: "initialize" });
+    const init = await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" });
     expect(init.status).toBe(200);
     expect(init.body.result).toMatchObject({ serverInfo: { name: "agent-relay" } });
-    const tools = await mcpPost("/mcp/muse", { jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const tools = await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 2, method: "tools/list" });
     expect((tools.body.result as { tools: unknown }).tools).toEqual(toolsJson);
   });
 

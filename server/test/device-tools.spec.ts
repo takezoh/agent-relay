@@ -203,7 +203,7 @@ describe("through the Remote MCP device", () => {
   it("lets an MCP client call a device's tool, as cf:remote-mcp/muse", async () => {
     const box = await toolDevice();
     try {
-      const response = SELF.fetch(`${ORIGIN}/mcp/muse`, {
+      const response = SELF.fetch(`${ORIGIN}/muse/mcp`, {
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders() },
         body: JSON.stringify({

@@ -2,7 +2,7 @@
  * Which Agent an MCP request is for. Pure.
  *
  * The Remote MCP device tells its Agents apart by the URL path: an MCP client
- * is registered with `https://<host>/mcp/<agent_id>` (Muse uses `/mcp/muse`).
+ * is registered with `https://<host>/mcp/<agent_id>`.
  * The path is a label, not a credential: Cloudflare Access decides who may call
  * at all, and only the owner can. Query strings are not used, because the MCP
  * authorization's resource indicator (RFC 8707) should not carry one.
@@ -26,10 +26,14 @@ export function resolveAgentPath(path: string): AgentPath {
       ok: false,
       status: 404,
       code: "agent_required",
-      message: "Use /mcp/<agent_id> (for example /mcp/muse): the path names the Agent this MCP client is.",
+      message: "Use /mcp/<agent_id>: the path names the Agent this MCP client is.",
     };
   }
   const agentId = path.startsWith("/mcp/") ? path.slice("/mcp/".length) : "";
+  // Muse's dedicated URL owns this existing Agent address.
+  if (agentId === "muse") {
+    return { ok: false, status: 404, code: "not_found", message: "No route for this path." };
+  }
   if (!isMcpAgentId(agentId)) {
     return {
       ok: false,

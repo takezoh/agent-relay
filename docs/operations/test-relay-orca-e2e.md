@@ -1,6 +1,6 @@
 # Run Relay and Orca end to end locally
 
-`scripts/relay-orca-e2e.mjs` runs the repository's Worker under `wrangler dev --local`, a real daemon connected to it over WebSocket, and the real Orca CLI. The script itself is an MCP client of the Remote MCP device on `/mcp/e2e`, as Muse is on `/mcp/muse`. If you name a dedicated test bot, the daemon hands one message to it.
+`scripts/relay-orca-e2e.mjs` runs the repository's Worker under `wrangler dev --local`, a real daemon connected to it over WebSocket, and the real Orca CLI. The script is an MCP client on the generic `/mcp/e2e` route. If you name a dedicated test bot, the daemon hands one message to it.
 
 ## Requirements
 

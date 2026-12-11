@@ -6,8 +6,8 @@ describe("http routing", () => {
   it("matches the health, device and MCP routes", () => {
     expect(matchRoute({ method: "GET", path: "/healthz" })).toEqual({ kind: "health" });
     expect(matchRoute({ method: "GET", path: "/device/ws" })).toEqual({ kind: "device-ws" });
-    expect(matchRoute({ method: "POST", path: "/mcp/muse" })).toEqual({ kind: "mcp", agentId: "muse" });
-    expect(matchRoute({ method: "POST", path: "/mcp/muse/" })).toEqual({ kind: "mcp", agentId: "muse" });
+    expect(matchRoute({ method: "POST", path: "/mcp/e2e" })).toEqual({ kind: "mcp", agentId: "e2e" });
+    expect(matchRoute({ method: "POST", path: "/muse/mcp/" })).toEqual({ kind: "dedicated-mcp", device: "muse" });
   });
 
   it("names no agent for a bare /mcp and refuses a malformed agent path", () => {
@@ -23,14 +23,14 @@ describe("http routing", () => {
   });
 
   it("normalises trailing slashes, double slashes and query strings", () => {
-    expect(normalisePath("/mcp/muse/")).toBe("/mcp/muse");
-    expect(normalisePath("//mcp//muse")).toBe("/mcp/muse");
-    expect(normalisePath("/mcp/muse?x=1#y")).toBe("/mcp/muse");
+    expect(normalisePath("/mcp/e2e/")).toBe("/mcp/e2e");
+    expect(normalisePath("//mcp//e2e")).toBe("/mcp/e2e");
+    expect(normalisePath("/mcp/e2e?x=1#y")).toBe("/mcp/e2e");
     expect(normalisePath("")).toBe("/");
   });
 
   it("refuses a wrong method with 405 and an unknown path with 404", () => {
-    expect(matchRoute({ method: "GET", path: "/mcp/muse" })).toMatchObject({ status: 405, code: "method_not_allowed" });
+    expect(matchRoute({ method: "GET", path: "/muse/mcp" })).toMatchObject({ status: 405, code: "method_not_allowed" });
     expect(matchRoute({ method: "POST", path: "/device/ws" })).toMatchObject({ status: 405 });
     expect(matchRoute({ method: "POST", path: "/admin" })).toMatchObject({ status: 404, code: "not_found" });
   });

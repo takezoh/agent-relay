@@ -7,13 +7,13 @@ The relay runs as one Cloudflare Worker. Its state lives in a Durable Object; th
 ## Components
 
 ```text
-Remote MCP client (Muse, …)                    Orca bots on a computer
-        │ POST /mcp/<agent_id>                        ▲ orca orchestration send
+Remote MCP client (Muse, Duet, Dots)          Orca bots on a computer
+        │ POST /<device>/mcp                          ▲ orca orchestration send
         │ (Access, owner login)                       │ Local MCP /t/<token>/mcp
         ▼                                             │
 ┌─ Cloudflare Worker (server/) ─────────────┐   daemon/ relayd (Go, one per computer)
-│ RemoteMcpDevice DO  "cf:remote-mcp"       │         │ WSS /device/ws
-│   one device; each MCP path is one Agent  │         │ (Access Service Token)
+│ RemoteMcpDevice DO instances              │         │ WSS /device/ws
+│   independent MCP relay devices           │         │ (Access Service Token)
 │        │ internal WebSocket (DO binding)  │         │
 │        ▼                                  │         │
 │ MessageRouter DO  "router"  ◀─────────────┼─────────┘
@@ -24,7 +24,7 @@ protocol/        The router–device contract: version, JSON Schema, fixtures, t
 ```
 
 - **Router** (`server/src/router/`). One `MessageRouter` Durable Object named `router`. It keeps the device directory, each device's Agent list, the messages, and one read position per recipient Agent. It has no MCP endpoint: every caller is a device on a WebSocket.
-- **Remote MCP device** (`server/src/remote-mcp/`). One `RemoteMcpDevice` Durable Object in the same Worker. To the router it is a device like the daemon, with device id `cf:remote-mcp`. Each MCP path `/mcp/<agent_id>` is one Agent, registered on its first call.
+- **Remote MCP devices** (`server/src/remote-mcp/`). Muse, Duet, and Dots share a Durable Object class and connect independently to the router. Muse retains its existing inbox at the address `cf:remote-mcp/muse`. See the [dedicated client configuration](server/README.md#dedicated-client-configuration).
 - **Daemon** (`daemon/`). One `relayd` per computer. It declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and relays the bot's own tool calls from its Local MCP server to the router.
 
 The Go module lives at the repository root (`github.com/takezoh/agent-relay`). Go's `internal` rule keeps `daemon/internal/*` private to `daemon/`, so `adapters/orca` stays independent of the daemon.
@@ -74,7 +74,7 @@ Every Agent sees the same tools (`protocol/tools.json`). On the Remote MCP devic
 
 ## How a message reaches an Orca bot
 
-1. Muse calls `send_message` on `/mcp/muse` with `to` set to a bot's address. The router stores it and sends `notify` to the bot's daemon.
+1. Muse calls `send_message` on `/muse/mcp` with `to` set to a bot's address. The router stores it and sends `notify` to the bot's daemon.
 2. The daemon runs one pass for that bot: it reads the unread messages in order, hands each one to the bot with `orca orchestration send`, and acknowledges it. A pass stops at the first message it cannot hand over; the next notify or reconnect starts again from there. No message is skipped and no error goes back to the sender.
 3. Each send carries `--retry-request`, derived from the message id and the bot. When the outcome of a send is unknown (a timeout), the daemon resends with the same id and Orca replays the first send instead of delivering again.
 4. The bot answers by calling `send_message` through its Local MCP URL. The daemon relays the call as that bot. Muse reads the answer with `list_messages` and acknowledges it.
@@ -121,7 +121,7 @@ The deployed Worker still runs protocol v1. Deploying this version is the owner'
 1. The deploy applies Durable Object migration `v2`, which creates `RemoteMcpDevice`. The router's v2 tables (`relay_*`) are new; the v1 tables are left as they are and are no longer read.
 2. Daemons must be updated at the same time: the router answers a v1 `hello` with `protocol_mismatch` and closes the socket.
 3. The device WebSocket moves from `/ws/device` to `/device/ws`, with no alias. Every device route is now under `/device/`, so the Access device application's path changes to `/device/*` at the same time as the deploy. Daemons configured with only the host (`wss://<host>`) get the new path by default.
-4. The Muse connector URL becomes `https://<host>/mcp/muse`. `/mcp` alone returns 404 `agent_required`.
+4. The Muse connector URL is `https://<host>/muse/mcp`. Its Access application has a separate audience.
 5. The new settings in `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_*`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request if the retention period is shorter than the MCP idle period.
 
 See `docs/operations/deploy-cloudflare-muse.md` for the runbook.

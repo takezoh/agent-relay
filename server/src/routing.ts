@@ -13,11 +13,13 @@ export type RouteMatch =
   | { kind: "health" }
   | { kind: "device-ws" }
   | { kind: "mcp"; agentId: string }
+  | { kind: "dedicated-mcp"; device: McpDevice }
   | { kind: "error"; status: number; code: string; message: string };
 
 export const MAX_PATH_LENGTH = 512;
 /** The device WebSocket. Every device route is under `/device/`. */
 export const DEVICE_WS_PATH = "/device/ws";
+export type McpDevice = "muse" | "duet" | "dots";
 
 export function normalisePath(rawPath: string): string {
   let path = rawPath.split("?")[0]?.split("#")[0] ?? "/";
@@ -42,6 +44,11 @@ export function matchRoute(request: { method: string; path: string }): RouteMatc
   // with protocol v1 and has no alias.
   if (path === DEVICE_WS_PATH) {
     return method === "GET" ? { kind: "device-ws" } : methodNotAllowed("GET", path);
+  }
+  for (const device of ["muse", "duet", "dots"] satisfies McpDevice[]) {
+    if (path === `/${device}/mcp`) {
+      return method === "POST" ? { kind: "dedicated-mcp", device } : methodNotAllowed("POST", path);
+    }
   }
   if (path === "/mcp" || path.startsWith("/mcp/")) {
     const agent = resolveAgentPath(path);

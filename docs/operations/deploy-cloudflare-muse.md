@@ -46,8 +46,8 @@ The v2 Worker is a breaking change for every connected client. Plan the steps to
 4. **Access device application, at the same time as the deploy.** Change the path of `agent-relay device` (§4) from `/ws/device` to `/device/*`, for every hostname that serves the Worker (`<relay-host>` and `<relay-host>`). A wildcard path covers the paths below it (`/device/ws`) but not `/device` itself, which the Worker does not serve. Do it in the same window as the deploy: while only one of the two is done, no daemon can connect. Neither gap opens access, because the Worker verifies the Access JWT itself and refuses a request without one (401) or with the MCP application's audience (403).
 5. **Stored data.** The v2 router creates new tables (`relay_devices`, `relay_agents`, `relay_messages`, `relay_read_positions`). The v1 tables stay in the `MessageRouter` storage untouched and are no longer read, so v1 messages do not appear in v2 inboxes. Deleting the v1 data is a separate decision; this deploy does not do it.
 6. **Settings.** The new `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_STALE_SECONDS`, `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request with `invalid_configuration` if the retention period is shorter than the MCP idle period. The Access secrets are unchanged. The v1 settings `RELAY_TTL_SECONDS`, `RELAY_MAX_ATTEMPTS`, `RELAY_ACK_TIMEOUT_SECONDS`, `RELAY_DISPATCH_BATCH`, `RELAY_BOTS_*`, and the secrets `RELAY_MCP_ADMINS` and `RELAY_MCP_LIST_DEVICES_CLIENT_ID` are no longer read. In v2 every MCP Agent addresses any Agent by its address, so no admin setting is needed.
-7. **Access MCP application.** Its path stays `/mcp`. Cloudflare's Application paths documentation says a path that has no more specific rule inherits the rules of its parent path, so the existing app should also protect `/mcp/muse`. Confirm it with §7 before reconnecting Muse.
-8. **Muse connector.** Change the connector URL to `https://<relay-host>/mcp/muse` (§6). `/mcp` alone returns 404 `agent_required`.
+7. **Access MCP applications.** Keep the `/mcp` application for generic clients. Create a separate owner-only Access application for `/muse/mcp` and configure its audience as `ACCESS_AUD_MUSE`. If the generic Access application intercepts the retired Muse URL, exempt that exact retired path from the login challenge so requests reach the Worker's 404.
+8. **Muse connector.** Change the connector URL to `https://<relay-host>/muse/mcp` (§6). The existing address `cf:remote-mcp/muse` keeps its inbox.
 9. **Check.** Run §7. Then from Muse: `list_agents` lists the daemon's bots, a `send_message` to one of them reaches `state: read` once the daemon has handed it to the bot, and the bot's answer appears in `list_messages`.
 
 Order in the maintenance window: stop the daemons, deploy the Worker (step 3), change the Access device application's path (step 4), start the v2 daemons with the new `--url` (steps 1–2), change the Muse connector (step 8), then check (step 9).
@@ -97,7 +97,7 @@ npx wrangler secret list   # Confirm these three secrets are set and ACCESS_AUD 
 - `accessConfigFromEnv` in `server/src/auth.ts` reads `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE`, and `ACCESS_AUD_MCP`. If any is missing, every request is refused. Partial configuration fails closed.
 - `server/src/index.ts` uses `ACCESS_AUD_DEVICE` for `/device/ws` and `ACCESS_AUD_MCP` for `/mcp/<agent_id>`. `/healthz` requires no Access authentication.
 - JWT verification in `src/access-jwt.ts` checks JWKS, issuer, audience, expiry, and key ID rotation.
-- `test/auth-jwt.spec.ts` verifies that the device AUD on `/device/ws` returns 426 (authentication succeeded, Upgrade missing), the MCP AUD there returns 403, an owner JWT with the MCP AUD on `/mcp/muse` returns 200, the device AUD there returns 403, a missing JWT returns 401, and missing configuration refuses every request.
+- `test/auth-jwt.spec.ts` verifies that the device AUD authenticates on `/device/ws` and that the generic MCP and dedicated MCP paths require their respective audiences.
 
 ## 4.3 Switch DEVICE_AUTH and redeploy (completed)
 
@@ -119,15 +119,15 @@ Pass the Orca CLI executable to `--orca`. A daemon that runs outside a live Orca
 
 ## 6. Connect Muse
 
-1. Register `https://<relay-host>/mcp/muse` as the Muse Custom Connector and sign in through Access as the owner. The path names Muse's Agent: `muse` is registered on its first call.
+1. Register `https://<relay-host>/muse/mcp` as the Muse Custom Connector and sign in through Access as the owner.
 2. Try `initialize`, `tools/list` (seven tools), `list_agents`, `send_message`, `list_messages`, and `acknowledge` in that order.
 3. Muse support for OAuth 2.1 dynamic client registration is unverified. Choose the Access OAuth client type after confirming what Muse supports.
 
 ## 7. Verify connectivity in order
 
-Before configuring new connections, verify that `/healthz` on `<relay-host>` returns 200 and that Cloudflare Access protects unauthenticated `/mcp/muse` and `/device/ws` requests.
+Before configuring new connections, verify that `/healthz` on `<relay-host>` returns 200 and that Cloudflare Access protects unauthenticated `/muse/mcp` and `/device/ws` requests. Confirm that the retired Muse URL returns 404 without a redirect.
 
-These measurements were taken on the old host on 2026-12-06 with protocol v1, after enabling Access and again after deploying the separate AUDs. With v2, repeat the MCP rows on `/mcp/muse` and the device rows on `/device/ws`, and check that `/ws/device` now returns the Worker's 404 `not_found`.
+These measurements were taken on the old host on 2026-12-06 with protocol v1, after enabling Access and again after deploying the separate AUDs. With v2, repeat the MCP rows on `/muse/mcp` and the device rows on `/device/ws`, and check that `/ws/device` now returns the Worker's 404 `not_found`.
 
 | Check | Command | Observed result |
 |---|---|---|
@@ -147,9 +147,9 @@ An operator can perform the remaining live checks with v2.
 |---|---|---|
 | Device authentication | `relayd doctor` | All checks OK after issuing the Service Token |
 | WebSocket | `relayd run` logs | `welcome: device ws:…, N agent(s) declared` |
-| Agents | `list_agents` from `/mcp/muse` | The daemon's bots with `device.connected: true` |
+| Agents | `list_agents` from `/muse/mcp` | The daemon's bots with `device.connected: true` |
 | Hand-over | `send_message` to a bot, then `get_message` | `state: delivered`, then `read` once the daemon handed it to the bot |
-| Answer | `list_messages` from `/mcp/muse` | The bot's message with `reply_to` set to the sent message |
+| Answer | `list_messages` from `/muse/mcp` | The bot's message with `reply_to` set to the sent message |
 
 ## 8. Roll back
 

@@ -54,7 +54,7 @@ describe("declaration (7 days, inclusive)", () => {
 
 describe("agent path", () => {
   it("takes the agent from /mcp/<agent_id> and refuses a bare /mcp", () => {
-    expect(resolveAgentPath("/mcp/muse")).toEqual({ ok: true, agentId: "muse" });
+    expect(resolveAgentPath("/mcp/e2e")).toEqual({ ok: true, agentId: "e2e" });
     expect(resolveAgentPath("/mcp")).toMatchObject({ ok: false, code: "agent_required" });
     expect(resolveAgentPath("/mcp/MUSE")).toMatchObject({ ok: false, code: "invalid_agent_path" });
   });

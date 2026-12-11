@@ -42,6 +42,9 @@ env.d.ts                Env type. Secrets are optional so the Worker can start a
 | `GET /healthz` | anyone | none | the Worker |
 | `GET /device/ws` (WebSocket) | a daemon | Access Service Token, audience `ACCESS_AUD_DEVICE` | `MessageRouter` `/ws`, with device id `ws:<client id>[:<host>]` |
 | `POST /mcp/<agent_id>` | an MCP client | Access owner login, audience `ACCESS_AUD_MCP` | `RemoteMcpDevice`, as Agent `<agent_id>` |
+| `POST /muse/mcp` | Muse | `ACCESS_AUD_MUSE` | `cf:remote-mcp/muse` |
+| `POST /duet/mcp` | Duet | `ACCESS_AUD_DUET` | `cf:duet/duet` |
+| `POST /dots/mcp` | Dots | `ACCESS_AUD_DOTS` and `DOTS_ACCESS_SUBJECTS` | `cf:dots:<SHA-256 of verified subject>/dots` |
 
 - Every device route is under `/device/`, which one Access application (path `/device/*`) protects. Only `/device/ws` exists today. The v1 path `/ws/device` was removed with protocol v1 and returns 404.
 - `/mcp` alone returns 404 `agent_required`. An agent id is 1–63 characters of `[a-z0-9_-]`, starting with a letter or digit; anything else is `invalid_agent_path`.
@@ -69,14 +72,26 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 
 ## The Remote MCP device
 
-One `RemoteMcpDevice` named `remote-mcp`, device id `cf:remote-mcp`.
+Each dedicated device runs as its own `RemoteMcpDevice` instance. Muse uses the existing object named `remote-mcp`, device id `cf:remote-mcp`, which also serves the remaining generic MCP agents.
 
-- An MCP Agent is registered on its first call to `/mcp/<agent_id>` and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Its messages stay in the router until the retention period ends.
+- An MCP Agent is registered on its first call and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Active Dots subscriptions keep their agent declared. Messages stay in the router until the retention period ends.
 - Each tool call becomes an `agent_call` on the device's one WebSocket to the router. `last_call_at` is recorded before any await, and the declaration is sent before the call, so the router always sees the Agent declared before its call.
 - A call waits `RELAY_MCP_CALL_TIMEOUT_SECONDS` for the router's answer; a `call_device_tool` waits its `timeout_seconds` plus 5 seconds instead.
 - It declares no device tools and answers a `tool_call` with `unknown_tool`.
 - An alarm every `RELAY_MCP_KEEPALIVE_SECONDS` keeps the link open while Agents are declared and withdraws idle Agents. When none is left, the link is closed.
-- `notify` frames are ignored: an MCP client reads its inbox itself with `list_messages` and `acknowledge`.
+- The router sends generic unread hints. Muse can send a fixed email, Dots can deliver an MCP Event, and Duet reads its inbox through the relay tools.
+
+### Dedicated client configuration
+
+Keep the existing `ACCESS_AUD_MCP` and its owner-only Access policy for generic agents. Create a separate owner-only Access application and unique audience for each dedicated URL. Point the Muse connector at `/muse/mcp`. The connector uses the existing agent address and inbox. `list_agents` returns the address to use when sending to any client.
+
+- **Muse** uses the `MUSE_EMAIL` Cloudflare Email Service binding with `MUSE_EMAIL_FROM` and `MUSE_EMAIL_TO`. Configure an onboarded sender and an allowed destination. The email has a fixed subject and body, independent of sender, message ID, and message contents. One scan can coalesce multiple unread items. Each item is durably claimed before sending, so an ambiguous provider result will not cause duplicate email on reconnect. Use relay tools if an email attempt fails.
+- **Duet** supports all relay tools and has no outbound notification configuration.
+- **Dots** uses Streamable HTTP and advertises `inbox.unread` through `events/list`. Each subscription watches the authenticated subject's own Dots inbox. Configure `DOTS_ACCESS_SUBJECTS` with the allowed verified JWT subjects. Remove a subject there to revoke its event delivery as well as access to the MCP route. The subscription grants up to 24 hours and supports refresh, signing-key rotation, and idempotent unsubscribe. Events carry only `{ "unread": true }`, with no replay cursor. Pending events persist and retry on transport failures, 408, 429, and 5xx, up to five total attempts. HTTP 410 also removes the subscription.
+
+Dots requires a trusted HTTPS egress endpoint at `DOTS_EGRESS_URL` (the `/deliver` path). Build it with `go build ./server/dots-egress` from the repository root. Run it behind a trusted TLS terminator with a shared `DOTS_EGRESS_TOKEN` of at least 32 characters, the same exact `DOTS_CALLBACK_HOSTS` comma-separated list on both processes, and `DOTS_EGRESS_LISTEN` if the default loopback listener `127.0.0.1:8788` is unsuitable. Configure only callback hosts operated by the receiving service. The egress service resolves and checks public addresses for every request, connects to a checked address, verifies TLS using the callback hostname, and returns the callback status without following redirects. The Worker signs the callback body before passing it to egress. See the [OpenAI MCP Events reference](https://developers.openai.com/plugins/build/mcp-events).
+
+Local verification uses `npm test` from `server/` and `go test ./...` from the root. It uses fake JWKS, email, and webhook services, plus a local TLS server for the egress path.
 
 ## Run and test locally
 
