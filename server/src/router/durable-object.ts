@@ -22,7 +22,7 @@
 
 import { Transfers, transferSchema } from "./transfers.js";
 import { TransferError } from "./core/transfers.js";
-import { sha256 } from "../remote-mcp/dots.js";
+import { MUSE_UNREAD_PROTOCOL, unreadRequestNumber } from "../remote-mcp/muse.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { handoffConfig } from "../handoff/http.js";
@@ -91,6 +91,18 @@ export class MessageRouter extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === "POST" && url.origin === "https://router.internal") {
+      const converted = /^\/muse-converted\/(msg_[0-9a-f]{12})$/.exec(url.pathname);
+      if (converted) {
+        const source = this.store.getMessage(converted[1]!);
+        if (!source || source.to_device !== "cf:remote-mcp" || source.to_agent !== "muse" ||
+            this.env.MUSE_UNREAD_SENDER !== source.from_device + "/" + source.from_agent ||
+            !unreadRequestNumber(source.body)) return new Response(null, {status: 404});
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO relay_message_reads (seq) VALUES (?)", source.seq!);
+        await this.ctx.storage.sync();
+        return new Response(null, {status: 204});
+      }
+    }
     const cap = /^\/cap\/transfers\/(tr_[a-f0-9]{32})(?:\/chunks\/(-?\d+))?$/.exec(url.pathname);
     if (cap) {
       try {
@@ -246,7 +258,10 @@ export class MessageRouter extends DurableObject<Env> {
           refreshAgents: (id) => this.requestRefresh(id, settings),
           notify: (id, agentId) => this.notify(id, agentId),
           museStored: (id, createdAt, body) => {
-            this.ctx.waitUntil(this.notifyStoredMuse(id, createdAt, body).catch(() => {
+            if (this.env.MUSE_UNREAD_SENDER !== caller.device_id + "/" + caller.agent_id) return;
+            const number = unreadRequestNumber(body);
+            if (!number) return;
+            this.ctx.waitUntil(this.notifyStoredMuse(id, createdAt, number).catch(() => {
               console.warn("Muse stored-message notification failed", id);
             }));
           },
@@ -256,6 +271,17 @@ export class MessageRouter extends DurableObject<Env> {
           if (!(e instanceof TransferError)) throw e;
           return {ok:false,error:{code:e.code,message:e.message,status:e.status,missing_chunks:e.details}};
         });
+        if (frame.op === "get_message" && "result" in result && typeof frame.args.message_id === "string") {
+          const record = this.store.getMessage(frame.args.message_id);
+          if (record && record.to_device === "cf:remote-mcp" && record.to_agent === "muse" &&
+              record.from_device === deviceId && record.from_agent === caller.agent_id &&
+              this.env.MUSE_UNREAD_SENDER === deviceId + "/" + caller.agent_id) {
+            const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
+            const status = await device.fetch("https://device.internal/unread-status/" + record.id);
+            Object.assign(result.result, { muse_unread: { router: MUSE_UNREAD_PROTOCOL,
+              device: status.ok ? await status.json() : null } });
+          }
+        }
         send(ws, { type: "agent_result", call_id: frame.call_id, ...result } as RouterFrame);
         return;
       }
@@ -284,12 +310,10 @@ export class MessageRouter extends DurableObject<Env> {
     return this.ctx.getWebSockets(deviceId).filter((socket) => socket.readyState === 1 /* OPEN */);
   }
 
-  private async notifyStoredMuse(id: string, createdAt: string, body: string): Promise<void> {
-    const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
-    if (trial && await sha256(body) !== trial) return;
+  private async notifyStoredMuse(id: string, createdAt: string, number: string): Promise<void> {
     const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
-    const result = await device.fetch("https://device.internal/muse-notice", {
-      method: "POST", body: JSON.stringify({ id, createdAt }),
+    const result = await device.fetch("https://device.internal/unread-request", {
+      method: "POST", body: JSON.stringify({ id, createdAt, number }),
     });
     if (!result.ok) throw new Error("Muse notice refused");
   }

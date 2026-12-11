@@ -27,8 +27,12 @@ Run `node --test scripts/muse-gmail-authorize.test.mjs` for the loopback fake-pr
 
 [Google Web server OAuth flow](https://developers.google.com/identity/protocols/oauth2/web-server), [refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration).
 
-## One-message production acceptance (separately authorized)
+## ToolSmith unread requests
 
-Record the active Worker version and traffic allocation. Start with a quiet Muse inbox and record a deadline. From a connected Relay agent send one normal message to `cf:remote-mcp/muse`. Give it a fresh random challenge and ask Muse to return it in an email reply. Record its Relay message ID. Only that ID appears in the Gmail notification. Do not open Muse or approve a request during the observation window.
+Production mode handoffs-toolsmith authorizes one exact authenticated Relay device/agent address in MUSE_UNREAD_SENDER. Send a new top-level plain message to cf:remote-mcp/muse with a fresh idempotency key, no subject or attachments, and the compact JSON below. Replace the request number with 16 lowercase hexadecimal digits and retain the field order and punctuation.
 
-Match one sent Gmail message to that Relay ID, one authenticated external `/muse/mcp` call to `get_message` with that ID, and the corresponding email reply containing the private challenge. Use the original mail thread or In-Reply-To and the existing forwarding to the owner's Gmail for correlation. Establish access to this call evidence before sending. The internal unread scan does not count. Delivery alone, a reply after manual intervention, or absent evidence at the deadline does not pass. Avoid resending after a timeout with unknown provider outcome.
+    {"operation":"count_unread_and_reply","request_number":"0123456789abcdef"}
+
+Only newly stored matching requests trigger delivery. After composing the notice, the Device records only its source message as read before contacting Google. Earlier unread messages remain in the count. The Device persists each claim before contacting Gmail and keeps it when acceptance is unknown. Socket reconnects and idempotent replays do not send mail. The fixed notice identifies the issuer and source and asks Muse to count all unread pages and reply once in the original Relay thread.
+
+For an approved production check, read a previous Muse request as the configured sender. Verify that muse_unread.router and muse_unread.device.version both equal muse-unread-reply-v2. Record the closure time, then send once. On the new ID, muse_unread.device.delivery is null before the claim. A row records the attempt, gmail=1 records Gmail acceptance, and retrieved=1 records a successful external Muse read. In the sender inbox list the original conversation and check one reply from Muse, the original thread and reply_to, the request number and unread count. Record the time and any approval or refusal. Shared inbox pagination cannot be attributed to individual concurrent requests.

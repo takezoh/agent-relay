@@ -282,7 +282,8 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   const stored = requestedIds.length && ctx.transfers ? ctx.transfers.transaction(insert) : insert();
   if (!stored.inserted) return replay() ?? fail(failure("idempotency_conflict","Message already exists.",409));
 
-  if (input.to.device_id === "cf:remote-mcp" && input.to.agent_id === "muse") {
+  if (input.to.device_id === "cf:remote-mcp" && input.to.agent_id === "muse" && record.kind === "message" &&
+      !input.reply_to && input.subject === undefined && requestedIds.length === 0) {
     ctx.museStored?.(record.id, record.created_at, record.body);
   }
   if (notifyOnStore({ recipientConnected: ctx.isConnected(input.to.device_id), recipientDeclared: true })) {
@@ -360,7 +361,7 @@ function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
   if (!allowed.ok) return fail(allowed);
   // The recipient's read position moves up to this message: it and every
   // earlier message of the inbox are read. It never moves back.
-  const record = found.record.read ? found.record : ctx.store.acknowledge(found.record);
+  const record = ctx.store.acknowledge(found.record);
   if (record.seq !== undefined) ctx.transfers?.read(formatAgentRef(ctx.caller),record.seq);
   return ok({ message_id: record.id, read: record.read });
 }

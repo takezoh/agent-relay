@@ -37,7 +37,7 @@ import {
 import { isMcpAgentId } from "./core/path.js";
 import { errorToolResult, okToolResult, toolOp, TOOLS, HANDOFF_TOOLS } from "./core/relay.js";
 import { DotsEvents, DOTS_SCHEMA } from "./dots.js";
-import { museMail, MUSE_SCHEMA } from "./muse.js";
+import { buildMuseNotice, museMail, MUSE_UNREAD_PROTOCOL } from "./muse.js";
 
 export const REMOTE_MCP_NAME = "remote-mcp";
 export const REMOTE_MCP_DEVICE_ID = "cf:remote-mcp";
@@ -57,8 +57,10 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS mcp_device (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, owner TEXT NOT NULL
   )`,
-  MUSE_SCHEMA,
-  `CREATE TABLE IF NOT EXISTS muse_mail_trial (digest TEXT PRIMARY KEY, message_id TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS muse_requests (
+    id TEXT PRIMARY KEY, number TEXT NOT NULL, occurred TEXT NOT NULL,
+    gmail INTEGER DEFAULT 0, retrieved INTEGER DEFAULT 0
+  )`,
   ...DOTS_SCHEMA,
 ];
 
@@ -96,9 +98,14 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   // ------------------------------------------------------------------- MCP
 
   override async fetch(request: Request): Promise<Response> {
-    if (request.method === "POST" && request.url === "https://device.internal/muse-notice") {
-      const { id, createdAt } = await request.json<{ id: string; createdAt: string }>();
-      return this.notifyStoredMessage(id, createdAt);
+    if (request.method === "GET" && request.url.startsWith("https://device.internal/unread-status/msg_")) {
+      const id = new URL(request.url).pathname.split("/").pop()!;
+      const delivery = this.ctx.storage.sql.exec("SELECT gmail, retrieved FROM muse_requests WHERE id=?", id).toArray()[0];
+      return Response.json({ version: MUSE_UNREAD_PROTOCOL, delivery: delivery ?? null });
+    }
+    if (request.method === "POST" && request.url === "https://device.internal/unread-request") {
+      const { id, createdAt, number } = await request.json<{ id: string; createdAt: string; number: string }>();
+      return this.notifyStoredMessage(id, createdAt, number);
     }
     const agentId = request.headers.get(MCP_AGENT_HEADER) ?? "";
     if (!isMcpAgentId(agentId) || request.method !== "POST") {
@@ -132,9 +139,25 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       tools: handoff && subject && SUBJECT.test(subject) ? [...TOOLS, ...HANDOFF_TOOLS] : TOOLS,
       callTool: async (tool, args) => {
         if (!isHandoffOp(tool)) {
+          if (agentId === "muse" && tool === "send_message") {
+            const prefix = "muse-reply-";
+            const keyId = typeof args.idempotency_key === "string" && args.idempotency_key.startsWith(prefix)
+              ? args.idempotency_key.slice(prefix.length) : "";
+            const replyId = typeof args.reply_to === "string" ? args.reply_to : "";
+            const request = this.ctx.storage.sql.exec<{id: string; number: string}>(
+              "SELECT id, number FROM muse_requests WHERE id=? OR id=?", replyId, keyId).toArray()[0];
+            if (request || keyId) {
+              if (!request || request.id !== keyId || request.id !== replyId || args.to !== this.env.MUSE_UNREAD_SENDER ||
+                  (args.kind ?? "reply") !== "reply" || args.attachments !== undefined || args.subject !== undefined ||
+                  typeof args.body !== "string" || !new RegExp("^" + request.number + ": (0|[1-9][0-9]*) unread$").test(args.body) ||
+                  args.body.includes("\n") || args.body.includes("\r")) {
+                return errorToolResult({ code: "unread_reply_scope", message: "Expected one count reply in the original sender's thread.", status: 403 });
+              }
+            }
+          }
           const result = await this.callTool(agentId, tool, args);
-          if (agentId === "muse" && tool === "get_message" && !result.isError) {
-            console.info("Muse external get_message succeeded", { message_id: args.message_id });
+          if (agentId === "muse" && tool === "get_message" && !result.isError && typeof args.message_id === "string") {
+            this.ctx.storage.sql.exec("UPDATE muse_requests SET retrieved=1 WHERE id=?", args.message_id);
           }
           return result;
         }
@@ -152,24 +175,26 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     return json(response, 200, mcpHeaders());
   }
 
-  private async notifyStoredMessage(id: string, createdAt: string): Promise<Response> {
+  private async notifyStoredMessage(id: string, createdAt: string, number: string): Promise<Response> {
     const cutoff = new Date(Date.now() - this.settings().retentionSeconds * 1000).toISOString();
-    if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt))) {
+    if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt)) ||
+        typeof number !== "string" || number.length !== 16 || !/^[0-9a-f]+$/.test(number)) {
       return new Response(null, { status: 400 });
     }
     const mail = museMail(this.env);
-    if (createdAt >= cutoff && mail) {
+    if (createdAt >= cutoff && mail && this.env.MUSE_UNREAD_SENDER) {
       const sql = this.ctx.storage.sql;
-      sql.exec("DELETE FROM muse_hints WHERE occurred < ?", cutoff);
-      const claim = sql.exec("INSERT OR IGNORE INTO muse_hints (message_id, occurred) VALUES (?, ?)", id, createdAt);
-      const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
-      if (claim.rowsWritten && (!trial || sql.exec(
-        "INSERT OR IGNORE INTO muse_mail_trial (digest, message_id) VALUES (?, ?)", trial, id,
-      ).rowsWritten)) {
-        // Keep the claim even if Gmail accepts the request but its response is lost.
+      sql.exec("DELETE FROM muse_requests WHERE occurred < ?", cutoff);
+      const claim = sql.exec("INSERT OR IGNORE INTO muse_requests (id, number, occurred) VALUES (?, ?, ?)", id, number, createdAt);
+      if (claim.rowsWritten) {
         await this.ctx.storage.sync();
         try {
-          await mail(id);
+          const raw = buildMuseNotice(id);
+          const router = this.env.RELAY_ROUTER.get(this.env.RELAY_ROUTER.idFromName(ROUTER_NAME));
+          const receipt = await router.fetch("https://router.internal/muse-converted/" + id, {method: "POST"});
+          if (!receipt.ok) throw new Error("Muse conversion receipt failed");
+          await mail(raw);
+          sql.exec("UPDATE muse_requests SET gmail=1 WHERE id=?", id);
         } catch {
           return new Response(null, { status: 502 });
         }
