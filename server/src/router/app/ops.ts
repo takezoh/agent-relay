@@ -282,7 +282,8 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   const stored = requestedIds.length && ctx.transfers ? ctx.transfers.transaction(insert) : insert();
   if (!stored.inserted) return replay() ?? fail(failure("idempotency_conflict","Message already exists.",409));
 
-  if (input.to.device_id === "cf:remote-mcp" && input.to.agent_id === "muse") {
+  if (input.to.device_id === "cf:remote-mcp" && input.to.agent_id === "muse" && record.kind === "message" &&
+      !input.reply_to && input.subject === undefined && requestedIds.length === 0) {
     ctx.museStored?.(record.id, record.created_at, record.body);
   }
   if (notifyOnStore({ recipientConnected: ctx.isConnected(input.to.device_id), recipientDeclared: true })) {

@@ -22,7 +22,7 @@
 
 import { Transfers, transferSchema } from "./transfers.js";
 import { TransferError } from "./core/transfers.js";
-import { sha256 } from "../remote-mcp/dots.js";
+import { MUSE_UNREAD_PROTOCOL, unreadRequestNumber } from "../remote-mcp/muse.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { handoffConfig } from "../handoff/http.js";
@@ -246,9 +246,10 @@ export class MessageRouter extends DurableObject<Env> {
           refreshAgents: (id) => this.requestRefresh(id, settings),
           notify: (id, agentId) => this.notify(id, agentId),
           museStored: (id, createdAt, body) => {
-            const probe = this.store.getMessage(this.env.MUSE_PROBE_MESSAGE ?? "");
-            if (probe?.from_device !== caller.device_id || probe.from_agent !== caller.agent_id) return;
-            this.ctx.waitUntil(this.notifyStoredMuse(id, createdAt, body).catch(() => {
+            if (this.env.MUSE_UNREAD_SENDER !== caller.device_id + "/" + caller.agent_id) return;
+            const number = unreadRequestNumber(body);
+            if (!number) return;
+            this.ctx.waitUntil(this.notifyStoredMuse(id, createdAt, number).catch(() => {
               console.warn("Muse stored-message notification failed", id);
             }));
           },
@@ -260,20 +261,13 @@ export class MessageRouter extends DurableObject<Env> {
         });
         if (frame.op === "get_message" && "result" in result && typeof frame.args.message_id === "string") {
           const record = this.store.getMessage(frame.args.message_id);
-          const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
-          if (record && this.env.MUSE_PROBE_MESSAGE && record.id === this.env.MUSE_PROBE_MESSAGE && record.to_device === "cf:remote-mcp" &&
-              record.to_agent === "muse" && record.from_device === deviceId && record.from_agent === caller.agent_id &&
-              deviceId.startsWith("ws:")) {
-            const muse = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
-            const response = await muse.fetch("https://device.internal/muse-readiness/" + record.id);
-            const museVersion = response.ok ? await response.text() : null;
-            Object.assign(result.result, { muse_readiness: { router: this.env.MUSE_READINESS_VERSION, muse: museVersion } });
-          }
-          if (trial && record && record.to_device === "cf:remote-mcp" && record.to_agent === "muse" &&
-              record.from_device === deviceId && record.from_agent === caller.agent_id && await sha256(record.body) === trial) {
+          if (record && record.to_device === "cf:remote-mcp" && record.to_agent === "muse" &&
+              record.from_device === deviceId && record.from_agent === caller.agent_id &&
+              this.env.MUSE_UNREAD_SENDER === deviceId + "/" + caller.agent_id) {
             const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
-            const status = await device.fetch("https://device.internal/trial-status/" + record.id);
-            if (status.ok) Object.assign(result.result, { muse_trial_evidence: await status.json() });
+            const status = await device.fetch("https://device.internal/unread-status/" + record.id);
+            Object.assign(result.result, { muse_unread: { router: MUSE_UNREAD_PROTOCOL,
+              device: status.ok ? await status.json() : null } });
           }
         }
         send(ws, { type: "agent_result", call_id: frame.call_id, ...result } as RouterFrame);
@@ -304,12 +298,10 @@ export class MessageRouter extends DurableObject<Env> {
     return this.ctx.getWebSockets(deviceId).filter((socket) => socket.readyState === 1 /* OPEN */);
   }
 
-  private async notifyStoredMuse(id: string, createdAt: string, body: string): Promise<void> {
-    const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
-    if (!trial || await sha256(body) !== trial) return;
+  private async notifyStoredMuse(id: string, createdAt: string, number: string): Promise<void> {
     const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
-    const result = await device.fetch("https://device.internal/muse-notice", {
-      method: "POST", body: JSON.stringify({ id, createdAt }),
+    const result = await device.fetch("https://device.internal/unread-request", {
+      method: "POST", body: JSON.stringify({ id, createdAt, number }),
     });
     if (!result.ok) throw new Error("Muse notice refused");
   }

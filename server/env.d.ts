@@ -37,9 +37,7 @@ interface RelayEnv {
   readonly DOTS_CALLBACK_HOSTS?: string;
   readonly DOTS_EGRESS_URL?: string;
   readonly DOTS_EGRESS_TOKEN?: string;
-  readonly MUSE_PROBE_MESSAGE?: string;
-  readonly MUSE_READINESS_VERSION?: string;
-  readonly MUSE_GMAIL_TRIAL_SHA256?: string;
+  readonly MUSE_UNREAD_SENDER?: string;
   readonly MUSE_GMAIL_CLIENT_ID?: string;
   readonly MUSE_GMAIL_CLIENT_SECRET?: string;
   readonly MUSE_GMAIL_REFRESH_TOKEN?: string;

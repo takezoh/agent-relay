@@ -52,6 +52,9 @@ export default defineConfig(({ mode, isPreview }) => {
         ...approvalBindings,
         ...(handoffsEnabled ? { HANDOFF_ENABLED: bindings.text("true") } : {}),
         ...(toolSmith ? toolSmithHandoffBindings() : {}),
+        ...(mode === "handoffs-toolsmith" && !isPreview ? {
+          MUSE_UNREAD_SENDER: bindings.text("<device-address>"),
+        } : {}),
       },
     },
   };
