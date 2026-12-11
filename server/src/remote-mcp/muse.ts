@@ -1,4 +1,4 @@
-export const MUSE_UNREAD_PROTOCOL = "muse-unread-reply-v1";
+export const MUSE_UNREAD_PROTOCOL = "muse-unread-reply-v2";
 
 // Accept only the complete wire record. Extra fields or text cannot become instructions.
 export function unreadRequestNumber(body: string): string | undefined {
