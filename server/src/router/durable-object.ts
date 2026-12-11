@@ -91,6 +91,18 @@ export class MessageRouter extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === "POST" && url.origin === "https://router.internal") {
+      const converted = /^\/muse-converted\/(msg_[0-9a-f]{12})$/.exec(url.pathname);
+      if (converted) {
+        const source = this.store.getMessage(converted[1]!);
+        if (!source || source.to_device !== "cf:remote-mcp" || source.to_agent !== "muse" ||
+            this.env.MUSE_UNREAD_SENDER !== source.from_device + "/" + source.from_agent ||
+            !unreadRequestNumber(source.body)) return new Response(null, {status: 404});
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO relay_message_reads (seq) VALUES (?)", source.seq!);
+        await this.ctx.storage.sync();
+        return new Response(null, {status: 204});
+      }
+    }
     const cap = /^\/cap\/transfers\/(tr_[a-f0-9]{32})(?:\/chunks\/(-?\d+))?$/.exec(url.pathname);
     if (cap) {
       try {

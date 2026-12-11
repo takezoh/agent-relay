@@ -361,7 +361,7 @@ function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
   if (!allowed.ok) return fail(allowed);
   // The recipient's read position moves up to this message: it and every
   // earlier message of the inbox are read. It never moves back.
-  const record = found.record.read ? found.record : ctx.store.acknowledge(found.record);
+  const record = ctx.store.acknowledge(found.record);
   if (record.seq !== undefined) ctx.transfers?.read(formatAgentRef(ctx.caller),record.seq);
   return ok({ message_id: record.id, read: record.read });
 }

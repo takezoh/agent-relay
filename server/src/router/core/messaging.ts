@@ -8,10 +8,8 @@
  * no expiry state: a message is either retained (younger than the retention
  * period) or gone.
  *
- * Read state is one read position per recipient Agent (the highest seq it
- * acknowledged): a message is read when its seq is at or below that position.
- * The store computes `read` and moves the position (router/store.ts); this
- * module and the tools only see `read`.
+ * The store combines cumulative acknowledgement and individual read receipts.
+ * This module and the tools see the resulting read state.
  */
 
 import { isAgentId, isDeviceId, parseAgentRef, type AgentRef } from "./address.js";

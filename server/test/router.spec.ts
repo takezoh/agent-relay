@@ -4,6 +4,7 @@
  */
 
 import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
+import { SCHEMA } from "../src/router/store.js";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -86,6 +87,26 @@ describe("connection", () => {
 });
 
 describe("messages between devices", () => {
+  it("keeps legacy read positions when upgrading an existing inbox", async () => {
+    await withDevices(async (sender, recipient) => {
+      const send = async (body: string) => (okResult(await sender.call(BOT_DEVELOPER, "send_message", {
+        to: `${STUDIO}/${BOT_REVIEWER}`, body,
+      })).message as Frame);
+      const first = await send("already read");
+      okResult(await recipient.call(BOT_REVIEWER, "acknowledge", {message_id: first.message_id}));
+      const second = await send("still unread");
+      await runInDurableObject(routerStub(), (_instance, state) => {
+        const sql = state.storage.sql;
+        sql.exec("DROP TABLE relay_message_reads");
+        for (const statement of SCHEMA) sql.exec(statement);
+      });
+      const listed = okResult(await recipient.call(BOT_REVIEWER, "list_messages", {unread_only: true}));
+      expect((listed.messages as Frame[]).map(m => m.message_id)).toEqual([second.message_id]);
+      expect(okResult(await sender.call(BOT_DEVELOPER, "get_message", {message_id: first.message_id})).message)
+        .toMatchObject({read: true, state: "read"});
+    });
+  });
+
   it("stores in the recipient inbox, notifies its device, and shows the read state to the sender", async () => {
     await withDevices(async (laptop, studio) => {
       const sent = okResult(

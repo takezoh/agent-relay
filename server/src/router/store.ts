@@ -5,11 +5,8 @@
  * `bots`, `messages`) of an existing deployment are left untouched: deleting
  * their data is a separate, explicit decision, not a side effect of deploying.
  *
- * Read state is one read position per recipient Agent: the highest `seq` it
- * acknowledged. A message is read when its `seq` is at or below its recipient's
- * position, so acknowledging a message also marks every earlier message of that
- * inbox read. There is no per-message read flag. The representation stays in
- * this file (`READ_POSITION`); the core and the operations only see `read`.
+ * The cumulative recipient position and individual message receipts share the
+ * same read predicate for lookup, listing and unread notifications.
  */
 
 import type { AgentDecl } from "../wire.js";
@@ -104,7 +101,7 @@ export interface StorePort {
 export type SqlRow = Record<string, SqlStorageValue>;
 
 /**
- * The read representation: one position per recipient Agent. `readExpr` is the
+ * Cumulative positions and individual receipts. `readExpr` is the
  * SQL boolean "this message (aliased m) is read".
  */
 const READ_POSITION = {
@@ -115,9 +112,10 @@ const READ_POSITION = {
        position INTEGER NOT NULL,
        PRIMARY KEY (device_id, agent_id)
      )`,
+    `CREATE TABLE IF NOT EXISTS relay_message_reads (seq INTEGER PRIMARY KEY REFERENCES relay_messages(seq) ON DELETE CASCADE)`,
   ],
   readExpr: `(m.seq <= COALESCE((SELECT p.position FROM relay_read_positions p
-     WHERE p.device_id = m.to_device AND p.agent_id = m.to_agent), 0))`,
+     WHERE p.device_id = m.to_device AND p.agent_id = m.to_agent), 0) OR EXISTS (SELECT 1 FROM relay_message_reads r WHERE r.seq=m.seq))`,
   advance(sql: SqlStorage, record: MessageRecord): void {
     sql.exec(
       `INSERT INTO relay_read_positions (device_id, agent_id, position) VALUES (?, ?, ?)

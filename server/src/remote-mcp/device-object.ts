@@ -37,7 +37,7 @@ import {
 import { isMcpAgentId } from "./core/path.js";
 import { errorToolResult, okToolResult, toolOp, TOOLS, HANDOFF_TOOLS } from "./core/relay.js";
 import { DotsEvents, DOTS_SCHEMA } from "./dots.js";
-import { museMail, MUSE_UNREAD_PROTOCOL } from "./muse.js";
+import { buildMuseNotice, museMail, MUSE_UNREAD_PROTOCOL } from "./muse.js";
 
 export const REMOTE_MCP_NAME = "remote-mcp";
 export const REMOTE_MCP_DEVICE_ID = "cf:remote-mcp";
@@ -189,7 +189,11 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       if (claim.rowsWritten) {
         await this.ctx.storage.sync();
         try {
-          await mail(id);
+          const raw = buildMuseNotice(id);
+          const router = this.env.RELAY_ROUTER.get(this.env.RELAY_ROUTER.idFromName(ROUTER_NAME));
+          const receipt = await router.fetch("https://router.internal/muse-converted/" + id, {method: "POST"});
+          if (!receipt.ok) throw new Error("Muse conversion receipt failed");
+          await mail(raw);
           sql.exec("UPDATE muse_requests SET gmail=1 WHERE id=?", id);
         } catch {
           return new Response(null, { status: 502 });
