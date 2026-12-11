@@ -1,8 +1,8 @@
 # Deploy Agent Relay to Cloudflare
 
-**Status on 2026-12-06.** Steps 1–4 were completed for protocol v1. Worker `agent-relay` runs Version ID `<version-id>` with `DEVICE_AUTH = "access-jwt"`. `ACCESS_AUD_DEVICE`, `ACCESS_AUD_MCP`, and `ACCESS_TEAM_DOMAIN` are configured as secrets. `https://<relay-host>/healthz` returns 200. Access protects `/mcp` and `/ws/device` and requires a JWT. An operator still needs to issue the Service Token.
+**Status on 2026-12-11.** Protocol v2 is live. Worker `agent-relay` runs version `0.3.0`, Version ID `<version-id>`; `DEVICE_AUTH = "access-jwt"`. The device Access app covers `/device/*` on both hosts; the dedicated Muse, Duet and Dots apps cover their `/<device>/mcp` paths. The generic `/mcp/<agent>` route is retired. Approvals moved to the separate `agent-auth` Worker at `https://<approval-host>` (Version ID `<version-id>`).
 
-**Protocol v2 is not deployed.** §2.1 lists what the v2 deploy changes and what the owner does around it. Nothing in this repository deploys, changes Access, or changes the Muse connector.
+§2.1 is the historical v1→v2 record. For the current deploy use `npx cf deploy --mode handoffs-toolsmith` from `server/`; the retired `DeviceApproval` class is declared as a tombstone in `cloudflare.config.ts`.
 
 **Validate the audience for each route.** `/device/*` uses the device application's AUD and each `/<device>/mcp` uses that device's application AUD. Accepting one audience on both routes would let credentials for one route authorize access to the other.
 
@@ -53,6 +53,31 @@ The v2 Worker is a breaking change for every connected client. Plan the steps to
 Order in the maintenance window: stop the daemons, deploy the Worker (step 3), change the Access device application's path (step 4), start the v2 daemons with the new `--url` (steps 1–2), change the Muse connector (step 8), then check (step 9).
 
 To return to v1, roll back the Worker (§8), set the Access device application's path back to `/ws/device`, and run the v1 daemons again. The v1 tables were not touched, so the v1 Worker finds its data as it left it. The `RemoteMcpDevice` class stays in the migration history.
+
+## 2.2 Agent Auth (approval service)
+
+The approval service is its own Worker and repository. It shares the device
+Access application as the machine audience and the `Agent Relay approvals`
+application as the human audience; both applications were extended with the
+`<approval-host>` paths.
+
+| Endpoint | Access application |
+|---|---|
+| `<approval-host>/device/*` | `agent-relay device` (`non_identity`, any valid service token) |
+| `<approval-host>/mcp` | `agent-relay device` |
+| `<approval-host>/approval/*` | `Agent Relay approvals` (owner email) |
+
+Deploy from the `agent-auth` repository:
+
+```sh
+npx cf deploy --secrets-file <secrets.json>
+```
+
+The secrets are `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_MACHINE`, `ACCESS_AUD_HUMAN`,
+`AGENT_APPROVAL_CALLERS` and `AGENT_AUTH_OTHER_AUDIENCES`. After the deploy,
+`GET /healthz` is public; the machine API requires the service token and the
+human page requires an interactive Access session. A create/poll smoke test uses
+the ToolSmith service token. The human decision still needs a browser session.
 
 ## 3. Route and DNS (configured)
 

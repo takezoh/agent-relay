@@ -2,7 +2,13 @@
 
 The Worker hosts the relay: the `MessageRouter` Durable Object, which keeps devices, Agents and inboxes, and the `RemoteMcpDevice` Durable Object, which carries MCP clients such as Muse as Agents. The contract between the router and its devices is `protocol/README.md`; this file covers the Worker itself.
 
-**Deployment status.** The Worker deployed on 2026-12-06 (`DEVICE_AUTH = "access-jwt"`, hosts `<relay-host>` and the older `<relay-host>`) runs protocol v1. This version (protocol v2) is not deployed; see **Before deploying protocol v2** in the repository `README.md` and `docs/operations/deploy-cloudflare-muse.md`. Deploy manually using the runbook. The scripts omit `wrangler deploy`.
+**Deployment status.** Protocol v2 is live on `<relay-host>` (version `0.3.0`, version id `<version-id>`). Deploy from this directory with the `cf` tool:
+
+```sh
+npx cf deploy --mode handoffs-toolsmith
+```
+
+`cloudflare.config.ts` is the deployment configuration; `wrangler.toml` is the local test configuration. The retired `DeviceApproval` class is declared as a tombstone in `cloudflare.config.ts`, so the next deploy retires its namespace.
 
 ## Components
 

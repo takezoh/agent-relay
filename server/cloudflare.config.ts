@@ -21,6 +21,9 @@ export default defineConfig(({ mode, isPreview }) => {
         MessageRouter: workerExports.durableObject({ storage: "sqlite" }),
         RemoteMcpDevice: workerExports.durableObject({ storage: "sqlite" }),
         Handoff: workerExports.durableObject({ storage: "sqlite" }),
+        // Retired when approvals moved to agent-auth. The tombstone removes the
+        // provisioned namespace; the records had a 24-hour ceiling.
+        DeviceApproval: { type: "durable-object", state: "deleted" },
       },
       env: {
         RELAY_ROUTER: bindings.durableObject({ worker, exportName: "MessageRouter" }),

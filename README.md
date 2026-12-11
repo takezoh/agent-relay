@@ -120,14 +120,23 @@ A bot inside a sandbox VM calls the Local MCP server through `host.docker.intern
 - In the Orca mail, the relay's header comes first and the sender's text follows between two boundary lines derived from the message id, so a sender cannot write a line that passes for the relay's header.
 - **The human decision is a separate channel.** Agent Auth verifies the human token against an audience exclusive to the human application and requires a verified email and subject; a machine Service Token carries `common_name` and no email, so it cannot decide. The decision is a form POST with the exact origin and a CSRF value that only the page contains. An LLM can request and read its own request, but cannot open the decision page without an interactive Access session.
 
-## Before deploying protocol v2
+## Deployment status
 
-The deployed Worker still runs protocol v1. Deploying this version is the owner's step; the repository does not deploy.
+Protocol v2 is live on `<relay-host>` (Worker `agent-relay`, version `0.3.0`,
+version id `<version-id>`, deployed 2026-12-11). The generic
+`/mcp/<agent>` route is retired; a client uses `/<device>/mcp`. The `DeviceApproval`
+Durable Object was retired with a tombstone when approvals moved to
+[Agent Auth](https://github.com/takezoh/agent-auth), which runs at
+`https://<approval-host>` (version `<version-id>`).
 
-1. The deploy applies Durable Object migration `v2`, which creates `RemoteMcpDevice`. The router's v2 tables (`relay_*`) are new; the v1 tables are left as they are and are no longer read.
-2. Daemons must be updated at the same time: the router answers a v1 `hello` with `protocol_mismatch` and closes the socket.
-3. The device WebSocket moves from `/ws/device` to `/device/ws`, with no alias. Every device route is now under `/device/`, so the Access device application's path changes to `/device/*` at the same time as the deploy. Daemons configured with only the host (`wss://<host>`) get the new path by default.
-4. The Muse connector URL is `https://<host>/muse/mcp`. Its Access application has a separate audience.
-5. The new settings in `[vars]` (`RELAY_MESSAGE_RETENTION_SECONDS`, `RELAY_AGENTS_*`, `RELAY_MCP_AGENT_IDLE_SECONDS`) have working defaults. The Worker refuses every request if the retention period is shorter than the MCP idle period.
+Deploy from `server/` with the `cf` deployment tool:
 
-See `docs/operations/deploy-cloudflare-muse.md` for the runbook.
+```sh
+cd server
+npx cf deploy --mode handoffs-toolsmith
+```
+
+The Worker and every daemon must still move together when the protocol revision
+changes: a router answers a mismatched `hello` with `protocol_mismatch` and closes
+the socket. `docs/operations/deploy-cloudflare-muse.md` has the Access, DNS and
+rollback details.
