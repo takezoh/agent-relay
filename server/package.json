@@ -6,6 +6,7 @@
   "description": "Cloudflare Worker + MessageRouter Durable Object (TypeScript) for Agent Relay (Phase 1, not deployed)",
   "scripts": {
     "test": "vitest run",
+    "test:curl": "node test/curl-transfer.mjs",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "dev": "wrangler dev --local --port 8787"

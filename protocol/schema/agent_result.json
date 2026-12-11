@@ -30,7 +30,8 @@
           "properties": {
             "code": { "type": "string" },
             "message": { "type": "string" },
-            "status": { "type": "integer" }
+            "status": { "type": "integer" },
+            "missing_chunks": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
           }
         }
       }

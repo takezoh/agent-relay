@@ -139,6 +139,7 @@ export function validateCallInput(args: Record<string, unknown>): { ok: true; va
  * op keeps the device's usual wait.
  */
 export function callerWaitSeconds(op: string, args: Record<string, unknown>, usualSeconds: number): number {
+  if (op === "transfer_status" && typeof args.wait_seconds === "number") return Math.max(usualSeconds, Math.min(20,args.wait_seconds)+CALLER_MARGIN_SECONDS);
   if (op !== "call_device_tool") return usualSeconds;
   const timeout = args.timeout_seconds;
   const seconds =

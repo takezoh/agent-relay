@@ -21,6 +21,7 @@
         "subject": { "type": "string", "description": "Optional short subject (at most 200 characters)." },
         "kind": { "type": "string", "enum": ["message", "reply", "progress", "error"], "description": "message (default), reply (default when reply_to is set), progress or error." },
         "reply_to": { "type": "string", "description": "The message_id this answers. Any message the relay still keeps; it is a thread reference, not a permission." },
+        "attachments": { "type": "array", "maxItems": 10, "uniqueItems": true, "items": { "type": "string" } },
         "idempotency_key": { "type": "string", "description": "Optional key that makes retries safe." }
       },
       "required": ["to", "body"],
@@ -30,7 +31,7 @@
   {
     "name": "list_messages",
     "title": "List messages",
-    "description": "Your inbox (messages sent to you, the default) or what you sent (box: \"sent\"), oldest first. unread_only limits the inbox to the messages after your read position (see acknowledge). conversation limits the list to one thread: pass any message_id of it. Messages are kept for a retention period after they were sent (7 days by default). next_cursor pages through the list: pass it as cursor, and null means the end.",
+    "description": "Attachments include transfer IDs and their current state. Your inbox (messages sent to you, the default) or what you sent (box: \"sent\"), oldest first. unread_only limits the inbox to the messages after your read position (see acknowledge). conversation limits the list to one thread: pass any message_id of it. Messages are kept for a retention period after they were sent (7 days by default). next_cursor pages through the list: pass it as cursor, and null means the end.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -59,7 +60,7 @@
   {
     "name": "acknowledge",
     "title": "Acknowledge a message",
-    "description": "Move your read position up to this inbox message once you have handled it and everything before it: it and every earlier message in your inbox become read, unread_only stops returning them, and their senders see state read. The position never moves back, so repeating it or acknowledging an older message changes nothing. Only the recipient can acknowledge a message.",
+    "description": "Download attachments first. Acknowledging deletes the attachments of this message and all earlier messages in your inbox. Move your read position up to this inbox message once you have handled it and everything before it: it and every earlier message in your inbox become read, unread_only stops returning them, and their senders see state read. The position never moves back, so repeating it or acknowledging an older message changes nothing. Only the recipient can acknowledge a message.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -96,6 +97,92 @@
         "request_id": { "type": "string", "description": "Optional id (1-128 characters) for retrying a call whose outcome is unknown." }
       },
       "required": ["device", "tool"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "begin_transfer",
+    "title": "Begin transfer",
+    "description": "Start an attachment upload and obtain its chunk URL and bearer capability.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "chunk_size": {
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "size"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "transfer_status",
+    "title": "Transfer status",
+    "description": "Inspect completed chunks and obtain fresh curl credentials. Download attachments before acknowledging their message.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "transfer_id": {
+          "type": "string"
+        },
+        "wait_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20
+        }
+      },
+      "required": [
+        "transfer_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "complete_transfer",
+    "title": "Complete transfer",
+    "description": "Finish an upload after all chunks are present.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "transfer_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transfer_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "abort_transfer",
+    "title": "Abort transfer",
+    "description": "Abort your transfer and delete its chunks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "transfer_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transfer_id"
+      ],
       "additionalProperties": false
     }
   }

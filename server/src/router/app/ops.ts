@@ -8,6 +8,7 @@
  * hooks (test/router-ops.spec.ts), without a Durable Object.
  */
 
+import type { Transfers } from "../transfers.js";
 import { formatAgentRef, isDeviceId, type AgentRef } from "../core/address.js";
 import {
   describeRefreshFailure,
@@ -45,6 +46,7 @@ export interface OpSettings {
 
 export interface OpContext {
   store: StorePort;
+  transfers?: Transfers;
   /** The calling Agent: the device comes from the socket, the agent from the frame. */
   caller: AgentRef;
   now: string;
@@ -101,6 +103,11 @@ export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpC
   if (!caller.ok) return fail(caller);
 
   switch (op) {
+    case "begin_transfer":
+    case "transfer_status":
+    case "complete_transfer":
+    case "abort_transfer":
+      return ctx.transfers ? ok(await ctx.transfers.operation(op,args,formatAgentRef(ctx.caller))) : fail(failure("transfer_unavailable","Transfer storage unavailable.",503));
     case "list_agents":
       return await listAgents(ctx);
     case "send_message":
@@ -210,17 +217,25 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   // The key is checked before reachability: a retry of a message that was
   // accepted gets the same answer even if its recipient has gone since. A key
   // whose message is past retention is free again (design v6 §1.10, hole 3).
-  if (input.idempotency_key) {
+  const rawIds = args.attachments === undefined ? [] : args.attachments;
+  if (!Array.isArray(rawIds) || rawIds.length > 10 || rawIds.some(id => typeof id !== "string") || new Set(rawIds).size !== rawIds.length) {
+    return fail(failure("invalid_attachments", "attachments must contain up to ten distinct transfer IDs.", 400));
+  }
+  const requestedIds: string[] = rawIds;
+  function replay() {
+    if (!input.idempotency_key) return;
     ctx.store.deleteExpiredByKey(ctx.caller, input.idempotency_key, cutoff);
     const existing = ctx.store.findByIdempotencyKey(ctx.caller, input.idempotency_key);
-    const decision = decideIdempotency(existing, input);
-    if (decision === "replay" && existing) {
-      return ok({ message: publicMessage(existing), idempotent_replay: true });
+    if (!existing) return;
+    const attachments = ctx.transfers?.refs(existing.id) ?? [];
+    if (decideIdempotency(existing,input) === "replay" && attachments.length === requestedIds.length &&
+        attachments.every(ref => requestedIds.includes(ref.transfer_id))) {
+      return ok({message:{...publicMessage(existing),attachments},idempotent_replay:true});
     }
-    if (decision === "conflict") {
-      return fail(failure("idempotency_conflict", "This idempotency_key was already used with different content.", 409));
-    }
+    return fail(failure("idempotency_conflict","This idempotency_key was already used with different content.",409));
   }
+  const previous = replay();
+  if (previous) return previous;
 
   const device = ctx.store.getDevice(input.to.device_id);
   const deviceReachable = device !== null && reachable(device, ctx);
@@ -247,20 +262,21 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
     ...(parentThreadId ? { parentThreadId } : {}),
     now: ctx.now,
   });
-  const stored = ctx.store.insertMessage(record);
-  if (!stored.inserted) {
-    // Lost a race with an identical concurrent send: answer like a replay.
-    const existing = input.idempotency_key ? ctx.store.findByIdempotencyKey(ctx.caller, input.idempotency_key) : null;
-    if (existing && decideIdempotency(existing, input) === "replay") {
-      return ok({ message: publicMessage(existing), idempotent_replay: true });
-    }
-    return fail(failure("idempotency_conflict", "This idempotency_key was already used with different content.", 409));
-  }
+  const concurrentReplay = replay();
+  if (concurrentReplay) return concurrentReplay;
+  const insert = () => {
+    ctx.transfers?.validateAttachments(requestedIds,formatAgentRef(ctx.caller));
+    const stored = ctx.store.insertMessage(record);
+    if (stored.inserted) ctx.transfers?.attach(requestedIds,record.id,formatAgentRef(input.to),Date.parse(ctx.now)+ctx.settings.retentionSeconds*1000);
+    return stored;
+  };
+  const stored = requestedIds.length && ctx.transfers ? ctx.transfers.transaction(insert) : insert();
+  if (!stored.inserted) return replay() ?? fail(failure("idempotency_conflict","Message already exists.",409));
 
   if (notifyOnStore({ recipientConnected: ctx.isConnected(input.to.device_id), recipientDeclared: true })) {
     ctx.notify(input.to.device_id, input.to.agent_id);
   }
-  return ok({ message: publicMessage(stored.record), idempotent_replay: false });
+  return ok({ message: {...publicMessage(stored.record), attachments:ctx.transfers?.refs(stored.record.id) ?? []}, idempotent_replay: false });
 }
 
 function clampLimit(raw: unknown): number {
@@ -307,7 +323,7 @@ function listMessages(args: Record<string, unknown>, ctx: OpContext): OpResult {
     cutoff: retentionCutoff(ctx.now, ctx.settings.retentionSeconds),
   });
   return ok({
-    messages: page.records.map(publicMessage),
+    messages: page.records.map(record=>({...publicMessage(record), attachments:ctx.transfers?.refs(record.id) ?? []})),
     next_cursor: page.nextSeq === null ? null : encodeCursor(page.nextSeq),
   });
 }
@@ -322,7 +338,7 @@ function loadVisible(args: Record<string, unknown>, ctx: OpContext) {
 function getMessage(args: Record<string, unknown>, ctx: OpContext): OpResult {
   const found = loadVisible(args, ctx);
   if (!found.ok) return fail(found);
-  return ok({ message: publicMessage(found.record) });
+  return ok({ message: {...publicMessage(found.record), attachments:ctx.transfers?.refs(found.record.id) ?? []} });
 }
 
 function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
@@ -333,6 +349,7 @@ function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
   // The recipient's read position moves up to this message: it and every
   // earlier message of the inbox are read. It never moves back.
   const record = found.record.read ? found.record : ctx.store.acknowledge(found.record);
+  if (record.seq !== undefined) ctx.transfers?.read(formatAgentRef(ctx.caller),record.seq);
   return ok({ message_id: record.id, read: record.read });
 }
 

@@ -167,9 +167,10 @@ type Ping struct {
 // CallError is a failed agent_result: a stable code, a message for humans and
 // the HTTP-like status the tool reports.
 type CallError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Status  int    `json:"status"`
+	MissingChunks []int  `json:"missing_chunks,omitempty"`
+	Code          string `json:"code"`
+	Message       string `json:"message"`
+	Status        int    `json:"status"`
 }
 
 func (e *CallError) Error() string {
@@ -203,18 +204,24 @@ type Inbound struct {
 }
 
 // InboxMessage is one message as list_messages and get_message return it.
+type Attachment struct {
+	ID   string `json:"transfer_id"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
 type InboxMessage struct {
-	MessageID string `json:"message_id"`
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Subject   string `json:"subject"`
-	Body      string `json:"body"`
-	Kind      string `json:"kind"`
-	ReplyTo   string `json:"reply_to"`
-	ThreadID  string `json:"thread_id"`
-	State     string `json:"state"`
-	Read      bool   `json:"read"`
-	CreatedAt string `json:"created_at"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	MessageID   string       `json:"message_id"`
+	From        string       `json:"from"`
+	To          string       `json:"to"`
+	Subject     string       `json:"subject"`
+	Body        string       `json:"body"`
+	Kind        string       `json:"kind"`
+	ReplyTo     string       `json:"reply_to"`
+	ThreadID    string       `json:"thread_id"`
+	State       string       `json:"state"`
+	Read        bool         `json:"read"`
+	CreatedAt   string       `json:"created_at"`
 }
 
 // MessagePage is the list_messages result.

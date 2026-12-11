@@ -4,6 +4,8 @@
 // requests) with nothing configured. See README "Predeployment checklist".
 
 interface RelayEnv {
+  readonly RELAY_BLOBS: R2Bucket;
+  readonly RELAY_PUBLIC_ORIGIN: string;
   /** The MessageRouter Durable Object (one instance, "router"). */
   readonly RELAY_ROUTER: DurableObjectNamespace;
   /** The RemoteMcpDevice Durable Object (one instance, "remote-mcp"). */

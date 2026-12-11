@@ -3,7 +3,7 @@
  * list and message, and holds every device's WebSocket through the Hibernation
  * API.
  *
- * It has one entrance, `/ws`, and it is internal: the Worker entry reaches it
+ * Its device entrance, `/ws`, is internal: the Worker entry reaches it
  * after authenticating a daemon on `/device/ws`, and the Remote MCP device
  * reaches it through the Durable Object binding. Either way the caller sets
  * `x-relay-device`, and that is the only place a device id comes from. There
@@ -11,7 +11,7 @@
  *
  * The router keeps no delivery state. A message is delivered when it is stored
  * (router/app/ops.ts); `notify` frames are hints it does not track; nothing is
- * retried, so there is no alarm.
+ * retried, and transfer alarms collect expired attachment bytes.
  *
  * Device tools: each device's declared tool list is stored (hello,
  * tools_snapshot). A call_device_tool sends one `tool_call` to the target
@@ -20,6 +20,8 @@
  * the caller is told the outcome is unknown (or loses its own socket too).
  */
 
+import { Transfers, transferSchema } from "./transfers.js";
+import { TransferError } from "./core/transfers.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { readSettings, type RelaySettings } from "../config.js";
@@ -62,6 +64,7 @@ interface SocketAttachment {
 }
 
 export class MessageRouter extends DurableObject<Env> {
+  private readonly transfers: Transfers;
   private readonly store: StorePort;
   /** In-flight `agents_refresh` waits, per device (they live one call). */
   private readonly pendingRefresh = new Map<string, Set<RefreshWaiter>>();
@@ -72,13 +75,27 @@ export class MessageRouter extends DurableObject<Env> {
     super(ctx, env);
     const sql = ctx.storage.sql;
     ctx.blockConcurrencyWhile(async () => {
-      for (const statement of SCHEMA) sql.exec(statement);
+      for (const statement of [...SCHEMA, ...transferSchema]) sql.exec(statement);
     });
+    this.transfers = new Transfers(ctx, env);
     this.store = createSqlStore(sql);
+  }
+
+  override async alarm() {
+    await this.transfers.sweep();
   }
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const cap = /^\/cap\/transfers\/(tr_[a-f0-9]{32})(?:\/chunks\/(-?\d+))?$/.exec(url.pathname);
+    if (cap) {
+      try {
+        return await this.transfers.plan(request, cap[1]!, cap[2] === undefined ? null : Number(cap[2]));
+      } catch (e) {
+        if (e instanceof TransferError) return Response.json({error:{code:e.code}}, {status:e.status});
+        throw e;
+      }
+    }
     if (url.pathname === "/ws") return this.openSocket(request);
     return json({ error: { code: "not_found", message: `No op ${url.pathname}.` } }, 404);
   }
@@ -211,6 +228,7 @@ export class MessageRouter extends DurableObject<Env> {
       case "agent_call": {
         const result = await runOp(frame.op, frame.args, {
           store: this.store,
+          transfers: this.transfers,
           caller: { device_id: deviceId, agent_id: frame.agent_id },
           now,
           settings,
@@ -219,6 +237,9 @@ export class MessageRouter extends DurableObject<Env> {
           notify: (id, agentId) => this.notify(id, agentId),
           newMessageId,
           callTool: (id, request) => this.callTool(id, request),
+        }).catch(e => {
+          if (!(e instanceof TransferError)) throw e;
+          return {ok:false,error:{code:e.code,message:e.message,status:e.status,missing_chunks:e.details}};
         });
         send(ws, { type: "agent_result", call_id: frame.call_id, ...result } as RouterFrame);
         return;

@@ -41,6 +41,7 @@ func (r RouterInbox) Acknowledge(ctx context.Context, agentID, messageID string)
 // pin the bot (a stale snapshot never routes a message), formats the mail and
 // sends it through the DeliveryPort, keyed by the message.
 type OrcaHandover struct {
+	Files    attachmentStore
 	Resolver *device.Resolver
 	Delivery DeliveryPort
 	// ToolName is the Local MCP server name registered with the bots; the mail
@@ -61,6 +62,13 @@ func (h OrcaHandover) Hand(ctx context.Context, agentID string, msg wire.InboxMe
 		return err
 	}
 	subject, body := handoff.Format(msg, h.ToolName)
+	for _, a := range msg.Attachments {
+		note, err := h.Files.receive(ctx, agentID, msg.CreatedAt, a)
+		if err != nil {
+			return err
+		}
+		body += "\n" + note
+	}
 	delivery := Delivery{
 		IdempotencyKey: handoff.IdempotencyKey(msg.MessageID, bot.ID),
 		BotID:          bot.ID,

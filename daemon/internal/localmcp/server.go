@@ -49,6 +49,8 @@ type CallFunc func(ctx context.Context, agentID, op string, args json.RawMessage
 
 // Options configures the server.
 type Options struct {
+	RouterURL string
+	StateDir  string
 	// Addr must be a loopback host:port.
 	Addr string
 	// Tokens maps each bot to its token; required.
@@ -183,6 +185,13 @@ func (s *Server) relay(ctx context.Context, agentID, op string, args json.RawMes
 		}
 		return errorResult(&wire.CallError{Code: "relay_unavailable", Message: err.Error(), Status: 503})
 	}
+	if op == "begin_transfer" || op == "transfer_status" {
+		origin, _ := ctx.Value(transferOriginKey{}).(string)
+		result = localURLs(result, origin)
+		if op == "transfer_status" {
+			result = s.withLocalDownload(result, args, agentID, origin)
+		}
+	}
 	return &mcp.CallToolResult{
 		Content:           []mcp.Content{&mcp.TextContent{Text: string(result)}},
 		StructuredContent: result,
@@ -224,7 +233,7 @@ func (s *Server) Handler() http.Handler {
 			unauthorized(w)
 			return
 		}
-		r2 := r.WithContext(context.WithValue(r.Context(), agentKey{}, agentID))
+		r2 := r.WithContext(context.WithValue(s.transferContext(r), agentKey{}, agentID))
 		r2.URL.Path = "/mcp"
 		mcpHandler.ServeHTTP(w, r2)
 	}
@@ -245,6 +254,14 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackAddr(r.RemoteAddr) {
 			http.Error(w, "the local MCP server only accepts loopback clients", http.StatusForbidden)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/files/") {
+			s.localFile(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/cap/transfers/") {
+			s.transferProxy(w, r)
 			return
 		}
 		if r.Body != nil {

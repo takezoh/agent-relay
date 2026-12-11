@@ -50,7 +50,12 @@ new_sqlite_classes = ["RemoteMcpDevice"]
 name = "MUSE_EMAIL"
 remote = false
 
+[[r2_buckets]]
+binding = "RELAY_BLOBS"
+bucket_name = "agent-relay-attachments"
+
 [vars]
+RELAY_PUBLIC_ORIGIN = "https://<relay-host>"
 # Fails closed. Allowed values: "access-jwt" (Cloudflare Access JWT) or "stub"
 # (local tests only). Anything else — including an unset value — refuses every
 # device request with 401.

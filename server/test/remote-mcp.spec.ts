@@ -81,6 +81,16 @@ describe("MCP endpoint", () => {
     expect((tools.body.result as { tools: unknown }).tools).toEqual(toolsJson);
   });
 
+  it("returns an agent-scoped upload URL and missing chunk indices through dedicated MCP", async () => {
+    const begin = await museTool("begin_transfer",{name:"from-muse",size:1});
+    expect(begin.isError).toBe(false);
+    expect(begin.structured.upload).toMatchObject({url:expect.stringContaining("/cap/transfers/"),capability:expect.stringMatching(/^cap_/)});
+    const id={transfer_id:begin.structured.transfer_id};
+    const unfinished=await museTool("complete_transfer",id);
+    expect(unfinished.structured.error).toMatchObject({code:"missing_chunks",missing_chunks:[0]});
+    expect((await museTool("abort_transfer",id)).structured).toMatchObject({state:"aborted"});
+  });
+
   it("names no agent on a bare /mcp", async () => {
     const bare = await mcpPost("/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" });
     expect(bare.status).toBe(404);

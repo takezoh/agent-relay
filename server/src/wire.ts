@@ -21,6 +21,10 @@ export const AGENT_OPS = [
   "acknowledge",
   "get_device_tools",
   "call_device_tool",
+  "begin_transfer",
+  "transfer_status",
+  "complete_transfer",
+  "abort_transfer",
 ] as const;
 export type AgentOp = (typeof AGENT_OPS)[number];
 
@@ -71,6 +75,7 @@ export type DeviceFrame =
   | { type: "ping" };
 
 export interface CallError {
+  missing_chunks?: number[];
   code: string;
   message: string;
   status: number;
@@ -343,6 +348,7 @@ export function parseRouterFrame(raw: unknown): ParseResult<RouterFrame> {
           error: {
             code: typeof error.code === "string" ? error.code : "router_error",
             message: typeof error.message === "string" ? error.message : "The router refused the call.",
+            ...(Array.isArray(error.missing_chunks) && error.missing_chunks.every(Number.isInteger) ? { missing_chunks: error.missing_chunks as number[] } : {}),
             status: typeof error.status === "number" ? error.status : 500,
           },
         },

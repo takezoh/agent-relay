@@ -1,0 +1,119 @@
+package localmcp
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/takezoh/agent-relay/daemon/internal/attachmentfile"
+)
+
+var transferPath = regexp.MustCompile("^/cap/transfers/tr_[a-f0-9]{32}(/chunks/[0-9]+)?$")
+
+type transferOriginKey struct{}
+
+func (s *Server) transferProxy(w http.ResponseWriter, r *http.Request) {
+	if !transferPath.MatchString(r.URL.EscapedPath()) || (r.Method != "GET" && r.Method != "PUT") {
+		http.NotFound(w, r)
+		return
+	}
+	target, err := url.Parse(s.opts.RouterURL)
+	if err != nil || target.Host == "" {
+		http.Error(w, "relay unavailable", 503)
+		return
+	}
+	switch target.Scheme {
+	case "wss":
+		target.Scheme = "https"
+	case "ws":
+		target.Scheme = "http"
+	default:
+		http.Error(w, "relay unavailable", 503)
+		return
+	}
+	proxy := httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
+		p.Out.URL = &url.URL{Scheme: target.Scheme, Host: target.Host, Path: r.URL.Path}
+		p.Out.Host = target.Host
+		p.Out.Header = make(http.Header)
+		p.Out.Header.Set("Accept-Encoding", "identity")
+		for _, name := range []string{"Authorization", "Range", "X-Relay-Sha256", "Content-Length"} {
+			if v := r.Header.Get(name); v != "" {
+				p.Out.Header.Set(name, v)
+			}
+		}
+	}}
+	proxy.ServeHTTP(w, r)
+}
+
+func (s *Server) transferContext(r *http.Request) context.Context {
+	host, _, _ := net.SplitHostPort(r.Host)
+	if host != "host.docker.internal" {
+		host = LoopbackHost
+	}
+	_, port, _ := net.SplitHostPort(s.Addr())
+	return context.WithValue(r.Context(), transferOriginKey{}, "http://"+net.JoinHostPort(host, port))
+}
+
+func localURLs(raw json.RawMessage, origin string) json.RawMessage {
+	var result map[string]json.RawMessage
+	if origin == "" || json.Unmarshal(raw, &result) != nil {
+		return raw
+	}
+	for _, key := range []string{"upload", "download"} {
+		var desc map[string]string
+		if json.Unmarshal(result[key], &desc) != nil {
+			continue
+		}
+		parsed, err := url.Parse(desc["url"])
+		if err != nil || parsed.Host == "" {
+			continue
+		}
+		old := parsed.Scheme + "://" + parsed.Host + "/cap/transfers/"
+		for _, field := range []string{"url", "file_url", "curl"} {
+			if v, ok := desc[field]; ok {
+				desc[field] = strings.ReplaceAll(v, old, origin+"/cap/transfers/")
+			}
+		}
+		result[key], _ = json.Marshal(desc)
+	}
+	out, _ := json.Marshal(result)
+	return out
+}
+
+func (s *Server) withLocalDownload(raw, args json.RawMessage, agent, origin string) json.RawMessage {
+	var req struct {
+		ID string `json:"transfer_id"`
+	}
+	if origin == "" || json.Unmarshal(args, &req) != nil {
+		return raw
+	}
+	record, ok := attachmentfile.Load(s.opts.StateDir, req.ID)
+	if !ok || record.Agent != agent {
+		return raw
+	}
+	var result map[string]any
+	if json.Unmarshal(raw, &result) != nil || result == nil {
+		return raw
+	}
+	result["local_download"] = map[string]any{"file_url": origin + "/files/" + req.ID, "capability": record.Token, "capability_expires_at": record.Expires}
+	data, _ := json.Marshal(result)
+	return data
+}
+func (s *Server) localFile(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/files/")
+	record, ok := attachmentfile.Load(s.opts.StateDir, id)
+	if !ok || r.Method != "GET" || subtle.ConstantTimeCompare([]byte(bearer(r)), []byte(record.Token)) != 1 {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, filepath.Join(s.opts.StateDir, "files", id, record.Name))
+}

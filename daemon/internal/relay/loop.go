@@ -31,7 +31,8 @@ type Options struct {
 	Chats *threadchat.Book
 
 	// URL is the router's /device/ws endpoint.
-	URL string
+	URL      string
+	StateDir string
 	// Headers carry the Access Service Token and the host name (never logged).
 	Headers http.Header
 	// Device labels sent in hello.
@@ -93,7 +94,12 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.OnCaller != nil {
 		opts.OnCaller(l.caller)
 	}
+	files := attachmentStore{dir: opts.StateDir, caller: l.caller}
+	if opts.StateDir != "" {
+		go files.cleanupLoop(ctx, opts.Log)
+	}
 	l.worker = newWorker(RouterInbox{Caller: l.caller}, OrcaHandover{
+		Files:    files,
 		Resolver: opts.Resolver,
 		Delivery: opts.Delivery,
 		ToolName: opts.ToolName,

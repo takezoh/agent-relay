@@ -27,6 +27,7 @@ import { readSettings, settingsProblems } from "./config.js";
 import { DEVICE_HEADER, ROUTER_NAME } from "./router/durable-object.js";
 import { MAX_MCP_BODY_BYTES, MCP_AGENT_HEADER, MCP_DEVICE_HEADER, MCP_OWNER_HEADER, REMOTE_MCP_NAME } from "./remote-mcp/device-object.js";
 import { dotsOwnerAllowed, sha256 } from "./remote-mcp/dots.js";
+import { transferHttp } from "./transfer-http.js";
 import { healthBody, matchRoute } from "./routing.js";
 
 export { MessageRouter } from "./router/durable-object.js";
@@ -54,6 +55,13 @@ function accessVerifierFor(config: AccessConfig, audience: string): AccessJwtVer
 export default {
   async fetch(request: Request, env: RelayEnv, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const transfer = /^\/cap\/transfers\/(tr_[a-f0-9]{32})(?:\/chunks\/(-?\d+))?$/.exec(url.pathname);
+    if (transfer) {
+      if (url.protocol !== "https:" && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(env.RELAY_PUBLIC_ORIGIN)) {
+        return json({error:{code:"https_required"}},400);
+      }
+      return transferHttp(request,env,_ctx,transfer[1]!,transfer[2]);
+    }
     const route = matchRoute({ method: request.method, path: url.pathname });
 
     if (route.kind === "error") return json({ ok: false, error: { code: route.code, message: route.message } }, route.status);

@@ -114,6 +114,8 @@ func runCommand(args []string) error {
 		return err
 	}
 	mcpServer, err := localmcp.New(localmcp.Options{
+		RouterURL:  cfg.WorkerURL,
+		StateDir:   cfg.StateDir,
 		Addr:       cfg.MCPAddr,
 		Tokens:     tokens,
 		ServerName: normalizedToolName(cfg.ToolName),
@@ -161,6 +163,7 @@ func runCommand(args []string) error {
 		Delivery:      delivery,
 		ToolName:      normalizedToolName(cfg.ToolName),
 		Chats:         chats,
+		StateDir:      cfg.StateDir,
 		URL:           cfg.WorkerURL,
 		Headers:       dialHeaders(cfg),
 		DeviceName:    cfg.DeviceName,
