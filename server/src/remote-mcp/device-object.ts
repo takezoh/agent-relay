@@ -58,6 +58,7 @@ const SCHEMA = [
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, owner TEXT NOT NULL
   )`,
   MUSE_SCHEMA,
+  `CREATE TABLE IF NOT EXISTS muse_mail_trial (digest TEXT PRIMARY KEY, message_id TEXT NOT NULL)`,
   ...DOTS_SCHEMA,
 ];
 
@@ -95,6 +96,10 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   // ------------------------------------------------------------------- MCP
 
   override async fetch(request: Request): Promise<Response> {
+    if (request.method === "POST" && request.url === "https://device.internal/muse-notice") {
+      const { id, createdAt } = await request.json<{ id: string; createdAt: string }>();
+      return this.notifyStoredMessage(id, createdAt);
+    }
     const agentId = request.headers.get(MCP_AGENT_HEADER) ?? "";
     if (!isMcpAgentId(agentId) || request.method !== "POST") {
       return json({ error: { code: "bad_request", message: "POST /mcp/<agent_id> through the Worker." } }, 400);
@@ -145,6 +150,32 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     if (this.dots?.active) this.ctx.waitUntil(this.ensureLink().then(() => undefined).catch(() => undefined));
     if (response === null) return new Response(null, { status: 202, headers: mcpHeaders() });
     return json(response, 200, mcpHeaders());
+  }
+
+  private async notifyStoredMessage(id: string, createdAt: string): Promise<Response> {
+    const cutoff = new Date(Date.now() - this.settings().retentionSeconds * 1000).toISOString();
+    if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt))) {
+      return new Response(null, { status: 400 });
+    }
+    const mail = museMail(this.env);
+    if (createdAt >= cutoff && mail) {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM muse_hints WHERE occurred < ?", cutoff);
+      const claim = sql.exec("INSERT OR IGNORE INTO muse_hints (message_id, occurred) VALUES (?, ?)", id, createdAt);
+      const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
+      if (claim.rowsWritten && (!trial || sql.exec(
+        "INSERT OR IGNORE INTO muse_mail_trial (digest, message_id) VALUES (?, ?)", trial, id,
+      ).rowsWritten)) {
+        // Keep the claim even if Gmail accepts the request but its response is lost.
+        await this.ctx.storage.sync();
+        try {
+          await mail(id);
+        } catch {
+          return new Response(null, { status: 502 });
+        }
+      }
+    }
+    return new Response(null, { status: 204 });
   }
 
   private setProfile(name: string, owner: string): void {
@@ -301,8 +332,7 @@ export class RemoteMcpDevice extends DurableObject<Env> {
         if (frame.code === "protocol_mismatch") this.onLinkClosed(ws);
         return;
       case "notify":
-        if ((frame.agent_id === "muse" && this.deviceName === REMOTE_MCP_NAME && museMail(this.env)) ||
-            (frame.agent_id === "dots" && this.dots?.active)) {
+        if (frame.agent_id === "dots" && this.dots?.active) {
           this.ctx.waitUntil(this.scan(frame.agent_id));
         }
         return;
@@ -330,34 +360,15 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   }
 
   private async scanUnread(agentId: string): Promise<void> {
-    const sql = this.ctx.storage.sql;
-    const mail = agentId === "muse" ? museMail(this.env) : null;
-    const dots = agentId === "dots" ? this.dots : undefined;
-    if (!mail && !dots?.active) return;
-    if (mail) sql.exec("DELETE FROM muse_hints WHERE occurred < ?",
-      new Date(Date.now() - this.settings().retentionSeconds * 1000).toISOString());
+    const dots = this.dots;
+    if (!dots?.active) return;
     let cursor: string | null = null;
-    let hintSent = false;
     do {
       const result = await this.callTool(agentId, "list_messages", { unread_only: true, limit: 100, cursor });
       if (result.isError || !Array.isArray(result.structured.messages)) return;
       for (const message of result.structured.messages) {
         if (typeof message?.message_id !== "string" || typeof message.created_at !== "string") continue;
-        dots?.enqueue(message.message_id, message.created_at);
-        if (!mail) continue;
-        const inserted = sql.exec(
-          "INSERT OR IGNORE INTO muse_hints (message_id, occurred) VALUES (?, ?)", message.message_id, message.created_at,
-        );
-        if (!inserted.rowsWritten || hintSent) continue;
-        // Claim before calling the provider. An ambiguous provider response must
-        // not produce a second email. The inbox remains available if mail fails.
-        hintSent = true;
-        try {
-          await this.ctx.storage.sync();
-          await mail(message.message_id);
-        } catch {
-          console.warn("Muse unread email could not be sent.");
-        }
+        dots.enqueue(message.message_id, message.created_at);
       }
       cursor = typeof result.structured.next_cursor === "string" ? result.structured.next_cursor : null;
     } while (cursor);
@@ -395,8 +406,6 @@ export class RemoteMcpDevice extends DurableObject<Env> {
         const ws = await this.ensureLink();
         this.syncDeclaration(ws, new Date().toISOString());
         if (this.dots?.active) await this.scan("dots");
-        if (this.deviceName === REMOTE_MCP_NAME && museMail(this.env) &&
-          declared.some((agent) => agent.agent_id === "muse")) await this.scan("muse");
       } catch {
         // the next alarm retries
       }

@@ -22,6 +22,7 @@
 
 import { Transfers, transferSchema } from "./transfers.js";
 import { TransferError } from "./core/transfers.js";
+import { sha256 } from "../remote-mcp/dots.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { handoffConfig } from "../handoff/http.js";
@@ -244,6 +245,11 @@ export class MessageRouter extends DurableObject<Env> {
           isConnected: (id) => this.openSockets(id).length > 0,
           refreshAgents: (id) => this.requestRefresh(id, settings),
           notify: (id, agentId) => this.notify(id, agentId),
+          museStored: (id, createdAt, body) => {
+            this.ctx.waitUntil(this.notifyStoredMuse(id, createdAt, body).catch(() => {
+              console.warn("Muse stored-message notification failed", id);
+            }));
+          },
           newMessageId,
           callTool: (id, request) => this.callTool(id, request),
         }).catch(e => {
@@ -276,6 +282,16 @@ export class MessageRouter extends DurableObject<Env> {
 
   private openSockets(deviceId: string): WebSocket[] {
     return this.ctx.getWebSockets(deviceId).filter((socket) => socket.readyState === 1 /* OPEN */);
+  }
+
+  private async notifyStoredMuse(id: string, createdAt: string, body: string): Promise<void> {
+    const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
+    if (trial && await sha256(body) !== trial) return;
+    const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
+    const result = await device.fetch("https://device.internal/muse-notice", {
+      method: "POST", body: JSON.stringify({ id, createdAt }),
+    });
+    if (!result.ok) throw new Error("Muse notice refused");
   }
 
   /** Fire-and-forget: a lost notify is made good by the resync on hello. */

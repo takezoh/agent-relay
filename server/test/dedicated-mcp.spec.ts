@@ -76,6 +76,13 @@ it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppress
       .find((agent: { self: boolean }) => agent.self).agent).toBe(MUSE);
     expect((await tool("/duet/mcp", "list_agents")).agents.find((agent: { self: boolean }) => agent.self).agent).toBe(DUET);
     expect((await rpc("/duet/mcp", "initialize")).result.capabilities).toEqual({ tools: { listChanged: false } });
+    if (outcome === "ambiguous") {
+      await runInDurableObject(routerStub(), (_instance, state) => {
+        for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "disconnect before storage");
+      });
+      await vi.waitFor(async () => expect(await runInDurableObject(routerStub(), (_instance, state) =>
+        state.getWebSockets("cf:remote-mcp").filter(socket => socket.readyState === 1).length)).toBe(0));
+    }
     const sent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
       to: MUSE, body: "Private Muse body", idempotency_key: "same-muse-message",
     }));
@@ -85,6 +92,17 @@ it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppress
       "From: <owner-email>", "To: <muse-address>", "Subject: Agent Relay has unread mail", "",
       `Retrieve the Relay message with get_message using message_id ${id}.`,
     ].join("\r\n"));
+    const replay = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
+      to: MUSE, body: "Private Muse body", idempotency_key: "same-muse-message",
+    }));
+    expect(replay.idempotent_replay).toBe(true);
+    for (const [messageId, createdAt] of [[id, new Date().toISOString()], ["msg_111111111111", "2001-01-01T00:00:00.000Z"]]) {
+      const response = await muse.fetch("https://device.internal/muse-notice", {
+        method: "POST", body: JSON.stringify({ id: messageId, createdAt }),
+      });
+      expect(response.status).toBe(204);
+    }
+    expect(gmail).toHaveBeenCalledTimes(2);
     const noticeId = notices[0]!.match(/message_id (msg_\w+)\.$/)?.[1];
     expect((await tool("/muse/mcp", "get_message", { message_id: noticeId })).message).toMatchObject({
       message_id: id, body: "Private Muse body",
