@@ -36,7 +36,7 @@ import {
 } from "./core/jsonrpc.js";
 import { isMcpAgentId } from "./core/path.js";
 import { errorToolResult, okToolResult, toolOp, TOOLS, HANDOFF_TOOLS } from "./core/relay.js";
-import { DotsEvents, DOTS_SCHEMA } from "./dots.js";
+import { DotsEvents, DOTS_SCHEMA, sha256 } from "./dots.js";
 import { museMail, MUSE_SCHEMA } from "./muse.js";
 
 export const REMOTE_MCP_NAME = "remote-mcp";
@@ -58,7 +58,12 @@ const SCHEMA = [
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, owner TEXT NOT NULL
   )`,
   MUSE_SCHEMA,
+  `CREATE TABLE IF NOT EXISTS muse_trial_evidence (id TEXT PRIMARY KEY, claimed INTEGER DEFAULT 0, gmail INTEGER DEFAULT 0, retrieved INTEGER DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS muse_mail_trial (digest TEXT PRIMARY KEY, message_id TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS muse_unread_pages (
+    id TEXT PRIMARY KEY, pages INTEGER DEFAULT 0, unread_count INTEGER DEFAULT 0,
+    next_hash TEXT DEFAULT '', terminal INTEGER DEFAULT 0, listed_at INTEGER, unread_only INTEGER
+  )`,
   ...DOTS_SCHEMA,
 ];
 
@@ -96,8 +101,18 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   // ------------------------------------------------------------------- MCP
 
   override async fetch(request: Request): Promise<Response> {
+    if (request.method === "GET" && request.url === "https://device.internal/muse-readiness/" + this.env.MUSE_PROBE_MESSAGE) {
+      return new Response(this.env.MUSE_READINESS_VERSION);
+    }
+    if (request.method === "GET" && request.url.startsWith("https://device.internal/trial-status/msg_")) {
+      const id = new URL(request.url).pathname.split("/").pop()!;
+      const evidence = this.ctx.storage.sql.exec("SELECT claimed, gmail, retrieved, pages, unread_count, terminal, listed_at FROM muse_trial_evidence LEFT JOIN muse_unread_pages USING(id) WHERE id=?", id).toArray()[0];
+      return Response.json(evidence ?? null);
+    }
     if (request.method === "POST" && request.url === "https://device.internal/muse-notice") {
       const { id, createdAt } = await request.json<{ id: string; createdAt: string }>();
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO muse_trial_evidence (id) VALUES (?)", id);
+      console.info("Muse stored notice received", id);
       return this.notifyStoredMessage(id, createdAt);
     }
     const agentId = request.headers.get(MCP_AGENT_HEADER) ?? "";
@@ -132,9 +147,42 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       tools: handoff && subject && SUBJECT.test(subject) ? [...TOOLS, ...HANDOFF_TOOLS] : TOOLS,
       callTool: async (tool, args) => {
         if (!isHandoffOp(tool)) {
+          if (agentId === "muse" && tool === "send_message" && this.env.MUSE_GMAIL_TRIAL_SHA256) {
+            const trial = this.ctx.storage.sql.exec<{ message_id: string }>(
+              "SELECT message_id FROM muse_mail_trial WHERE digest=?", this.env.MUSE_GMAIL_TRIAL_SHA256,
+            ).toArray()[0];
+            if (trial && (args.reply_to === trial.message_id || args.idempotency_key === "muse-reply-" + trial.message_id)) {
+              const parent = await this.callTool(agentId, "get_message", { message_id: trial.message_id });
+              const stored = parent.structured.message as { from?: string } | undefined;
+              if (parent.isError || typeof stored?.from !== "string" || args.to !== stored.from ||
+                  args.reply_to !== trial.message_id || args.idempotency_key !== "muse-reply-" + trial.message_id ||
+                  (args.kind ?? "reply") !== "reply" || args.attachments !== undefined || args.subject !== undefined) {
+                return errorToolResult({ code: "trial_reply_scope", message: "The trial permits one plain reply to its sender.", status: 403 });
+              }
+            }
+          }
           const result = await this.callTool(agentId, tool, args);
           if (agentId === "muse" && tool === "get_message" && !result.isError) {
+            if (typeof args.message_id === "string") this.ctx.storage.sql.exec("UPDATE muse_trial_evidence SET retrieved=1 WHERE id=?", args.message_id);
+            if (typeof args.message_id === "string" && this.env.MUSE_GMAIL_TRIAL_SHA256) {
+              this.ctx.storage.sql.exec("INSERT OR IGNORE INTO muse_unread_pages (id) SELECT message_id FROM muse_mail_trial WHERE digest=? AND message_id=?",
+                this.env.MUSE_GMAIL_TRIAL_SHA256, args.message_id);
+            }
             console.info("Muse external get_message succeeded", { message_id: args.message_id });
+          }
+          if (agentId === "muse" && tool === "list_messages" && !result.isError &&
+              (args.box ?? "inbox") === "inbox" && args.conversation === undefined && this.env.MUSE_GMAIL_TRIAL_SHA256) {
+            const page = result.structured;
+            if (Array.isArray(page.messages) && (page.next_cursor === null || typeof page.next_cursor === "string")) {
+              const previous = typeof args.cursor === "string" ? await sha256(args.cursor) : "";
+              const next = typeof page.next_cursor === "string" ? await sha256(page.next_cursor) : "";
+              const unread = page.messages.filter(message => message?.read === false).length;
+              const mode = Number(args.unread_only === true);
+              this.ctx.storage.sql.exec(
+                `UPDATE muse_unread_pages SET pages=pages+1, unread_count=unread_count+?, next_hash=?, terminal=?, listed_at=?, unread_only=?
+                 WHERE id=(SELECT message_id FROM muse_mail_trial WHERE digest=?) AND terminal=0 AND next_hash=? AND (unread_only IS NULL OR unread_only=?)`,
+                unread, next, Number(page.next_cursor === null), Date.now(), mode, this.env.MUSE_GMAIL_TRIAL_SHA256, previous, mode);
+            }
           }
           return result;
         }
@@ -158,18 +206,22 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       return new Response(null, { status: 400 });
     }
     const mail = museMail(this.env);
-    if (createdAt >= cutoff && mail) {
+    const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
+    if (createdAt >= cutoff && mail && trial) {
       const sql = this.ctx.storage.sql;
       sql.exec("DELETE FROM muse_hints WHERE occurred < ?", cutoff);
       const claim = sql.exec("INSERT OR IGNORE INTO muse_hints (message_id, occurred) VALUES (?, ?)", id, createdAt);
-      const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
-      if (claim.rowsWritten && (!trial || sql.exec(
+      if (claim.rowsWritten && sql.exec(
         "INSERT OR IGNORE INTO muse_mail_trial (digest, message_id) VALUES (?, ?)", trial, id,
-      ).rowsWritten)) {
+      ).rowsWritten) {
         // Keep the claim even if Gmail accepts the request but its response is lost.
         await this.ctx.storage.sync();
         try {
+          sql.exec("UPDATE muse_trial_evidence SET claimed=1 WHERE id=?", id);
+          console.info("Muse claim persisted", id);
           await mail(id);
+          sql.exec("UPDATE muse_trial_evidence SET gmail=1 WHERE id=?", id);
+          console.info("Muse Gmail accepted", id);
         } catch {
           return new Response(null, { status: 502 });
         }

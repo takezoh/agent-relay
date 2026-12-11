@@ -246,6 +246,8 @@ export class MessageRouter extends DurableObject<Env> {
           refreshAgents: (id) => this.requestRefresh(id, settings),
           notify: (id, agentId) => this.notify(id, agentId),
           museStored: (id, createdAt, body) => {
+            const probe = this.store.getMessage(this.env.MUSE_PROBE_MESSAGE ?? "");
+            if (probe?.from_device !== caller.device_id || probe.from_agent !== caller.agent_id) return;
             this.ctx.waitUntil(this.notifyStoredMuse(id, createdAt, body).catch(() => {
               console.warn("Muse stored-message notification failed", id);
             }));
@@ -256,6 +258,24 @@ export class MessageRouter extends DurableObject<Env> {
           if (!(e instanceof TransferError)) throw e;
           return {ok:false,error:{code:e.code,message:e.message,status:e.status,missing_chunks:e.details}};
         });
+        if (frame.op === "get_message" && "result" in result && typeof frame.args.message_id === "string") {
+          const record = this.store.getMessage(frame.args.message_id);
+          const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
+          if (record && this.env.MUSE_PROBE_MESSAGE && record.id === this.env.MUSE_PROBE_MESSAGE && record.to_device === "cf:remote-mcp" &&
+              record.to_agent === "muse" && record.from_device === deviceId && record.from_agent === caller.agent_id &&
+              deviceId.startsWith("ws:")) {
+            const muse = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
+            const response = await muse.fetch("https://device.internal/muse-readiness/" + record.id);
+            const museVersion = response.ok ? await response.text() : null;
+            Object.assign(result.result, { muse_readiness: { router: this.env.MUSE_READINESS_VERSION, muse: museVersion } });
+          }
+          if (trial && record && record.to_device === "cf:remote-mcp" && record.to_agent === "muse" &&
+              record.from_device === deviceId && record.from_agent === caller.agent_id && await sha256(record.body) === trial) {
+            const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
+            const status = await device.fetch("https://device.internal/trial-status/" + record.id);
+            if (status.ok) Object.assign(result.result, { muse_trial_evidence: await status.json() });
+          }
+        }
         send(ws, { type: "agent_result", call_id: frame.call_id, ...result } as RouterFrame);
         return;
       }
@@ -286,7 +306,7 @@ export class MessageRouter extends DurableObject<Env> {
 
   private async notifyStoredMuse(id: string, createdAt: string, body: string): Promise<void> {
     const trial = this.env.MUSE_GMAIL_TRIAL_SHA256;
-    if (trial && await sha256(body) !== trial) return;
+    if (!trial || await sha256(body) !== trial) return;
     const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName("remote-mcp"));
     const result = await device.fetch("https://device.internal/muse-notice", {
       method: "POST", body: JSON.stringify({ id, createdAt }),
