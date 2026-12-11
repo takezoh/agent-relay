@@ -32,6 +32,7 @@ import {
 import { notifyOnStore } from "../core/notify.js";
 import { deviceFailure, findTool, resultTooLarge, validateCallInput } from "../core/tools.js";
 import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../core/policy.js";
+import type { Principal } from "../core/principal.js";
 import type { AgentOp, CallError, HandoffOp } from "../../wire.js";
 import type { DeviceRow, StorePort } from "../store.js";
 
@@ -49,6 +50,8 @@ export interface OpContext {
   transfers?: Transfers;
   /** The calling Agent: the device comes from the socket, the agent from the frame. */
   caller: AgentRef;
+  /** How the calling device authenticated: the owner sign-in or a Service Token. */
+  principal: Principal;
   now: string;
   settings: OpSettings;
   isConnected(deviceId: string): boolean;
@@ -405,8 +408,18 @@ async function callDeviceTool(args: Record<string, unknown>, ctx: OpContext): Pr
   if (!device || !reachable(device, ctx)) return unreachableDevice(input.device);
   // A call needs the device now: nothing is queued for later.
   if (!ctx.isConnected(input.device)) return deviceOffline(input.device);
-  if (!findTool(ctx.store.getDeviceTools(input.device)?.tools ?? [], input.tool)) {
+  const tool = findTool(ctx.store.getDeviceTools(input.device)?.tools ?? [], input.tool);
+  if (!tool) {
     return fail(failure("unknown_tool", `Device ${input.device} declares no tool named ${input.tool}.`, 404));
+  }
+  if (tool["requiresHuman"] === true && ctx.principal !== "human") {
+    return fail(
+      failure(
+        "forbidden",
+        `Tool ${input.tool} runs only for a human caller; this call came through a device credential.`,
+        403,
+      ),
+    );
   }
 
   const outcome = await ctx.callTool(input.device, {

@@ -205,6 +205,7 @@ A message is `{message_id, from, to, subject, body, kind, reply_to, thread_id, s
 - **Unknown outcomes.** No answer in time is `tool_timeout` (504); the device's socket closing first is `tool_outcome_unknown` (502). The tool may have run in both cases. The relay never repeats a call, so a call runs a tool at most once. A caller may retry with the same `request_id`, which reaches the device unchanged; a device with side effects should remember recent results by `(caller, request_id)` for 10 minutes and answer a repeat with the same result.
 - **Waiting.** The calling device waits for the router's answer `timeout_seconds` plus 5 seconds, so the router's `tool_timeout` arrives first. There is no cancel frame: the timeout and a closed socket end every call.
 - **Permission.** Any declared Agent may call any device's tool, including tools with side effects. The device decides: it sees `caller` and may answer `forbidden`.
+- **Human-only tools.** A tool with `requiresHuman: true` runs only when the calling Agent came through the owner sign-in (`/mcp`), never from a device credential. The router checks this before it sends `tool_call`; the device sees no identity.
 
 ## Reachability
 

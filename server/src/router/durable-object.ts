@@ -36,6 +36,7 @@ import {
 } from "../wire.js";
 import { runOp, type ToolCallOutcome, type ToolCallRequest } from "./app/ops.js";
 import { formatAgentRef, isDeviceId } from "./core/address.js";
+import { principalOf } from "./core/principal.js";
 import { clampObservedAt, unreachableDeviceIds, type RefreshOutcome } from "./core/directory.js";
 import { newMessageId, retentionCutoff } from "./core/messaging.js";
 import { resyncTargets } from "./core/notify.js";
@@ -234,6 +235,7 @@ export class MessageRouter extends DurableObject<Env> {
         const result = await runOp(frame.op, frame.args, {
           store: this.store,
           caller,
+          principal: principalOf(deviceId),
           handoff: handoff ? (op, args) =>
             runHandoff(handoff, { kind: "local", device: deviceId, agent: frame.agent_id }, op, args) : undefined,
           transfers: this.transfers,

@@ -23,6 +23,7 @@ interface Harness {
   connected: Set<string>;
   calls: { deviceId: string; request: ToolCallRequest }[];
   answer: ToolCallOutcome;
+  principal: "human" | "machine";
   call(op: AgentOp, args?: Record<string, unknown>): Promise<OpResult>;
 }
 
@@ -33,10 +34,12 @@ function harness(): Harness {
     connected: new Set([BOX, MCP]),
     calls: [],
     answer: { kind: "result", result: { content: [{ type: "text", text: "green" }], isError: false } },
+    principal: "human",
     async call(op, args = {}) {
       const ctx: OpContext = {
         store: h.store,
         caller: MUSE,
+        principal: h.principal,
         now: h.now,
         settings: { deviceGraceSeconds: 600, retentionSeconds: 7 * 24 * 3600, agentsStaleSeconds: 900 },
         isConnected: (deviceId) => h.connected.has(deviceId),
@@ -168,5 +171,28 @@ describe("call_device_tool", () => {
     h.store.replaceAgents(MCP, [], T0);
     expect(refused(await h.call("call_device_tool", { device: BOX, tool: "build_status" })).code).toBe("unknown_agent");
     expect(h.calls).toEqual([]);
+  });
+});
+
+describe("requiresHuman", () => {
+  const HUMAN_ONLY = { name: "dangerous", inputSchema: { type: "object" }, requiresHuman: true };
+
+  it("refuses a machine caller without calling the device", async () => {
+    const h = harness();
+    h.store.replaceDeviceTools(BOX, [HUMAN_ONLY], 0, T0);
+    h.principal = "machine";
+
+    const outcome = await h.call("call_device_tool", { device: BOX, tool: "dangerous", arguments: {} });
+    expect(outcome).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("lets a human caller run it", async () => {
+    const h = harness();
+    h.store.replaceDeviceTools(BOX, [HUMAN_ONLY], 0, T0);
+
+    const outcome = await h.call("call_device_tool", { device: BOX, tool: "dangerous", arguments: {} });
+    expect(outcome.ok).toBe(true);
+    expect(h.calls).toHaveLength(1);
   });
 });

@@ -43,7 +43,11 @@
           "description": { "type": "string" },
           "inputSchema": { "type": "object" },
           "outputSchema": { "type": "object" },
-          "annotations": { "type": "object" }
+          "annotations": { "type": "object" },
+          "requiresHuman": {
+            "type": "boolean",
+            "description": "The router refuses this tool unless the calling Agent came through the owner sign-in (the human route)."
+          }
         }
       }
     },

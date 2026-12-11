@@ -2,10 +2,11 @@
  * Device tools, pure rules: what the router checks in a declared tool list, in
  * `call_device_tool` arguments, and in what a device answers to `tool_call`.
  *
- * A device defines its tools freely. The router does not interpret them: it
- * checks a name, an object inputSchema and sizes, and keeps every other field as
- * the device wrote it. It never checks arguments against a schema; the device
- * does (`invalid_arguments`).
+ * A device defines its tools freely. The router checks a name, an object
+ * inputSchema and sizes, and keeps every other field as the device wrote it. One
+ * optional field it does read: `requiresHuman` (the caller must have come
+ * through the owner sign-in). It never checks arguments against a schema; the
+ * device does (`invalid_arguments`).
  */
 
 import { isDeviceId } from "./address.js";
