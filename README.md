@@ -4,6 +4,8 @@ Agent Relay carries messages between Agents on different devices. An Agent is an
 
 The relay runs as one Cloudflare Worker. Its state lives in a Durable Object; the daemon on each computer has no state of its own beyond its per-bot Local MCP tokens.
 
+[Agent Auth](https://github.com/takezoh/agent-auth) is a separate Worker (its own repository) that owns the human-approval guarantee: a request for one exact operation, a human decision page behind its own Access application, and a frozen record the consuming service executes from. It is not an identity provider; Cloudflare Access does identity. The relay and any other MCP service call it for the human decision.
+
 ## Components
 
 ```text
@@ -21,11 +23,13 @@ Remote MCP client (Muse, Duet, Dots)          Orca bots on a computer
 └───────────────────────────────────────────┘
 adapters/orca/   OrcaCliAdapter for the daemon (environment cleanup, --on, --retry-request)
 protocol/        The router–device contract: version, JSON Schema, fixtures, tools.json
+agent-auth       Human approval service, in its own repository (not in this tree)
 ```
 
 - **Router** (`server/src/router/`). One `MessageRouter` Durable Object named `router`. It keeps the device directory, each device's Agent list, the messages, and one read position per recipient Agent. It has no MCP endpoint: every caller is a device on a WebSocket.
 - **Remote MCP devices** (`server/src/remote-mcp/`). Muse, Duet, and Dots share a Durable Object class and connect independently to the router. Muse retains its existing inbox at the address `cf:remote-mcp/muse`. See the [dedicated client configuration](server/README.md#dedicated-client-configuration).
 - **Daemon** (`daemon/`). One `relayd` per computer. It declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and relays the bot's own tool calls from its Local MCP server to the router.
+- **Human approval** ([agent-auth](https://github.com/takezoh/agent-auth)). A separate Worker with its own origin and two Access applications (machine Service Token, human interactive login). It stores one immutable operation per request, binds the designated approver, and serves the decision page. Consumers call `request_approval` / `get_approval_status` and execute only from the frozen operation.
 
 The Go module lives at the repository root (`github.com/takezoh/agent-relay`). Go's `internal` rule keeps `daemon/internal/*` private to `daemon/`, so `adapters/orca` stays independent of the daemon.
 
@@ -86,6 +90,7 @@ These checks need no Cloudflare account.
 ```sh
 # Worker (TypeScript, Vitest on workerd)
 cd server && npm ci && npm test && npm run typecheck
+# Agent Auth lives in its own repository: https://github.com/takezoh/agent-auth
 
 # Go 1.26, from the repository root: daemon, adapters/orca and protocol together
 go vet ./...
@@ -113,6 +118,7 @@ A bot inside a sandbox VM calls the Local MCP server through `host.docker.intern
 - A bot's Local MCP token names the calling bot. It is a label between bots on one computer, not isolation between them. The server listens on loopback only.
 - The daemon invokes the Orca CLI with an executable and an argument array and sends the body on stdin. It sends only to `bot:<uuid>`.
 - In the Orca mail, the relay's header comes first and the sender's text follows between two boundary lines derived from the message id, so a sender cannot write a line that passes for the relay's header.
+- **The human decision is a separate channel.** Agent Auth verifies the human token against an audience exclusive to the human application and requires a verified email and subject; a machine Service Token carries `common_name` and no email, so it cannot decide. The decision is a form POST with the exact origin and a CSRF value that only the page contains. An LLM can request and read its own request, but cannot open the decision page without an interactive Access session.
 
 ## Before deploying protocol v2
 

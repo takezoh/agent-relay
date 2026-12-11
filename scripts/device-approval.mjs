@@ -73,10 +73,10 @@ async function main([command, id, operationPath]) {
     return;
   }
   checkReplayWindow(id);
-  const { RELAY_APPROVAL_ORIGIN, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, RELAY_APPROVAL_STATE } = process.env;
-  const origin = new URL(RELAY_APPROVAL_ORIGIN);
-  if (origin.protocol !== "https:" || origin.origin !== RELAY_APPROVAL_ORIGIN ||
-      !CF_ACCESS_CLIENT_ID || !CF_ACCESS_CLIENT_SECRET) throw new Error("Configure the relay HTTPS origin and device token");
+  const { AGENT_AUTH_ORIGIN, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, AGENT_APPROVAL_STATE } = process.env;
+  const origin = new URL(AGENT_AUTH_ORIGIN);
+  if (origin.protocol !== "https:" || origin.origin !== AGENT_AUTH_ORIGIN ||
+      !CF_ACCESS_CLIENT_ID || !CF_ACCESS_CLIENT_SECRET) throw new Error("Configure the Agent Auth HTTPS origin and service token");
   const headers = { "cf-access-client-id": CF_ACCESS_CLIENT_ID, "cf-access-client-secret": CF_ACCESS_CLIENT_SECRET };
   const endpoint = new URL("/device/approvals/" + id, origin);
   async function request(url, options = {}) {
@@ -98,10 +98,10 @@ async function main([command, id, operationPath]) {
     console.log(JSON.stringify(state));
     return;
   }
-  if (!RELAY_APPROVAL_STATE) throw new Error("Configure a private persistent RELAY_APPROVAL_STATE directory");
+  if (!AGENT_APPROVAL_STATE) throw new Error("Configure a private persistent AGENT_APPROVAL_STATE directory");
   const receipt = state.status === "approved"
-    ? await recordApprovedText({ directory: RELAY_APPROVAL_STATE, id, operation: state.operation })
-    : state.status === "expired" ? await readReceipt(resolve(RELAY_APPROVAL_STATE, id + ".json")) : undefined;
+    ? await recordApprovedText({ directory: AGENT_APPROVAL_STATE, id, operation: state.operation })
+    : state.status === "expired" ? await readReceipt(resolve(AGENT_APPROVAL_STATE, id + ".json")) : undefined;
   if (receipt === undefined) {
     console.log(state.status);
     return;

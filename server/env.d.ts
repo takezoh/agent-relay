@@ -4,8 +4,6 @@
 // requests) with nothing configured. See README "Predeployment checklist".
 
 interface RelayEnv {
-  readonly DEVICE_APPROVALS?: DurableObjectNamespace;
-  readonly ACCESS_APPROVAL_CLIENT_ID?: string;
   readonly HANDOFFS?: DurableObjectNamespace;
   readonly HANDOFF_BUCKET?: R2Bucket;
   readonly HANDOFF_ENABLED?: string;

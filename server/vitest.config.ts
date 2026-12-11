@@ -32,7 +32,6 @@ export default defineConfig({
           ACCESS_AUD_DUET: "test-aud-duet",
           ACCESS_AUD_DOTS: "test-aud-dots",
           ACCESS_AUD_HUMAN: "test-aud-reader",
-          ACCESS_APPROVAL_CLIENT_ID: "dummy-device",
           HANDOFF_ORIGIN: "https://relay.test",
           HANDOFF_ENABLED: "true",
           HANDOFF_LOCAL_AGENT: "ws:test-client-id/fixture-toolsmith",

@@ -173,4 +173,4 @@ Use `wrangler secret put` for the following.
 
 See [Private handoffs](HANDOFF.md) for the opt-in MCP tools, human pages, Access configuration, and local verification.
 
-See [Device approvals](DEVICE-APPROVAL.md) for the authenticated device HTTP operations, browser decisions, local deduplication demo, and shared human audience migration.
+Device approvals are no longer served by this Worker; they live in the separate [Agent Auth](https://github.com/takezoh/agent-auth) service. This Worker keeps its own Access verification for `/handoff/read/*` only.

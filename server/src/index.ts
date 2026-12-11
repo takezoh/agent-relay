@@ -29,14 +29,12 @@ import { MAX_MCP_BODY_BYTES, MCP_AGENT_HEADER, MCP_DEVICE_HEADER, MCP_OWNER_HEAD
 import { dotsOwnerAllowed, sha256 } from "./remote-mcp/dots.js";
 import { transferHttp } from "./transfer-http.js";
 import { healthBody, matchRoute } from "./routing.js";
-import { approvalHttp } from "./approval/http.js";
 import { handoffHttp } from "./handoff/http.js";
 import { handoffDeviceHttp } from "./handoff/device-http.js";
 import { MCP_SUBJECT_HEADER } from "./handoff/mcp.js";
 
 export { MessageRouter } from "./router/durable-object.js";
 export { RemoteMcpDevice } from "./remote-mcp/device-object.js";
-export { DeviceApproval } from "./approval/object.js";
 export { Handoff } from "./handoff/object.js";
 
 // Not exported: the Workers runtime treats every named export of the entry
@@ -63,9 +61,6 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/handoff" || url.pathname.startsWith("/handoff/")) return handoffHttp(request, url, env);
     if (url.pathname === "/device/handoff/mcp") return handoffDeviceHttp(request, url, env, accessVerifierFor);
-    if (url.pathname.startsWith("/approval/") || url.pathname.startsWith("/device/approvals/")) {
-      return approvalHttp(request, url, env, accessVerifierFor);
-    }
     const transfer = /^\/cap\/transfers\/(tr_[a-f0-9]{32})(?:\/chunks\/(-?\d+))?$/.exec(url.pathname);
     if (transfer) {
       if (url.protocol !== "https:" && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(env.RELAY_PUBLIC_ORIGIN)) {

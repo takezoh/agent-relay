@@ -19,7 +19,7 @@ export async function handoffDeviceHttp(request: Request, url: URL, env: RelayEn
   const clientId = env.HANDOFF_TOOLSMITH_CLIENT_ID;
   const agent = env.HANDOFF_TOOLSMITH_AGENT;
   if (!config || url.origin !== config.origin || !access || env.DEVICE_AUTH !== "access-jwt" ||
-      !clientId || clientId === env.ACCESS_APPROVAL_CLIENT_ID || !isAgentId(agent) ||
+      !clientId || !isAgentId(agent) ||
       [access.mcp, env.ACCESS_AUD_HUMAN, env.ACCESS_AUD_MUSE, env.ACCESS_AUD_DUET, env.ACCESS_AUD_DOTS]
         .some(audience => audience?.trim() === access.device)) {
     return new Response(null, { status: 404, headers });

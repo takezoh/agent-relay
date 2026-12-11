@@ -8,7 +8,7 @@ const worker = "agent-relay";
 export default defineConfig(({ mode, isPreview }) => {
   const handoffsEnabled = (mode === "handoffs" || mode === "handoffs-toolsmith") && !isPreview;
   const toolSmith = (mode === "handoffs-toolsmith" || mode === "handoffs-toolsmith-recovery") && !isPreview;
-  const approvalBindings = (mode === "approvals" || handoffsEnabled || toolSmith) && !isPreview ? toolSmithApprovalBindings() : {};
+  const humanBindings = (handoffsEnabled || toolSmith) && !isPreview ? toolSmithHumanBindings() : {};
   return {
     worker: {
       name: worker,
@@ -20,13 +20,11 @@ export default defineConfig(({ mode, isPreview }) => {
       exports: {
         MessageRouter: workerExports.durableObject({ storage: "sqlite" }),
         RemoteMcpDevice: workerExports.durableObject({ storage: "sqlite" }),
-        DeviceApproval: workerExports.durableObject({ storage: "sqlite" }),
         Handoff: workerExports.durableObject({ storage: "sqlite" }),
       },
       env: {
         RELAY_ROUTER: bindings.durableObject({ worker, exportName: "MessageRouter" }),
         REMOTE_MCP: bindings.durableObject({ worker, exportName: "RemoteMcpDevice" }),
-        DEVICE_APPROVALS: bindings.durableObject({ worker, exportName: "DeviceApproval" }),
         HANDOFFS: bindings.durableObject({ worker, exportName: "Handoff" }),
         RELAY_BLOBS: bindings.r2({ name: "agent-relay-attachments" }),
         RELAY_PUBLIC_ORIGIN: bindings.text("https://<relay-host>"),
@@ -49,7 +47,7 @@ export default defineConfig(({ mode, isPreview }) => {
         DOTS_ACCESS_SUBJECTS: bindings.secret(),
         RELAY_MCP_ADMINS: bindings.secret(),
         RELAY_MCP_LIST_DEVICES_CLIENT_ID: bindings.secret(),
-        ...approvalBindings,
+        ...humanBindings,
         ...(handoffsEnabled ? { HANDOFF_ENABLED: bindings.text("true") } : {}),
         ...(toolSmith ? toolSmithHandoffBindings() : {}),
       },
@@ -69,13 +67,15 @@ function toolSmithHandoffBindings() {
   };
 }
 
-function toolSmithApprovalBindings() {
+// The human Access application now covers only /handoff/read/*; device approvals
+// live in the separate agent-auth Worker. The historical local configuration file
+// name is kept so an existing deployment record still resolves its audience.
+function toolSmithHumanBindings() {
   const config = loadToolSmithConfig("approval-deploy.json");
-  if (!/^[a-f0-9]{32}\.access$/.test(config.clientId) || !/^[a-f0-9]{64}$/.test(config.audience)) {
-    throw new Error("Invalid ToolSmith approval Client ID or Access audience");
+  if (!/^[a-f0-9]{64}$/.test(config.audience)) {
+    throw new Error("Invalid human Access audience");
   }
   return {
-    ACCESS_APPROVAL_CLIENT_ID: bindings.text(config.clientId),
     ACCESS_AUD_HUMAN: bindings.text(config.audience),
     HANDOFF_ORIGIN: bindings.text("https://<relay-host>"),
   };
