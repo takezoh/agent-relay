@@ -126,7 +126,13 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     const response = await handleJsonRpc(parsed.message, {
       tools: handoff && subject && SUBJECT.test(subject) ? [...TOOLS, ...HANDOFF_TOOLS] : TOOLS,
       callTool: async (tool, args) => {
-        if (!isHandoffOp(tool)) return this.callTool(agentId, tool, args);
+        if (!isHandoffOp(tool)) {
+          const result = await this.callTool(agentId, tool, args);
+          if (agentId === "muse" && tool === "get_message" && !result.isError) {
+            console.info("Muse external get_message succeeded", { message_id: args.message_id });
+          }
+          return result;
+        }
         if (!handoff || !subject) {
           return errorToolResult({ code: "handoff_unavailable", message: "Handoff is unavailable for this caller.", status: 403 });
         }
@@ -348,7 +354,7 @@ export class RemoteMcpDevice extends DurableObject<Env> {
         hintSent = true;
         try {
           await this.ctx.storage.sync();
-          await mail();
+          await mail(message.message_id);
         } catch {
           console.warn("Muse unread email could not be sent.");
         }

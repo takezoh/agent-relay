@@ -35,15 +35,33 @@ function stub(name: string) {
   return env.REMOTE_MCP.get(env.REMOTE_MCP.idFromName(name));
 }
 
-it("preserves the Muse inbox, rejects its former URL, coalesces reconnect hints and leaves Duet pull-only", async () => {
+it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppresses reconnect hints after an %s Gmail send", async (outcome) => {
   const muse = stub("remote-mcp");
-  const send = vi.fn(async () => undefined);
+  const notices: string[] = [];
+  const gmail = vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
+    expect(init?.method).toBe("POST");
+    // Exercise workerd's request validation even though the Google response is faked.
+    expect(new Request(target, init).redirect).toBe("manual");
+    if (String(target) === "https://oauth2.googleapis.com/token") {
+      expect(Object.fromEntries(new URLSearchParams(String(init?.body)))).toEqual({
+        client_id: "fake-client", client_secret: "fake-secret", refresh_token: "fake-refresh", grant_type: "refresh_token",
+      });
+      return Response.json({ access_token: "fake-access" });
+    }
+    expect(String(target)).toBe("https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fake-access");
+    const { raw } = JSON.parse(String(init?.body));
+    expect(raw).toMatch(/^[A-Za-z0-9_-]+$/);
+    notices.push(atob(raw.replaceAll("-", "+").replaceAll("_", "/")));
+    if (outcome === "ambiguous") throw new Error("response lost after provider accepted notice");
+    return Response.json({ id: "fake-gmail-id" });
+  });
   await runInDurableObject(muse, (instance) => {
     const instanceEnv: RelayEnv = Reflect.get(instance, "env");
     Object.assign(instanceEnv, {
-      MUSE_EMAIL: { send },
-      MUSE_EMAIL_FROM: "sender@example.com",
-      MUSE_EMAIL_TO: "muse@example.com",
+      MUSE_GMAIL_CLIENT_ID: "fake-client",
+      MUSE_GMAIL_CLIENT_SECRET: "fake-secret",
+      MUSE_GMAIL_REFRESH_TOKEN: "fake-refresh",
     });
   });
   const laptop = await connectDevice({ host: "mcp-tests" });
@@ -58,15 +76,19 @@ it("preserves the Muse inbox, rejects its former URL, coalesces reconnect hints 
       .find((agent: { self: boolean }) => agent.self).agent).toBe(MUSE);
     expect((await tool("/duet/mcp", "list_agents")).agents.find((agent: { self: boolean }) => agent.self).agent).toBe(DUET);
     expect((await rpc("/duet/mcp", "initialize")).result.capabilities).toEqual({ tools: { listChanged: false } });
-    okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
+    const sent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
       to: MUSE, body: "Private Muse body", idempotency_key: "same-muse-message",
     }));
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    expect(send).toHaveBeenCalledWith({
-      from: "sender@example.com", to: "muse@example.com", subject: "Agent Relay has unread mail",
-      text: "Muse has unread messages. Open Muse to read your relay inbox.",
+    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    const id = (sent.message as { message_id: string }).message_id;
+    expect(notices[0]).toBe([
+      "From: <owner-email>", "To: <muse-address>", "Subject: Agent Relay has unread mail", "",
+      `Retrieve the Relay message with get_message using message_id ${id}.`,
+    ].join("\r\n"));
+    const noticeId = notices[0]!.match(/message_id (msg_\w+)\.$/)?.[1];
+    expect((await tool("/muse/mcp", "get_message", { message_id: noticeId })).message).toMatchObject({
+      message_id: id, body: "Private Muse body",
     });
-    expect((await tool("/muse/mcp", "list_messages", { unread_only: true })).messages[0].body).toBe("Private Muse body");
     for (const path of ["/mcp/muse", "/mcp/muse/", "/mcp//muse", "/mcp/%6duse"]) {
       const response = await SELF.fetch(ORIGIN + path, {
         method: "POST", redirect: "manual", headers: authHeaders(),
@@ -83,12 +105,12 @@ it("preserves the Muse inbox, rejects its former URL, coalesces reconnect hints 
       for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "test resync");
     });
     expect(await runDurableObjectAlarm(muse)).toBe(true);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(gmail).toHaveBeenCalledTimes(2);
 
     okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: DUET, body: "Private Duet body" }));
     expect((await tool("/duet/mcp", "list_messages", { unread_only: true })).messages[0].body).toBe("Private Duet body");
     expect((await tool("/muse/mcp", "list_messages", { unread_only: true })).messages).toHaveLength(1);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(gmail).toHaveBeenCalledTimes(2);
   } finally {
     laptop.close();
     await laptop.closed;

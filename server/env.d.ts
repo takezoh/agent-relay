@@ -37,11 +37,9 @@ interface RelayEnv {
   readonly DOTS_CALLBACK_HOSTS?: string;
   readonly DOTS_EGRESS_URL?: string;
   readonly DOTS_EGRESS_TOKEN?: string;
-  readonly MUSE_EMAIL?: {
-    send(message: { from: string; to: string; subject: string; text: string }): Promise<unknown>;
-  };
-  readonly MUSE_EMAIL_FROM?: string;
-  readonly MUSE_EMAIL_TO?: string;
+  readonly MUSE_GMAIL_CLIENT_ID?: string;
+  readonly MUSE_GMAIL_CLIENT_SECRET?: string;
+  readonly MUSE_GMAIL_REFRESH_TOKEN?: string;
   /** How long a disconnected device stays reachable (default 600). */
   readonly RELAY_DEVICE_GRACE_SECONDS?: string;
   /** How long a message is kept after it was created (default 604800, 7 days). */

@@ -55,10 +55,6 @@ class_name = "DeviceApproval"
 tag = "v3-device-approval"
 new_sqlite_classes = ["DeviceApproval"]
 
-[[send_email]]
-name = "MUSE_EMAIL"
-remote = false
-
 [[r2_buckets]]
 binding = "RELAY_BLOBS"
 bucket_name = "agent-relay-attachments"
@@ -104,7 +100,7 @@ RELAY_MCP_AGENT_IDLE_SECONDS = "604800"
 #   ACCESS_AUD_MUSE                  AUD of the app in front of /muse/mcp
 #   ACCESS_AUD_DUET                  AUD of the app in front of /duet/mcp
 #   ACCESS_AUD_DOTS                  AUD of the app in front of /dots/mcp
-#   MUSE_EMAIL_FROM, MUSE_EMAIL_TO   Fixed envelope addresses
+#   MUSE_GMAIL_CLIENT_ID, MUSE_GMAIL_CLIENT_SECRET, MUSE_GMAIL_REFRESH_TOKEN
 #   DOTS_ACCESS_SUBJECTS             Comma-separated allowed Access subjects
 #   DOTS_CALLBACK_HOSTS              Comma-separated exact callback hostnames
 #   DOTS_EGRESS_URL, DOTS_EGRESS_TOKEN  Trusted HTTPS egress and shared token
