@@ -38,7 +38,6 @@ import {
 import { isAgentId } from "../../contract/agent.js";
 import { errorToolResult, okToolResult, toolOp, TOOLS, HANDOFF_TOOLS } from "../../adapters/mcp/relay.js";
 import { DOTS_SCHEMA } from "../../devices/dots/index.js";
-import { unreadRequestNumber } from "../../devices/muse/index.js";
 import { descriptorFor, runtimeFor } from "../../devices/registry.js";
 
 export const REMOTE_MCP_NAME = "remote-mcp";
@@ -102,12 +101,6 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     if (request.method === "GET" && request.url.startsWith("https://device.internal/on-get-message/msg_")) {
       const id = new URL(request.url).pathname.split("/").pop()!;
       return this.runtime?.onGetMessage?.(id) ?? new Response(null, { status: 404 });
-    }
-    if (request.method === "POST" && request.url === "https://device.internal/on-stored") {
-      const { id, createdAt, body } = await request.json<{ id: string; createdAt: string; body: string }>();
-      const number = unreadRequestNumber(body);
-      if (!number) return new Response(null, { status: 204 });
-      return this.runtime?.onStored?.(id, createdAt, number) ?? new Response(null, { status: 404 });
     }
     const agentId = request.headers.get(MCP_AGENT_HEADER) ?? "";
     if (!isAgentId(agentId) || request.method !== "POST") {

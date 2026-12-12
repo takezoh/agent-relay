@@ -82,13 +82,6 @@ it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppress
       .find((agent: { self: boolean }) => agent.self).agent).toBe(MUSE);
     expect((await tool("/duet/mcp", "list_agents")).agents.find((agent: { self: boolean }) => agent.self).agent).toBe(DUET);
     expect((await rpc("/duet/mcp", "initialize")).result.capabilities).toEqual({ tools: { listChanged: false } });
-    if (outcome === "ambiguous") {
-      await runInDurableObject(routerStub(), (_instance, state) => {
-        for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "disconnect before storage");
-      });
-      await vi.waitFor(async () => expect(await runInDurableObject(routerStub(), (_instance, state) =>
-        state.getWebSockets("cf:remote-mcp").filter(socket => socket.readyState === 1).length)).toBe(0));
-    }
     const prior = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {to: MUSE, body: "earlier unrelated"}));
     const priorId = (prior.message as {message_id: string}).message_id;
     const sent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
@@ -114,18 +107,16 @@ it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppress
       to: MUSE, body, idempotency_key: "same-muse-message",
     }));
     expect(replay.idempotent_replay).toBe(true);
-    for (const [messageId, createdAt] of [[id, new Date().toISOString()], ["msg_111111111111", "2001-01-01T00:00:00.000Z"]]) {
-      const response = await muse.fetch("https://device.internal/on-stored", {
-        method: "POST",
-        body: JSON.stringify({
-          id, createdAt,
-          body: messageId === id
-            ? JSON.stringify({ operation: "count_unread_and_reply", request_number: "0123456789abcdef" })
-            : "not a request",
-        }),
-      });
-      expect(response.status).toBe(204);
-    }
+    expect(gmail).toHaveBeenCalledTimes(2);
+    // A reconnect resync must not send the same notice again: the claim is in the device.
+    await runInDurableObject(routerStub(), (_instance, state) => {
+      for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "reconnect");
+    });
+    await vi.waitFor(async () => expect(await runInDurableObject(routerStub(), (_instance, state) =>
+      state.getWebSockets("cf:remote-mcp").filter(socket => socket.readyState === 1).length)).toBe(0));
+    await tool("/muse/mcp", "list_agents");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(notices).toHaveLength(1);
     expect(gmail).toHaveBeenCalledTimes(2);
     const noticeId = notices[0]!.match(/Relay message (msg_[0-9a-f]{12})\.\r?\n/)?.[1];
     expect((await tool("/muse/mcp", "get_message", { message_id: noticeId })).message).toMatchObject({

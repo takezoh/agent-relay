@@ -6,10 +6,46 @@
 import { errorToolResult } from "../../adapters/mcp/relay.js";
 import type { DeviceContext, DeviceRuntime } from "../../mounts/mcp/device.js";
 import { ROUTER_NAME } from "../../router/client.js";
-import { buildMuseNotice, MUSE_UNREAD_PROTOCOL, museMail } from "./index.js";
+import { buildMuseNotice, MUSE_UNREAD_PROTOCOL, museMail, unreadRequestNumber } from "./index.js";
 import { replyKeyId, scopedReply } from "./reply.js";
 
 export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
+  let scanning: Promise<void> | undefined;
+  let rescan = false;
+
+  async function scan(): Promise<void> {
+    rescan = true;
+    if (!scanning) {
+      scanning = (async () => {
+        while (rescan) {
+          rescan = false;
+          await scanUnread();
+        }
+      })().catch(() => {
+        // The next notify or hello resync can scan again.
+      }).finally(() => {
+        scanning = undefined;
+      });
+    }
+    return scanning;
+  }
+
+  async function scanUnread(): Promise<void> {
+    let cursor: string | null = null;
+    do {
+      const result = await ctx.call("muse", "list_messages", { unread_only: true, limit: 100, cursor });
+      if (result.isError || !Array.isArray(result.structured.messages)) return;
+      for (const message of result.structured.messages) {
+        if (typeof message?.message_id !== "string" || typeof message.created_at !== "string" ||
+            typeof message.body !== "string" || typeof message.from !== "string") continue;
+        if (message.from !== ctx.env.MUSE_UNREAD_SENDER) continue;
+        const number = unreadRequestNumber(message.body);
+        if (number) await notifyStored(message.message_id, message.created_at, number);
+      }
+      cursor = typeof result.structured.next_cursor === "string" ? result.structured.next_cursor : null;
+    } while (cursor);
+  }
+
   async function notifyStored(id: string, createdAt: string, number: string): Promise<Response> {
     const cutoff = new Date(Date.now() - ctx.settings().retentionSeconds * 1000).toISOString();
     if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt)) ||
@@ -71,8 +107,8 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
         ctx.sql.exec("UPDATE muse_requests SET retrieved=1 WHERE id=?", args.message_id);
       }
     },
-    async onStored(id, createdAt, number) {
-      return notifyStored(id, createdAt, number);
+    onNotify(agentId) {
+      if (agentId === "muse") ctx.waitUntil(scan());
     },
     async onGetMessage(id) {
       if (name !== "remote-mcp") return new Response(null, { status: 404 });

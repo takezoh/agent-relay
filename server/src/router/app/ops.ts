@@ -59,7 +59,6 @@ export interface OpContext {
   refreshAgents(deviceId: string): Promise<RefreshOutcome>;
   /** Fire-and-forget `notify` to a connected device. */
   notify(deviceId: string, agentId: string): void;
-  onStored?(to: { device_id: string; agent_id: string }, id: string, createdAt: string, body: string): void;
   newMessageId(): string;
   handoff?(op: HandoffOp, args: Record<string, unknown>): Promise<OpResult>;
   /**
@@ -282,11 +281,6 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   const stored = requestedIds.length && ctx.transfers ? ctx.transfers.transaction(insert) : insert();
   if (!stored.inserted) return replay() ?? fail(failure("idempotency_conflict","Message already exists.",409));
 
-  // Any MCP device may want to react to a stored message; the device decides.
-  if (input.to.device_id.startsWith("cf:") && record.kind === "message" &&
-      !input.reply_to && input.subject === undefined && requestedIds.length === 0) {
-    ctx.onStored?.(input.to, record.id, record.created_at, record.body);
-  }
   if (notifyOnStore({ recipientConnected: ctx.isConnected(input.to.device_id), recipientDeclared: true })) {
     ctx.notify(input.to.device_id, input.to.agent_id);
   }

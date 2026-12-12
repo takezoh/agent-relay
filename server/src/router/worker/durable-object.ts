@@ -255,12 +255,6 @@ export class MessageRouter extends DurableObject<Env> {
           isConnected: (id) => this.openSockets(id).length > 0,
           refreshAgents: (id) => this.requestRefresh(id, settings),
           notify: (id, agentId) => this.notify(id, agentId),
-          onStored: (to, id, createdAt, body) => {
-            if (this.env.MUSE_UNREAD_SENDER !== caller.device_id + "/" + caller.agent_id) return;
-            this.ctx.waitUntil(this.notifyStored(to.device_id, id, createdAt, body).catch(() => {
-              console.warn("stored-message notification failed", id);
-            }));
-          },
           newMessageId,
           callTool: (id, request) => this.callTool(id, request),
         }).catch(e => {
@@ -303,14 +297,6 @@ export class MessageRouter extends DurableObject<Env> {
 
   private openSockets(deviceId: string): WebSocket[] {
     return this.ctx.getWebSockets(deviceId).filter((socket) => socket.readyState === 1 /* OPEN */);
-  }
-
-  private async notifyStored(deviceId: string, id: string, createdAt: string, body: string): Promise<void> {
-    const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName(deviceId.slice(3)));
-    const result = await device.fetch("https://device.internal/on-stored", {
-      method: "POST", body: JSON.stringify({ id, createdAt, body }),
-    });
-    if (!result.ok) throw new Error("stored-message hook refused");
   }
 
   /** Fire-and-forget: a lost notify is made good by the resync on hello. */

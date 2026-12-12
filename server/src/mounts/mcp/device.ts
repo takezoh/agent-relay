@@ -34,8 +34,6 @@ export interface DeviceRuntime {
   readonly events?: (method: string, params: Record<string, unknown>, id: JsonRpcId) => Promise<JsonRpcResponse>;
   /** A router notify hint for one of this device's Agents. */
   onNotify?(agentId: string): void;
-  /** The router forwarded a stored message for this device. */
-  onStored?(id: string, createdAt: string, number: string): Promise<Response>;
   /** The router asks for a get_message augmentation. */
   onGetMessage?(id: string): Promise<Response>;
   /** Called after each MCP request, e.g. to arm a periodic scan. */
