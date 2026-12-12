@@ -7,6 +7,7 @@
  */
 
 import { buildMuseMessageNotice, museMail, type MuseAttachmentRef } from "./index.js";
+import { parseSender, type Sender } from "../../contract/agent.js";
 import type { DeviceContext, DeviceRuntime } from "../../mounts/mcp/device.js";
 
 function attachmentRefs(raw: unknown): MuseAttachmentRef[] {
@@ -49,13 +50,14 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       const result = await ctx.call("muse", "list_messages", { unread_only: true, limit: 100, cursor });
       if (result.isError || !Array.isArray(result.structured.messages)) return;
       for (const message of result.structured.messages) {
+        const from = parseSender(message?.from);
         if (typeof message?.message_id !== "string" || typeof message.created_at !== "string" ||
-            typeof message.body !== "string" || typeof message.from !== "string" || typeof message.to !== "string") continue;
+            typeof message.body !== "string" || !from || typeof message.to !== "string") continue;
         const delivered = await notifyMessage({
           message_id: message.message_id,
           created_at: message.created_at,
           body: message.body,
-          from: message.from,
+          from,
           to: message.to,
           attachments: attachmentRefs(message.attachments),
         });
@@ -74,7 +76,7 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     message_id: string;
     created_at: string;
     body: string;
-    from: string;
+    from: Sender;
     to: string;
     attachments: MuseAttachmentRef[];
   }): Promise<boolean> {

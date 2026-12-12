@@ -1,6 +1,6 @@
 {
   "type": "hello",
-  "protocol": 2,
+  "protocol": 1,
   "observed_at": "2026-12-11T09:00:00Z",
   "device": {
     "name": "build-box",

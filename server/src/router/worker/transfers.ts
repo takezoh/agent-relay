@@ -6,11 +6,15 @@ import {
   verifyCapability,
   type Grant,
 } from "../domain/transfers.js";
+import { formatAgentRef, type Sender } from "../../contract/agent.js";
 
 const DAY = 86400000;
 type Transfer = {
   id: string;
-  owner: string;
+  /** The owner: an Agent (`owner_agent` set) or the device itself (null). */
+  owner_kind: "agent" | "device";
+  owner_device: string;
+  owner_agent: string | null;
   name: string;
   mime: string;
   size: number;
@@ -25,7 +29,10 @@ type Transfer = {
 };
 type Chunk = { idx: number; object_key: string; sha256: string };
 export const transferSchema = [
-  "CREATE TABLE IF NOT EXISTS transfers (id TEXT PRIMARY KEY, owner TEXT, name TEXT, mime TEXT, size INTEGER, chunk_size INTEGER, chunk_count INTEGER, sha256 TEXT, state TEXT, message_id TEXT, deadline INTEGER, expires INTEGER, recipient TEXT)",
+  `CREATE TABLE IF NOT EXISTS transfers (id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL, owner_device TEXT NOT NULL, owner_agent TEXT,
+     name TEXT, mime TEXT, size INTEGER, chunk_size INTEGER, chunk_count INTEGER, sha256 TEXT, state TEXT, message_id TEXT,
+     deadline INTEGER, expires INTEGER, recipient TEXT,
+     CHECK ((owner_kind = 'agent') = (owner_agent IS NOT NULL)))`,
   "CREATE INDEX IF NOT EXISTS transfers_message ON transfers(message_id)",
   "CREATE TABLE IF NOT EXISTS transfer_chunks (transfer_id TEXT, idx INTEGER, object_key TEXT, sha256 TEXT, PRIMARY KEY(transfer_id,idx))",
   "CREATE TABLE IF NOT EXISTS relay_keys (name TEXT PRIMARY KEY, key BLOB)",
@@ -149,18 +156,29 @@ export class Transfers {
     });
   }
 
-  private authorize(t: Transfer, agent: string, mode: Grant["mode"]) {
-    if (agent !== t.owner && (mode === "upload" || agent !== t.recipient))
-      throw new TransferError("forbidden", 403);
+  /** Does this actor own the transfer? The device itself or the Agent that created it. */
+  private owns(t: Transfer, actor: Sender): boolean {
+    if (t.owner_kind !== actor.kind || t.owner_device !== actor.device_id) return false;
+    return actor.kind === "device" ? t.owner_agent === null : t.owner_agent === actor.agent_id;
+  }
+
+  /** Is this actor the recipient Agent of the transfer? Only an Agent downloads. */
+  private isRecipient(t: Transfer, actor: Sender): boolean {
+    return actor.kind === "agent" && formatAgentRef(actor) === t.recipient;
+  }
+
+  private authorize(t: Transfer, actor: Sender, mode: Grant["mode"]) {
+    const allowed = mode === "upload" ? this.owns(t, actor) : this.isRecipient(t, actor);
+    if (!allowed) throw new TransferError("forbidden", 403);
     if (["deleted", "aborted"].includes(t.state) || (mode === "upload" && t.state !== "uploading"))
       throw new TransferError("transfer_closed", 410);
   }
 
-  private async descriptor(t: Transfer, agent: string, mode: Grant["mode"]) {
+  private async descriptor(t: Transfer, actor: Sender, mode: Grant["mode"]) {
     const expiresAt = Math.min(Date.now() + 3600000, mode === "upload" ? t.deadline : t.expires);
     const capability = await signCapability(await this.signingKey(), {
       transfer: t.id,
-      agent,
+      actor,
       mode,
       expiresAt,
     });
@@ -179,7 +197,7 @@ export class Transfers {
     };
   }
 
-  async operation(op: string, args: Record<string, unknown>, agent: string) {
+  async operation(op: string, args: Record<string, unknown>, actor: Sender) {
     if (op === "begin_transfer") {
       const v = validateBegin(args);
       const id =
@@ -189,9 +207,11 @@ export class Transfers {
         );
       const deadline = Date.now() + DAY;
       this.sql.exec(
-        "INSERT INTO transfers VALUES (?,?,?,?,?,?,?,?,'uploading',NULL,?,?,NULL)",
+        "INSERT INTO transfers (id, owner_kind, owner_device, owner_agent, name, mime, size, chunk_size, chunk_count, sha256, state, message_id, deadline, expires, recipient) VALUES (?,?,?,?,?,?,?,?,?,?,'uploading',NULL,?,?,NULL)",
         id,
-        agent,
+        actor.kind,
+        actor.device_id,
+        actor.kind === "agent" ? actor.agent_id : null,
         v.name,
         v.mime,
         v.size,
@@ -208,17 +228,17 @@ export class Transfers {
         chunk_size: v.chunk_size,
         chunk_count: v.chunk_count,
         upload_deadline: new Date(deadline).toISOString(),
-        upload: await this.descriptor(this.load(id), agent, "upload"),
+        upload: await this.descriptor(this.load(id), actor, "upload"),
       };
     }
     if (op === "list_attachments" ||
         (op === "transfer_status" && args.message_id !== undefined && args.transfer_id === undefined)) {
       // `transfer_status` with a message id is the older name of this list.
-      return await this.listAttachments(args, agent);
+      return await this.listAttachments(args, actor);
     }
     let t = this.load(args.transfer_id);
     if (op === "transfer_status") {
-      if (agent !== t.owner && agent !== t.recipient) throw new TransferError("forbidden", 403);
+      if (!this.owns(t, actor) && !this.isRecipient(t, actor)) throw new TransferError("forbidden", 403);
       const wait = args.wait_seconds ?? 0;
       if (typeof wait !== "number" || !Number.isInteger(wait) || wait < 0 || wait > 20)
         throw new TransferError("invalid_wait", 400);
@@ -248,21 +268,21 @@ export class Transfers {
             .toArray()
             .map((c) => [c.idx, c.sha256]),
         ),
-        ...(agent === t.owner && t.state === "uploading"
-          ? { upload: await this.descriptor(t, agent, "upload") }
+        ...(this.owns(t, actor) && t.state === "uploading"
+          ? { upload: await this.descriptor(t, actor, "upload") }
           : {}),
         ...(t.state === "complete" || t.state === "uploading"
-          ? { download: await this.descriptor(t, agent, "download") }
+          ? { download: await this.descriptor(t, actor, "download") }
           : {}),
       };
     }
-    if (agent !== t.owner) throw new TransferError("not_transfer_owner", 403);
+    if (!this.owns(t, actor)) throw new TransferError("not_transfer_owner", 403);
     if (op === "abort_transfer" && t.state !== "deleted") {
       this.close(t, "aborted");
       return { state: t.state };
     }
     if (t.state === "complete") return { state: t.state };
-    this.authorize(t, agent, "upload");
+    this.authorize(t, actor, "upload");
     const done = new Set(this.indices(t.id));
     const missing = Array.from({ length: t.chunk_count }, (_, i) => i).filter((i) => !done.has(i));
     if (missing.length) throw new TransferError("missing_chunks", 409, missing);
@@ -271,17 +291,13 @@ export class Transfers {
     return { state: "complete" };
   }
   /** The attachments one message carries, in the order they were attached. */
-  private async listAttachments(args: Record<string, unknown>, agent: string) {
+  private async listAttachments(args: Record<string, unknown>, actor: Sender) {
     if (typeof args.message_id !== "string" || !/^msg_[0-9a-f]+$/i.test(args.message_id))
       throw new TransferError("invalid_message_id", 400);
     const rows = this.sql
-      .exec<Transfer>(
-        "SELECT * FROM transfers WHERE message_id=? AND (recipient=? OR owner=?) ORDER BY rowid",
-        args.message_id,
-        agent,
-        agent,
-      )
-      .toArray();
+      .exec<Transfer>("SELECT * FROM transfers WHERE message_id=? ORDER BY rowid", args.message_id)
+      .toArray()
+      .filter((row) => this.owns(row, actor) || this.isRecipient(row, actor));
     return {
       message_id: args.message_id,
       attachments: await Promise.all(
@@ -296,7 +312,7 @@ export class Transfers {
           chunks_present_count:
             row.state === "aborted" || row.state === "deleted" ? 0 : this.indices(row.id).length,
           ...(row.state === "complete" || row.state === "uploading"
-            ? { download: await this.descriptor(row, agent, "download") }
+            ? { download: await this.descriptor(row, actor, "download") }
             : {}),
         })),
       ),
@@ -319,10 +335,10 @@ export class Transfers {
       }>("SELECT id AS transfer_id,name,mime,size,state FROM transfers WHERE message_id=? ORDER BY rowid", id)
       .toArray();
   }
-  validateAttachments(ids: string[], agent: string) {
+  validateAttachments(ids: string[], sender: Sender) {
     for (const id of ids) {
       const t = this.load(id);
-      if (agent !== t.owner || t.message_id || !["complete", "uploading"].includes(t.state))
+      if (!this.owns(t, sender) || t.message_id || !["complete", "uploading"].includes(t.state))
         throw new TransferError("attachment_unavailable", 409);
     }
   }
@@ -359,7 +375,7 @@ export class Transfers {
       Date.now(),
     );
     const t = this.load(id);
-    this.authorize(t, grant.agent, mode);
+    this.authorize(t, grant.actor, mode);
     // Availability without bytes, for a downloader that only speaks HTTP.
     if (request.headers.get("x-manifest") === "1" && index === null) {
       return Response.json({

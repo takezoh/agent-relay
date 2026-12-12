@@ -59,16 +59,16 @@ func TestFixturesMatchTheirSchemas(t *testing.T) {
 	}
 }
 
-func TestVersionIsTwo(t *testing.T) {
-	if got := Version(); got != 2 {
-		t.Fatalf("Version() = %d, want 2", got)
+func TestVersionIsOne(t *testing.T) {
+	if got := Version(); got != 1 {
+		t.Fatalf("Version() = %d, want 1", got)
 	}
 }
 
-// The tool names are the agent_call ops: the schema's enum must list exactly
-// the tools, in the same order.
-func TestToolsMatchTheAgentCallOps(t *testing.T) {
-	raw, err := os.ReadFile("schema/agent_call.json")
+// The tool names are the call ops: the schema's enum must list exactly the
+// tools, in the same order.
+func TestToolsMatchTheCallOps(t *testing.T) {
+	raw, err := os.ReadFile("schema/call.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestToolsMatchTheAgentCallOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	if names := ToolNames(); !slices.Equal(names, schema.Properties.Op.Enum) {
-		t.Fatalf("tools.json names %v != agent_call op enum %v", names, schema.Properties.Op.Enum)
+		t.Fatalf("tools.json names %v != call op enum %v", names, schema.Properties.Op.Enum)
 	}
 	tools, err := Tools()
 	if err != nil {

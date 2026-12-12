@@ -23,7 +23,7 @@ describe("the device registry", () => {
     const transfer = "tr_" + "c".repeat(32);
     const notice = decode(buildMuseMessageNotice({
       id: "msg_0123456789ab",
-      from: "ws:laptop/developer",
+      from: { kind: "agent", device_id: "ws:laptop", agent_id: "developer" },
       to: "cf:remote-mcp/muse",
       body: "please check the build",
       fromAddress: "from@example.test",
@@ -49,7 +49,7 @@ describe("the device registry", () => {
   it("keeps a message body's own header-like lines in the body", () => {
     const notice = decode(buildMuseMessageNotice({
       id: "msg_0123456789ab",
-      from: "ws:laptop/developer",
+      from: { kind: "agent", device_id: "ws:laptop", agent_id: "developer" },
       to: "cf:remote-mcp/muse",
       body: "Subject: not a header\r\nBcc: someone@example.test",
       fromAddress: "from@example.test",
@@ -64,7 +64,7 @@ describe("the device registry", () => {
     const transfer = "tr_" + "a".repeat(32);
     const notice = decode(buildMuseMessageNotice({
       id: "msg_0123456789ab",
-      from: "ws:laptop/developer",
+      from: { kind: "agent", device_id: "ws:laptop", agent_id: "developer" },
       to: "cf:remote-mcp/muse",
       body: "body",
       fromAddress: "from@example.test",

@@ -1,6 +1,6 @@
 {
   "type": "hello",
-  "protocol": 2,
+  "protocol": 1,
   "observed_at": "2026-12-06T11:59:58Z",
   "device": {
     "name": "studio-mac",

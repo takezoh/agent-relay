@@ -4,7 +4,7 @@
  * read model: one read position (highest acknowledged seq) per recipient Agent.
  */
 
-import type { AgentRef } from "../src/contract/agent.js";
+import { sameSender, type Sender } from "../src/contract/agent.js";
 import type { MessageRecord } from "../src/router/domain/messaging.js";
 import type { ToolDefinition } from "../src/contract/tools.js";
 import type { AgentRow, DeviceRow, DeviceToolsRow, MessagePage, MessageQuery, StorePort } from "../src/router/ports/store.js";
@@ -23,7 +23,10 @@ export class MemoryStore implements StorePort {
 
   private isRead(message: MessageRecord): boolean {
     const seq = message.seq ?? 0;
-    return seq <= (this.positions.get(`${message.to_device}/${message.to_agent}`) ?? 0) || this.receipts.has(seq);
+    return (
+      seq <= (this.positions.get(`${message.to.device_id}/${message.to.agent_id}`) ?? 0) ||
+      this.receipts.has(seq)
+    );
   }
 
   private view(message: MessageRecord): MessageRecord {
@@ -93,8 +96,7 @@ export class MemoryStore implements StorePort {
         message.id === record.id ||
         (record.idempotency_key !== undefined &&
           message.idempotency_key === record.idempotency_key &&
-          message.from_device === record.from_device &&
-          message.from_agent === record.from_agent),
+          sameSender(message.from, record.from)),
     );
     if (clash) return { inserted: false };
     const stored = { ...record, seq: (this.seq += 1), read: false };
@@ -107,23 +109,17 @@ export class MemoryStore implements StorePort {
     return found ? this.view(found) : null;
   }
 
-  findByIdempotencyKey(from: AgentRef, key: string): MessageRecord | null {
+  findByIdempotencyKey(from: Sender, key: string): MessageRecord | null {
     const found = this.messages.find(
-      (message) =>
-        message.from_device === from.device_id &&
-        message.from_agent === from.agent_id &&
-        message.idempotency_key === key,
+      (message) => sameSender(message.from, from) && message.idempotency_key === key,
     );
     return found ? this.view(found) : null;
   }
 
-  deleteExpiredByKey(from: AgentRef, key: string, cutoff: string): void {
+  deleteExpiredByKey(from: Sender, key: string, cutoff: string): void {
     this.remove(
       (message) =>
-        message.from_device === from.device_id &&
-        message.from_agent === from.agent_id &&
-        message.idempotency_key === key &&
-        message.created_at < cutoff,
+        sameSender(message.from, from) && message.idempotency_key === key && message.created_at < cutoff,
     );
   }
 
@@ -131,8 +127,10 @@ export class MemoryStore implements StorePort {
     const matches = this.messages.filter((message) => {
       const own =
         query.box === "inbox"
-          ? message.to_device === query.agent.device_id && message.to_agent === query.agent.agent_id
-          : message.from_device === query.agent.device_id && message.from_agent === query.agent.agent_id;
+          ? query.caller.kind === "agent" &&
+            message.to.device_id === query.caller.device_id &&
+            message.to.agent_id === query.caller.agent_id
+          : sameSender(message.from, query.caller);
       return (
         own &&
         message.created_at >= query.cutoff &&
@@ -150,14 +148,17 @@ export class MemoryStore implements StorePort {
     return [
       ...new Set(
         this.messages
-          .filter((message) => message.to_device === deviceId && message.created_at >= cutoff && !this.isRead(message))
-          .map((message) => message.to_agent),
+          .filter(
+            (message) =>
+              message.to.device_id === deviceId && message.created_at >= cutoff && !this.isRead(message),
+          )
+          .map((message) => message.to.agent_id),
       ),
     ];
   }
 
   acknowledge(record: MessageRecord): MessageRecord {
-    const key = `${record.to_device}/${record.to_agent}`;
+    const key = `${record.to.device_id}/${record.to.agent_id}`;
     this.positions.set(key, Math.max(this.positions.get(key) ?? 0, record.seq ?? 0));
     return this.getMessage(record.id) ?? { ...record, read: true };
   }

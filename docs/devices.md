@@ -126,9 +126,11 @@ as `cf:remote-mcp/muse`.
 - **Inbox**: the device scans unread messages on `notify`. The Agent's MCP does
   not expose `list_messages` or `get_message`.
 - **Delivery**: one email per message through the device's mail port. The body
-  is the mail body, then one line naming the reply target and, when there are
-  attachments, one line naming `list_attachments` for the message. Nothing else
-  is added. The device calls `mark_read` after the mail is accepted.
+  is the mail body, then one line naming the reply target — only when an Agent
+  sent the message — and, when there are attachments, one line naming
+  `list_attachments` for the message. Nothing else is added: a message a device
+  sent carries no reply line and no sender line, because the device cannot
+  receive. The device calls `mark_read` after the mail is accepted.
 - **No relay copy**: the delivered mail in the mailbox is the record; the claim
   row only prevents a second send.
 - **Attachments**: the mail names `list_attachments` for the message; the Agent
@@ -138,6 +140,25 @@ as `cf:remote-mcp/muse`.
 - **Tool surface**: no `list_messages`, `get_message`, `acknowledge`, or
   `mark_read`; `list_attachments`, transfers and the shared directory/device
   tools remain.
+
+## Senders that are not Agents
+
+A message comes from an Agent or from the device itself. The router reports the
+sender as `from`, tagged (`kind: agent` with `device_id` and `agent_id`, or
+`kind: device` with `device_id`), never as a bare string: a device id may
+contain `/`, so `<device_id>` and `<device_id>/<agent_id>` would be ambiguous.
+
+A device calls as itself with `sender: {kind: "device"}` and may only
+`list_agents`, `list_devices`, `send_message` and the transfer operations. It
+uploads its own attachments and the recipient Agent downloads them; it cannot
+read a box, acknowledge a message, or see whether what it sent was read. A
+message a device sent has no reply target: `reply_to` naming it is
+`message_not_replyable`.
+
+| Port | What a device-sent message looks like |
+|---|---|
+| Orca mail | `from=<device_id>` in the relay header, and no "how to answer" paragraph. |
+| Muse email | The body and, with attachments, the `list_attachments` line; no reply line and no sender line. |
 
 ### How a message reaches Muse
 

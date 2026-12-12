@@ -33,14 +33,14 @@ import {
   type RouterFrame,
 } from "../../contract/frames.js";
 import { runOp, type ToolCallOutcome, type ToolCallRequest } from "../app/ops.js";
-import { formatAgentRef, isDeviceId } from "../../contract/agent.js";
+import { agentOf, isDeviceId, senderFor } from "../../contract/agent.js";
 import { DEVICE_HEADER, principalFrom, type Principal } from "../client.js";
 import { extensionFor } from "../extensions.js";
 import { clampObservedAt, unreachableDeviceIds, type RefreshOutcome } from "../domain/directory.js";
 import { newMessageId, retentionCutoff } from "../domain/messaging.js";
 import { resyncTargets } from "../domain/notify.js";
 import { MAX_TOOL_CALLS_PER_DEVICE } from "../../contract/tools.js";
-import { createSqlStore, SCHEMA } from "./store.js";
+import { createSqlStore, resetLegacyStore, SCHEMA } from "./store.js";
 import type { StorePort } from "../ports/store.js";
 
 /** Set by the trusted caller (Worker entry or Remote MCP device): the device id. */
@@ -78,6 +78,9 @@ export class MessageRouter extends DurableObject<Env> {
     super(ctx, env);
     const sql = ctx.storage.sql;
     ctx.blockConcurrencyWhile(async () => {
+      // Protocol v1 changed the message and transfer shape: a store written by
+      // the older contract is dropped here, once (store.ts).
+      resetLegacyStore(sql);
       for (const statement of [...SCHEMA, ...transferSchema]) sql.exec(statement);
     });
     this.transfers = new Transfers(ctx, env);
@@ -228,9 +231,12 @@ export class MessageRouter extends DurableObject<Env> {
         this.resolveRefresh(deviceId, { ok: false, code: frame.code, reason: frame.reason });
         return;
 
-      case "agent_call": {
-        const caller = { device_id: deviceId, agent_id: frame.agent_id };
-        const extension = extensionFor(this.env, caller);
+      case "call": {
+        // The device half of the sender is the credential; the frame says only
+        // which caller on it: a declared Agent, or the device itself.
+        const caller = senderFor(frame.sender, deviceId);
+        const agent = agentOf(caller);
+        const extension = agent ? extensionFor(this.env, agent) : undefined;
         const result = await runOp(frame.op, frame.args, {
           store: this.store,
           caller,
@@ -248,7 +254,7 @@ export class MessageRouter extends DurableObject<Env> {
           if (!(e instanceof TransferError)) throw e;
           return {ok:false,error:{code:e.code,message:e.message,status:e.status,missing_chunks:e.details}};
         });
-        send(ws, { type: "agent_result", call_id: frame.call_id, ...result } as RouterFrame);
+        send(ws, { type: "call_result", call_id: frame.call_id, ...result } as RouterFrame);
         return;
       }
 

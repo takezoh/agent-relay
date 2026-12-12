@@ -134,11 +134,11 @@ func TestQueueRunsOnePassAtATimeAndOneMoreAfterANotify(t *testing.T) {
 }
 
 func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
+	muse := contract.MessageFrom{Kind: contract.SenderAgent, DeviceID: "cf:remote-mcp", AgentID: "muse"}
 	subject, body := Format(contract.InboxMessage{
 		MessageID: "msg_0123456789ab",
-		From:      "cf:remote-mcp/muse",
+		From:      muse,
 		Body:      "please review\n",
-		Kind:      "message",
 		CreatedAt: "2026-12-06T12:00:00.000Z",
 	}, "agent-relay")
 	if subject != "Agent Relay: msg_0123456789ab" {
@@ -146,7 +146,7 @@ func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
 	}
 	boundary := Boundary("msg_0123456789ab", "please review\n")
 	for _, want := range []string{
-		"[agent-relay] from=cf:remote-mcp/muse message_id=msg_0123456789ab kind=message",
+		"[agent-relay] from=cf:remote-mcp/muse message_id=msg_0123456789ab",
 		`send_message tool of the agent_relay MCP server (mcp__agent_relay__send_message) with to="cf:remote-mcp/muse" and reply_to="msg_0123456789ab"`,
 		"do not answer with an Orca reply",
 		"--- begin " + boundary + " ---\nplease review\n--- end " + boundary + " ---",
@@ -158,7 +158,7 @@ func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
 	if !strings.HasPrefix(body, "[agent-relay] ") {
 		t.Fatalf("the relay's header must come before the sender's text: %q", body)
 	}
-	_, resent := Format(contract.InboxMessage{MessageID: "msg_0123456789ab", From: "cf:remote-mcp/muse", Body: "please review\n", Kind: "message", CreatedAt: "2026-12-06T12:00:00.000Z"}, "agent-relay")
+	_, resent := Format(contract.InboxMessage{MessageID: "msg_0123456789ab", From: muse, Body: "please review\n", CreatedAt: "2026-12-06T12:00:00.000Z"}, "agent-relay")
 	if resent != body {
 		t.Fatal("a resend must carry exactly the same payload (the --retry-request replay)")
 	}

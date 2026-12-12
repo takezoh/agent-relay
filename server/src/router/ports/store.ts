@@ -5,7 +5,7 @@
 
 import type { AgentDecl } from "../../contract/frames.js";
 import type { ToolDefinition } from "../../contract/tools.js";
-import type { AgentRef } from "../../contract/agent.js";
+import type { Sender } from "../../contract/agent.js";
 import type { MessageRecord } from "../domain/messaging.js";
 
 export interface DeviceRow {
@@ -37,7 +37,8 @@ export interface DeviceToolsRow {
 }
 
 export interface MessageQuery {
-  agent: AgentRef;
+  /** The caller whose box is listed: an Agent (a device has no box to read). */
+  caller: Sender;
   box: "inbox" | "sent";
   unreadOnly: boolean;
   threadId?: string;
@@ -76,9 +77,9 @@ export interface StorePort {
   /** Store a message; `duplicate` when its idempotency key is already used. */
   insertMessage(record: MessageRecord): { inserted: true; record: MessageRecord } | { inserted: false };
   getMessage(messageId: string): MessageRecord | null;
-  findByIdempotencyKey(from: AgentRef, key: string): MessageRecord | null;
+  findByIdempotencyKey(from: Sender, key: string): MessageRecord | null;
   /** Free an idempotency key whose message is past retention (`created_at < cutoff`). */
-  deleteExpiredByKey(from: AgentRef, key: string, cutoff: string): void;
+  deleteExpiredByKey(from: Sender, key: string, cutoff: string): void;
   listMessages(query: MessageQuery): MessagePage;
   /** Agents of one device that have unread, retained messages. */
   agentsWithUnread(deviceId: string, cutoff: string): string[];

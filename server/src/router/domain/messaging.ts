@@ -4,9 +4,12 @@
  *
  * Delivery is one thing: a message is stored in the recipient Agent's inbox,
  * and that is when it is delivered. The only state after that is whether the
- * recipient acknowledged it (`read`). There is no queue, no attempt count and
+ * recipient acknowledged it (`state`). There is no queue, no attempt count and
  * no expiry state: a message is either retained (younger than the retention
  * period) or gone.
+ *
+ * A message is not a log, so it carries no severity and no category. Who sent it
+ * and which message it answers are the whole of its shape.
  *
  * The store combines cumulative acknowledgement and individual read receipts.
  * This module and the tools see the resulting read state.
@@ -15,16 +18,14 @@
 import { failure, utf8Length, type Failure } from "../../contract/failure.js";
 export { failure, utf8Length, type Failure };
 
-import { isAgentId, isDeviceId, parseAgentRef, type AgentRef } from "../../contract/agent.js";
-
-export const MESSAGE_KINDS = ["message", "reply", "progress", "error"] as const;
-export type MessageKind = (typeof MESSAGE_KINDS)[number];
-
-export function isMessageKind(value: unknown): value is MessageKind {
-  return typeof value === "string" && (MESSAGE_KINDS as readonly string[]).includes(value);
-}
-
-/** Messages are deleted this long after they were created (7 days). */
+import {
+  formatAgentRef,
+  isAgentId,
+  isDeviceId,
+  parseAgentRef,
+  type AgentRef,
+  type Sender,
+} from "../../contract/agent.js";
 
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_SUBJECT_LENGTH = 200;
@@ -34,13 +35,12 @@ export interface MessageRecord {
   /** Insertion position (AUTOINCREMENT); absent until stored. */
   seq?: number;
   id: string;
-  from_device: string;
-  from_agent: string;
-  to_device: string;
-  to_agent: string;
+  /** The Agent that sent it, or the device itself. */
+  from: Sender;
+  /** Always an Agent: a device has no inbox to receive into. */
+  to: AgentRef;
   subject?: string;
   body: string;
-  kind: MessageKind;
   /** The message this one answers, if any. A reference, not a permission. */
   reply_to?: string;
   /** The first message of the conversation (its own id when it starts one). */
@@ -55,7 +55,6 @@ export interface SendInput {
   to: AgentRef;
   body: string;
   subject?: string;
-  kind: MessageKind;
   reply_to?: string;
   idempotency_key?: string;
 }
@@ -69,10 +68,8 @@ export function isMessageId(value: unknown): value is string {
 
 /**
  * Validate `send_message` arguments. The sender is not an argument: it is the
- * calling Agent, which the router knows from the connection.
- *
- * `kind` defaults to `reply` when `reply_to` is given and to `message`
- * otherwise.
+ * caller, known from the connection (an Agent the device declared, or the
+ * device itself).
  */
 export function validateSendInput(args: Record<string, unknown>): { ok: true; value: SendInput } | Failure {
   const to = parseAgentRef(args.to);
@@ -98,9 +95,6 @@ export function validateSendInput(args: Record<string, unknown>): { ok: true; va
   if (args.reply_to !== undefined && !isMessageId(args.reply_to)) {
     return failure("invalid_reply_to", "reply_to must be a message id (msg_...).", 400);
   }
-  if (args.kind !== undefined && !isMessageKind(args.kind)) {
-    return failure("invalid_kind", `kind must be one of ${MESSAGE_KINDS.join(", ")}.`, 400);
-  }
   if (args.idempotency_key !== undefined) {
     if (typeof args.idempotency_key !== "string" || args.idempotency_key.trim() === "") {
       return failure("invalid_idempotency_key", "idempotency_key must be a non-empty string.", 400);
@@ -114,14 +108,12 @@ export function validateSendInput(args: Record<string, unknown>): { ok: true; va
     }
   }
   const replyTo = typeof args.reply_to === "string" ? args.reply_to : undefined;
-  const kind: MessageKind = isMessageKind(args.kind) ? args.kind : replyTo ? "reply" : "message";
   return {
     ok: true,
     value: {
       to,
       body: args.body,
       ...(typeof args.subject === "string" && args.subject !== "" ? { subject: args.subject } : {}),
-      kind,
       ...(replyTo ? { reply_to: replyTo } : {}),
       ...(typeof args.idempotency_key === "string" ? { idempotency_key: args.idempotency_key } : {}),
     },
@@ -130,7 +122,7 @@ export function validateSendInput(args: Record<string, unknown>): { ok: true; va
 
 export function createMessage(input: {
   id: string;
-  from: AgentRef;
+  from: Sender;
   send: SendInput;
   /** The thread of the message `reply_to` names, when it exists. */
   parentThreadId?: string;
@@ -138,13 +130,10 @@ export function createMessage(input: {
 }): MessageRecord {
   return {
     id: input.id,
-    from_device: input.from.device_id,
-    from_agent: input.from.agent_id,
-    to_device: input.send.to.device_id,
-    to_agent: input.send.to.agent_id,
+    from: input.from,
+    to: input.send.to,
     ...(input.send.subject ? { subject: input.send.subject } : {}),
     body: input.send.body,
-    kind: input.send.kind,
     ...(input.send.reply_to ? { reply_to: input.send.reply_to } : {}),
     thread_id: input.parentThreadId ?? input.id,
     ...(input.send.idempotency_key ? { idempotency_key: input.send.idempotency_key } : {}),
@@ -184,7 +173,6 @@ function fingerprint(value: {
   to_agent: string;
   subject?: string;
   body: string;
-  kind: MessageKind;
   reply_to?: string;
 }): string {
   return JSON.stringify([
@@ -192,7 +180,6 @@ function fingerprint(value: {
     value.to_agent,
     value.subject ?? "",
     value.body,
-    value.kind,
     value.reply_to ?? "",
   ]);
 }
@@ -201,7 +188,8 @@ function fingerprint(value: {
  * Same key, same content: replay the stored message. Same key, different
  * content: a conflict, never an overwrite. The caller has already discarded an
  * existing row that is no longer retained (a key whose message expired is free
- * again).
+ * again). A key belongs to one sender: an Agent's key and its device's key are
+ * separate.
  */
 export function decideIdempotency(
   existing: MessageRecord | null,
@@ -209,13 +197,18 @@ export function decideIdempotency(
 ): "create" | "replay" | "conflict" {
   if (!incoming.idempotency_key || !existing) return "create";
   const same =
-    fingerprint(existing) ===
+    fingerprint({
+      to_device: existing.to.device_id,
+      to_agent: existing.to.agent_id,
+      ...(existing.subject ? { subject: existing.subject } : {}),
+      body: existing.body,
+      ...(existing.reply_to ? { reply_to: existing.reply_to } : {}),
+    }) ===
     fingerprint({
       to_device: incoming.to.device_id,
       to_agent: incoming.to.agent_id,
       ...(incoming.subject ? { subject: incoming.subject } : {}),
       body: incoming.body,
-      kind: incoming.kind,
       ...(incoming.reply_to ? { reply_to: incoming.reply_to } : {}),
     });
   return same ? "replay" : "conflict";
@@ -224,21 +217,24 @@ export function decideIdempotency(
 // ------------------------------------------------------------------- views
 
 /**
- * One message as the tools return it. `state` is derived: `delivered` once it
- * is in the inbox (always, for a stored message), `read` once acknowledged.
+ * One message as the tools return it. `from` is the tagged sender, so a reader
+ * never has to guess from a string whether an Agent or its device wrote it; `to`
+ * is an Agent address. `state` is `delivered` once it is in the inbox (always,
+ * for a stored message) and `read` once the recipient acknowledged it.
  */
 export function publicMessage(record: MessageRecord): Record<string, unknown> {
   return {
     message_id: record.id,
-    from: `${record.from_device}/${record.from_agent}`,
-    to: `${record.to_device}/${record.to_agent}`,
+    from:
+      record.from.kind === "agent"
+        ? { kind: "agent", device_id: record.from.device_id, agent_id: record.from.agent_id }
+        : { kind: "device", device_id: record.from.device_id },
+    to: formatAgentRef(record.to),
     subject: record.subject ?? null,
     body: record.body,
-    kind: record.kind,
     reply_to: record.reply_to ?? null,
     thread_id: record.thread_id,
     state: record.read ? "read" : "delivered",
-    read: record.read,
     created_at: record.created_at,
   };
 }

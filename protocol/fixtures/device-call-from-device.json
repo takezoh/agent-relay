@@ -1,0 +1,11 @@
+{
+  "type": "call",
+  "call_id": "c_0003",
+  "sender": { "kind": "device" },
+  "op": "send_message",
+  "args": {
+    "to": "cf:remote-mcp/muse",
+    "body": "The nightly backup finished.",
+    "attachments": ["tr_0123456789abcdef0123456789abcdef"]
+  }
+}

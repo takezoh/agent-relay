@@ -9,7 +9,7 @@ import (
 
 // worker runs hand-over passes, one at a time, in the order the Agents were
 // notified. It never runs inside the socket's read loop: a pass waits for
-// agent_result frames, which only the read loop can deliver.
+// call_result frames, which only the read loop can deliver.
 type worker struct {
 	queue *handoff.Queue
 	inbox handoff.Inbox

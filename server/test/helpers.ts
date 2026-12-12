@@ -3,7 +3,7 @@
  *
  * Every integration test goes through the real Worker and the real Durable
  * Objects. A test device is a WebSocket opened on `/device/ws` that speaks
- * protocol v2 by hand: hello, agents_snapshot, agent_call.
+ * protocol v1 by hand: hello, agents_snapshot, call.
  */
 
 import { createExecutionContext, env, SELF } from "cloudflare:test";
@@ -61,8 +61,10 @@ export interface OpenedSocket {
   send(frame: Frame): void;
   /** Answer every agents_refresh with this list, as a device would; null stops answering. */
   answerRefreshWith(agents: AgentDeclaration[] | null): void;
-  /** One agent_call; resolves with its agent_result. */
+  /** One call from one of the device's Agents; resolves with its call_result. */
   call(agentId: string, op: string, args?: Record<string, unknown>): Promise<Frame>;
+  /** One call from the device itself (it sends; it never reads). */
+  callAsDevice(op: string, args?: Record<string, unknown>): Promise<Frame>;
   close(): void;
 }
 
@@ -143,6 +145,13 @@ export function openDeviceSocket(response: Response): OpenedSocket {
     });
   };
 
+  const callWith = (sender: Frame, op: string, args: Record<string, unknown>) => {
+    const callId = `c_${(callSeq += 1)}`;
+    const answer = wait((frame) => frame.type === "call_result" && frame.call_id === callId, frames.length, false);
+    opened.send({ type: "call", call_id: callId, sender, op, args });
+    return answer;
+  };
+
   const opened: OpenedSocket = {
     socket,
     frames,
@@ -160,10 +169,10 @@ export function openDeviceSocket(response: Response): OpenedSocket {
       return wait(match, cursor, true);
     },
     async call(agentId, op, args = {}) {
-      const callId = `c_${(callSeq += 1)}`;
-      const answer = wait((frame) => frame.type === "agent_result" && frame.call_id === callId, frames.length, false);
-      opened.send({ type: "agent_call", call_id: callId, agent_id: agentId, op, args });
-      return answer;
+      return callWith({ kind: "agent", agent_id: agentId }, op, args);
+    },
+    async callAsDevice(op, args = {}) {
+      return callWith({ kind: "device" }, op, args);
     },
     close() {
       try {
@@ -200,7 +209,7 @@ export async function sayHello(
   device.answerRefreshWith(agents);
   device.send({
     type: "hello",
-    protocol: 2,
+    protocol: 1,
     ...(observedAt === null ? {} : { observed_at: observedAt }),
     device: info,
     agents,
@@ -208,13 +217,13 @@ export async function sayHello(
   return device.nextFrame((frame) => frame.type === "welcome" && device.frames.indexOf(frame) >= before);
 }
 
-/** The result of an ok agent_result, or a failed expectation. */
+/** The result of an ok call_result, or a failed expectation. */
 export function okResult(frame: Frame): Record<string, unknown> {
   expect(frame.ok, JSON.stringify(frame)).toBe(true);
   return frame.result as Record<string, unknown>;
 }
 
-/** The error code of a failed agent_result. */
+/** The error code of a failed call_result. */
 export function errorCode(frame: Frame): string {
   expect(frame.ok, JSON.stringify(frame)).toBe(false);
   return (frame.error as { code: string }).code;

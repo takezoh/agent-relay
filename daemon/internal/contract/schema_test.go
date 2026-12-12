@@ -71,8 +71,9 @@ func TestGeneratedFramesMatchSchema(t *testing.T) {
 	validate(t, "agents_snapshot.json", NewAgentsSnapshot(agents, "2026-12-06T12:00:00Z"))
 	validate(t, "agents_snapshot.json", NewAgentsSnapshot(nil, "2026-12-06T12:00:00Z"))
 	validate(t, "agents_refresh_failed.json", NewAgentsRefreshFailed("cli_timeout", "orca bot list timed out"))
-	validate(t, "agent_call.json", NewAgentCall("d1_ab", agents[0].AgentID, "list_messages", json.RawMessage(`{"unread_only":true}`)))
-	validate(t, "agent_call.json", NewAgentCall("d2_ab", agents[0].AgentID, "list_agents", nil))
+	validate(t, "call.json", NewCall("d1_ab", agents[0].AgentID, "list_messages", json.RawMessage(`{"unread_only":true}`)))
+	validate(t, "call.json", NewCall("d2_ab", agents[0].AgentID, "list_agents", nil))
+	validate(t, "call.json", NewDeviceCall("d3_ab", "send_message", json.RawMessage(`{"to":"cf:remote-mcp/muse","body":"hi"}`)))
 	validate(t, "ping.json", Ping{Type: TypePing})
 	validate(t, "tool_result.json", NewToolResultError("tc_0123456789abcdef0123456789abcdef", "unknown_tool", "This device declares no tools."))
 }
@@ -83,8 +84,9 @@ func TestDeviceFixturesRoundTrip(t *testing.T) {
 		"device-hello.json":                    &Hello{},
 		"device-agents_snapshot.json":          &AgentsSnapshot{},
 		"device-agents_refresh_failed.json":    &AgentsRefreshFailed{},
-		"device-agent_call.json":               &AgentCall{},
-		"device-agent_call-list_messages.json": &AgentCall{},
+		"device-call.json":                     &Call{},
+		"device-call-list_messages.json":       &Call{},
+		"device-call-from-device.json":         &Call{},
 		"device-ping.json":                     &Ping{},
 		"device-hello-tools.json":              &Hello{},
 		"device-tools_snapshot.json":           &ToolsSnapshot{},
@@ -124,7 +126,7 @@ func TestRouterFixturesDecode(t *testing.T) {
 		}
 		return frame
 	}
-	if f := read("router-welcome.json"); f.Type != TypeWelcome || f.Protocol != 2 || f.DeviceID == "" || f.Agents != 1 {
+	if f := read("router-welcome.json"); f.Type != TypeWelcome || f.Protocol != 1 || f.DeviceID == "" || f.Agents != 1 {
 		t.Errorf("welcome = %+v", f)
 	}
 	if f := read("router-notify.json"); f.Type != TypeNotify || f.AgentID == "" {
@@ -133,14 +135,23 @@ func TestRouterFixturesDecode(t *testing.T) {
 	if f := read("router-agents_refresh.json"); f.Type != TypeAgentsRefresh {
 		t.Errorf("agents_refresh = %+v", f)
 	}
-	ok := read("router-agent_result.json")
+	ok := read("router-call_result.json")
 	var page MessagePage
-	if err := json.Unmarshal(ok.Result, &page); err != nil || !ok.OK || len(page.Messages) != 1 || page.Messages[0].Body != "please review" {
-		t.Errorf("agent_result = %+v page=%+v err=%v", ok, page, err)
+	if err := json.Unmarshal(ok.Result, &page); err != nil || !ok.OK || len(page.Messages) != 2 || page.Messages[0].Body != "please review" {
+		t.Errorf("call_result = %+v page=%+v err=%v", ok, page, err)
 	}
-	failed := read("router-agent_result-error.json")
+	if page.Messages[0].From.Kind != SenderAgent || page.Messages[0].From.Address() != "cf:remote-mcp/muse" ||
+		!page.Messages[0].From.CanReceive() {
+		t.Errorf("an Agent's message must be answerable: %+v", page.Messages[0].From)
+	}
+	if second := page.Messages[1]; second.From.Kind != SenderDevice ||
+		second.From.Address() != "ws:4f1c2a7e9b3d5a60.access:studio-mac" ||
+		second.From.CanReceive() || second.State != "read" {
+		t.Errorf("a device's message must carry its device id and no reply target: %+v", second)
+	}
+	failed := read("router-call_result-error.json")
 	if failed.OK || failed.Error == nil || failed.Error.Code != "device_unreachable" || failed.Error.Status != 404 {
-		t.Errorf("failed agent_result = %+v", failed)
+		t.Errorf("failed call_result = %+v", failed)
 	}
 	call := read("router-tool_call.json")
 	if call.Type != TypeToolCall || call.CallID == "" || call.Tool != "build_status" || call.Caller == "" ||

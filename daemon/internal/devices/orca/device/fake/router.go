@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"net/http"
 	"sync"
 	"time"
@@ -51,7 +52,6 @@ type Message struct {
 	To      string
 	Subject string
 	Body    string
-	Kind    string
 	ReplyTo string
 	// ThreadID is the thread's first message; empty means this message.
 	ThreadID string
@@ -63,10 +63,10 @@ type Sent struct {
 	Args map[string]any
 }
 
-// Router is an in-memory router for one device. It speaks protocol v2 like the
+// Router is an in-memory router for one device. It speaks protocol v1 like the
 // real MessageRouter: it answers hello with welcome and notifies every declared
 // Agent with unread mail (the resync), keeps one inbox per Agent with a read
-// position, and runs agent_call operations.
+// position, and runs call operations.
 type Router struct {
 	mu        sync.Mutex
 	toDevice  chan []byte
@@ -80,7 +80,7 @@ type Router struct {
 	positions map[string]int
 	seq       int
 	sent      []Sent
-	calls     []contract.AgentCall
+	calls     []contract.Call
 	frames    []map[string]any
 
 	// FailAcknowledge makes acknowledge calls fail (the daemon must stop).
@@ -116,7 +116,7 @@ func (r *Router) StoreInThread(agentID, from, body, threadID string) string {
 	defer r.mu.Unlock()
 	r.seq++
 	id := fmt.Sprintf("msg_%012x", r.seq)
-	r.inbox = append(r.inbox, Message{Seq: r.seq, ID: id, From: from, To: "ws:test/" + agentID, Body: body, Kind: "message", ThreadID: threadID})
+	r.inbox = append(r.inbox, Message{Seq: r.seq, ID: id, From: from, To: "ws:test/" + agentID, Body: body, ThreadID: threadID})
 	if r.connected {
 		r.pushLocked(map[string]any{"type": contract.TypeNotify, "agent_id": agentID})
 	}
@@ -183,11 +183,19 @@ func (r *Router) SentMessages() []Sent {
 	return append([]Sent(nil), r.sent...)
 }
 
-// Calls is every agent_call the device made.
-func (r *Router) Calls() []contract.AgentCall {
+// Calls is every call the device made.
+func (r *Router) Calls() []contract.Call {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]contract.AgentCall(nil), r.calls...)
+	return append([]contract.Call(nil), r.calls...)
+}
+
+// senderJSON is a message's tagged sender, as the router reports it.
+func senderJSON(address string) map[string]any {
+	if i := strings.LastIndex(address, "/"); i > 0 && i < len(address)-1 {
+		return map[string]any{"kind": contract.SenderAgent, "device_id": address[:i], "agent_id": address[i+1:]}
+	}
+	return map[string]any{"kind": contract.SenderDevice, "device_id": address}
 }
 
 // Connects counts the connections (reconnects included).
@@ -257,8 +265,8 @@ func (r *Router) apply(frame map[string]any) {
 		var snapshot contract.AgentsSnapshot
 		_ = json.Unmarshal(raw, &snapshot)
 		r.declared = snapshot.Agents
-	case contract.TypeAgentCall:
-		var call contract.AgentCall
+	case contract.TypeCall:
+		var call contract.Call
 		_ = json.Unmarshal(raw, &call)
 		r.calls = append(r.calls, call)
 		r.pushLocked(r.run(call))
@@ -274,15 +282,20 @@ func (r *Router) declaredLocked(agentID string) bool {
 	return false
 }
 
-func (r *Router) run(call contract.AgentCall) map[string]any {
+func (r *Router) run(call contract.Call) map[string]any {
 	failed := func(code string, status int) map[string]any {
-		return map[string]any{"type": contract.TypeAgentResult, "call_id": call.CallID, "ok": false,
+		return map[string]any{"type": contract.TypeCallResult, "call_id": call.CallID, "ok": false,
 			"error": map[string]any{"code": code, "message": code, "status": status}}
 	}
 	ok := func(result map[string]any) map[string]any {
-		return map[string]any{"type": contract.TypeAgentResult, "call_id": call.CallID, "ok": true, "result": result}
+		return map[string]any{"type": contract.TypeCallResult, "call_id": call.CallID, "ok": true, "result": result}
 	}
-	if !r.declaredLocked(call.AgentID) {
+	// A device speaks for itself to send; it has no inbox to read.
+	if call.Sender.Kind == contract.SenderDevice {
+		return failed("agent_only", 403)
+	}
+	caller := call.Sender.AgentID
+	if !r.declaredLocked(caller) {
 		return failed("unknown_agent", 403)
 	}
 	var args map[string]any
@@ -293,7 +306,7 @@ func (r *Router) run(call contract.AgentCall) map[string]any {
 		if n, isNum := args["limit"].(float64); isNum && n > 0 {
 			limit = int(n)
 		}
-		unread := r.unreadLocked(call.AgentID)
+		unread := r.unreadLocked(caller)
 		if len(unread) > limit {
 			unread = unread[:limit]
 		}
@@ -304,8 +317,8 @@ func (r *Router) run(call contract.AgentCall) map[string]any {
 				thread = msg.ID
 			}
 			out = append(out, map[string]any{
-				"message_id": msg.ID, "from": msg.From, "to": msg.To, "subject": msg.Subject, "body": msg.Body,
-				"kind": msg.Kind, "reply_to": nil, "thread_id": thread, "state": "delivered", "read": false,
+				"message_id": msg.ID, "from": senderJSON(msg.From), "to": msg.To, "subject": msg.Subject, "body": msg.Body,
+				"reply_to": nil, "thread_id": thread, "state": "delivered",
 				"created_at": "2026-12-06T12:00:00.000Z",
 			})
 		}
@@ -316,16 +329,16 @@ func (r *Router) run(call contract.AgentCall) map[string]any {
 		}
 		id, _ := args["message_id"].(string)
 		for _, msg := range r.inbox {
-			if msg.ID == id && msg.To == "ws:test/"+call.AgentID {
-				if msg.Seq > r.positions[call.AgentID] {
-					r.positions[call.AgentID] = msg.Seq
+			if msg.ID == id && msg.To == "ws:test/"+caller {
+				if msg.Seq > r.positions[caller] {
+					r.positions[caller] = msg.Seq
 				}
 				return ok(map[string]any{"message_id": id, "read": true})
 			}
 		}
 		return failed("message_not_found", 404)
 	case "send_message":
-		r.sent = append(r.sent, Sent{From: call.AgentID, Args: args})
+		r.sent = append(r.sent, Sent{From: caller, Args: args})
 		r.seq++
 		return ok(map[string]any{"message": map[string]any{"message_id": fmt.Sprintf("msg_%012x", r.seq), "state": "delivered"}, "idempotent_replay": false})
 	case "list_agents":

@@ -4,7 +4,7 @@
 // (docs/design/verify-20261206-local-mcp.md).
 //
 // The server has no tool logic of its own. It serves the tools of
-// protocol/tools.json and relays every call to the router as an `agent_call`
+// protocol/tools.json and relays every call to the router as a `call`
 // for the bot that made it; the router answers with the same result every
 // other Agent gets. Boundaries enforced before any tool runs:
 //   - the listener is loopback only (127.0.0.1 / ::1);

@@ -1,5 +1,5 @@
 {
   "type": "error",
   "code": "protocol_mismatch",
-  "message": "This router speaks protocol 2; the device sent 1."
+  "message": "This router speaks protocol 1; the device sent 2."
 }

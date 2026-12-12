@@ -10,6 +10,7 @@ import {
   deviceIdFor,
   fetchAs,
   routerStub,
+  type Frame,
 } from "./helpers.js";
 
 beforeEach(async () => {
@@ -231,6 +232,54 @@ it("restricts upload and resume to the relevant Agents and keeps attachment idem
     expect((await request(download, 0)).status).toBe(410);
     await runDurableObjectAlarm(routerStub());
     expect((await env.RELAY_BLOBS.list()).objects).toHaveLength(0);
+  } finally {
+    device.close();
+    await device.closed;
+  }
+});
+
+it("lets the device itself attach a file, and the recipient download it", async () => {
+  const device = await connectDevice();
+  try {
+    await sayHello(device);
+    // The device uploads as itself: a transfer owned by the device, not by an Agent.
+    const begin = okResult(
+      await device.callAsDevice("begin_transfer", { name: "backup.bin", size: 1024, chunk_size: 256 * 1024 }),
+    );
+    const upload = begin.upload as Descriptor;
+    expect((await request(upload, 0, { method: "PUT", body: new Uint8Array(1024).fill(7) })).status).toBe(201);
+    okResult(await device.callAsDevice("complete_transfer", { transfer_id: begin.transfer_id }));
+
+    const sent = okResult(
+      await device.callAsDevice("send_message", {
+        to: deviceIdFor() + "/" + recipient,
+        body: "the nightly backup",
+        attachments: [begin.transfer_id],
+      }),
+    );
+    const message = sent.message as { message_id: string; from: Frame; attachments: Frame[] };
+    expect(message.from).toEqual({ kind: "device", device_id: deviceIdFor() });
+    expect(message.attachments).toMatchObject([{ state: "complete" }]);
+
+    // The recipient Agent downloads it like any attachment.
+    const listed = okResult(await device.call(recipient, "list_attachments", { message_id: message.message_id }));
+    const download = (listed.attachments as { download: Descriptor }[])[0]!.download;
+    const file = await request(download, 0);
+    expect(file.status).toBe(200);
+    expect((await file.arrayBuffer()).byteLength).toBe(1024);
+
+    // An Agent cannot pass off a device's transfer as its own.
+    expect(
+      errorCode(
+        await device.call(owner, "send_message", {
+          to: deviceIdFor() + "/" + recipient,
+          body: "not mine",
+          attachments: [begin.transfer_id],
+        }),
+      ),
+    ).toBe("attachment_unavailable");
+    // And the device still cannot read a box.
+    expect(errorCode(await device.callAsDevice("list_messages"))).toBe("agent_only");
   } finally {
     device.close();
     await device.closed;

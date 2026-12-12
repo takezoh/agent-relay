@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "call",
+  "description": "device -> router. One operation for one Agent the device declared, or for the device itself. The router answers with call_result carrying the same call_id. The device id is never in the frame: it comes from the verified credential.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "call_id", "sender", "op", "args"],
+  "properties": {
+    "type": { "const": "call" },
+    "call_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "Chosen by the device; unique among its calls in flight."
+    },
+    "sender": {
+      "description": "Who is calling: an Agent the device declared, or the device itself. The tag says which, never the presence of agent_id.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "agent_id"],
+          "properties": {
+            "kind": { "const": "agent" },
+            "agent_id": { "type": "string", "pattern": "^[\\x21-\\x2e\\x30-\\x7e]{1,128}$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "device" } }
+        }
+      ]
+    },
+    "op": {
+      "enum": [
+        "list_agents",
+        "list_devices",
+        "send_message",
+        "list_messages",
+        "get_message",
+        "acknowledge",
+        "mark_read",
+        "get_device_tools",
+        "call_device_tool",
+        "begin_transfer",
+        "transfer_status",
+        "list_attachments",
+        "complete_transfer",
+        "abort_transfer",
+        "allocate_handoff",
+        "get_handoff_status"
+      ],
+      "description": "The operation; the names and arguments are the tools in protocol/tools.json. A device that calls as itself may use only list_agents, list_devices, send_message and the transfer operations."
+    },
+    "args": { "type": "object" }
+  }
+}

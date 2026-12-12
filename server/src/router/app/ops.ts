@@ -1,5 +1,5 @@
 /**
- * The operations a device calls for one of its Agents (`agent_call`). They are
+ * The operations a device calls (`call`) for one of its Agents or for itself. They are
  * the tools of protocol/tools.json: the Remote MCP device and the daemon's
  * Local MCP only relay them.
  *
@@ -9,7 +9,7 @@
  */
 
 import type { Transfers } from "../worker/transfers.js";
-import { formatAgentRef, isDeviceId, type AgentRef } from "../../contract/agent.js";
+import { agentOf, formatAgentRef, isDeviceId, type AgentRef, type Sender } from "../../contract/agent.js";
 import {
   isReachable,
   reachableUntil,
@@ -32,7 +32,7 @@ import { notifyOnStore } from "../domain/notify.js";
 import { deviceFailure, findTool, resultTooLarge, validateCallInput } from "../../contract/tools.js";
 import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../domain/policy.js";
 import type { Principal } from "../client.js";
-import type { AgentOp, CallError, HandoffOp } from "../../contract/frames.js";
+import { isDeviceOp, type CallError, type HandoffOp, type Op } from "../../contract/frames.js";
 import type { DeviceRow, StorePort } from "../ports/store.js";
 
 export const DEFAULT_LIST_LIMIT = 20;
@@ -47,8 +47,8 @@ export interface OpSettings {
 export interface OpContext {
   store: StorePort;
   transfers?: Transfers;
-  /** The calling Agent: the device comes from the socket, the agent from the frame. */
-  caller: AgentRef;
+  /** The caller: an Agent the device declared, or the device itself. Both come from the socket. */
+  caller: Sender;
   /** How the calling device authenticated: the owner sign-in or a Service Token. */
   principal: Principal;
   now: string;
@@ -100,10 +100,24 @@ function ok(result: Record<string, unknown>): OpResult {
   return { ok: true, result };
 }
 
-export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpContext): Promise<OpResult> {
-  const declared = ctx.store.listAgents(ctx.caller.device_id).map((agent) => agent.agent_id);
-  const caller = checkCaller(declared, ctx.caller.agent_id);
-  if (!caller.ok) return fail(caller);
+export async function runOp(op: Op, args: Record<string, unknown>, ctx: OpContext): Promise<OpResult> {
+  if (ctx.caller.kind === "device") {
+    // A device speaks for itself to send. It has no inbox, no read state and no
+    // tools of its own to call, so the Agent operations stay out of reach.
+    if (!isDeviceOp(op)) {
+      return fail(
+        failure(
+          "agent_only",
+          `${op} is an Agent operation; this call came from the device itself, which only sends.`,
+          403,
+        ),
+      );
+    }
+  } else {
+    const declared = ctx.store.listAgents(ctx.caller.device_id).map((agent) => agent.agent_id);
+    const caller = checkCaller(declared, ctx.caller.agent_id);
+    if (!caller.ok) return fail(caller);
+  }
 
   switch (op) {
     case "allocate_handoff":
@@ -115,7 +129,7 @@ export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpC
     case "list_attachments":
     case "complete_transfer":
     case "abort_transfer":
-      return ctx.transfers ? ok(await ctx.transfers.operation(op,args,formatAgentRef(ctx.caller))) : fail(failure("transfer_unavailable","Transfer storage unavailable.",503));
+      return ctx.transfers ? ok(await ctx.transfers.operation(op,args,ctx.caller)) : fail(failure("transfer_unavailable","Transfer storage unavailable.",503));
     case "list_agents":
       return await listAgents(ctx);
     case "list_devices":
@@ -197,7 +211,7 @@ async function listAgents(ctx: OpContext): Promise<OpResult> {
         name: agent.name,
         description: agent.description ?? null,
         paused: agent.paused ?? false,
-        self: agent.device_id === ctx.caller.device_id && agent.agent_id === ctx.caller.agent_id,
+        self: agent.device_id === ctx.caller.device_id && agentOf(ctx.caller)?.agent_id === agent.agent_id,
       });
     }
   }
@@ -263,7 +277,7 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   const concurrentReplay = replay();
   if (concurrentReplay) return concurrentReplay;
   const insert = () => {
-    ctx.transfers?.validateAttachments(requestedIds,formatAgentRef(ctx.caller));
+    ctx.transfers?.validateAttachments(requestedIds, ctx.caller);
     const stored = ctx.store.insertMessage(record);
     if (stored.inserted) ctx.transfers?.attach(requestedIds,record.id,formatAgentRef(input.to),Date.parse(ctx.now)+ctx.settings.retentionSeconds*1000);
     return stored;
@@ -312,7 +326,7 @@ function listMessages(args: Record<string, unknown>, ctx: OpContext): OpResult {
     afterSeq = decoded.seq;
   }
   const page = ctx.store.listMessages({
-    agent: ctx.caller,
+    caller: ctx.caller,
     box,
     unreadOnly,
     ...(threadId ? { threadId } : {}),
@@ -347,8 +361,9 @@ function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
   // The recipient's read position moves up to this message: it and every
   // earlier message of the inbox are read. It never moves back.
   const record = ctx.store.acknowledge(found.record);
-  if (record.seq !== undefined) ctx.transfers?.read(formatAgentRef(ctx.caller),record.seq);
-  return ok({ message_id: record.id, read: record.read });
+  const agent = agentOf(ctx.caller);
+  if (record.seq !== undefined && agent) ctx.transfers?.read(formatAgentRef(agent), record.seq);
+  return ok({ message_id: record.id, state: record.read ? "read" : "delivered" });
 }
 
 function markRead(args: Record<string, unknown>, ctx: OpContext): OpResult {
@@ -359,7 +374,7 @@ function markRead(args: Record<string, unknown>, ctx: OpContext): OpResult {
   // Only this message is read. The cumulative read position is untouched, so
   // earlier messages stay unread.
   const record = ctx.store.markRead(found.record);
-  return ok({ message_id: record.id, read: record.read });
+  return ok({ message_id: record.id, state: record.read ? "read" : "delivered" });
 }
 
 // ------------------------------------------------------------ device tools
@@ -407,10 +422,15 @@ async function callDeviceTool(args: Record<string, unknown>, ctx: OpContext): Pr
     );
   }
 
+  // Only an Agent calls tools; runOp never lets a device caller reach this.
+  const agent = agentOf(ctx.caller);
+  if (!agent) {
+    return fail(failure("agent_only", "call_device_tool is an Agent operation.", 403));
+  }
   const outcome = await ctx.callTool(input.device, {
     tool: input.tool,
     arguments: input.arguments,
-    caller: formatAgentRef(ctx.caller),
+    caller: formatAgentRef(agent),
     timeoutMs: input.timeoutSeconds * 1000,
     ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
   });

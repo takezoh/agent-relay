@@ -2,7 +2,7 @@
 
 The Worker hosts the relay: the `MessageRouter` Durable Object, which keeps devices, Agents and inboxes, and the `RemoteMcpDevice` Durable Object, which carries MCP clients such as Muse as Agents. The contract between the router and its devices is `protocol/README.md`; this file covers the Worker itself.
 
-**Deployment status.** Protocol v2 is live. Deploy from this directory with the `cf` tool; the hostnames and origins come from the operator's local deploy config (`${LOCALAPPDATA}/AgentRelay/deploy
+**Deployment status.** Protocol v1 is live (the only revision). Deploy from this directory with the `cf` tool; the hostnames and origins come from the operator's local deploy config (`${LOCALAPPDATA}/AgentRelay/deploy
 elay.json`):
 
 ```sh
@@ -38,7 +38,7 @@ src/
     client.ts           Router name, device/principal headers, principal type
     extensions.ts       Op extensions registered by a surface (Handoff)
     worker/
-      durable-object.ts MessageRouter: the internal /ws endpoint, hello, agent_call, notify, lazy maintenance
+      durable-object.ts MessageRouter: the internal /ws endpoint, hello, call, notify, lazy maintenance
       store.ts          The SQL implementation of StorePort (relay_* tables)
       transfers.ts      Attachment transfer implementation
   devices/              Device implementations (what the router sees as a device)
@@ -100,7 +100,7 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 Each device runs as its own `RemoteMcpDevice` host instance. Muse uses the object named `remote-mcp`, device id `cf:remote-mcp`; Duet and Dots use their own objects. The generic `/mcp/<agent>` route is retired: a client reaches a device only through its `/<device>/mcp` mount.
 
 - An MCP Agent is registered on its first call and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Active Dots subscriptions keep their agent declared. Messages stay in the router until the retention period ends.
-- Each tool call becomes an `agent_call` on the device's one WebSocket to the router. `last_call_at` is recorded before any await, and the declaration is sent before the call, so the router always sees the Agent declared before its call.
+- Each tool call becomes a `call` on the device's one WebSocket to the router. `last_call_at` is recorded before any await, and the declaration is sent before the call, so the router always sees the Agent declared before its call.
 - A call waits `RELAY_MCP_CALL_TIMEOUT_SECONDS` for the router's answer; a `call_device_tool` waits its `timeout_seconds` plus 5 seconds instead.
 - It declares no device tools and answers a `tool_call` with `unknown_tool`.
 - An alarm every `RELAY_MCP_KEEPALIVE_SECONDS` keeps the link open while Agents are declared and withdraws idle Agents. When none is left, the link is closed.
@@ -136,7 +136,7 @@ npm run dev           # = wrangler dev --local (no deployment)
 | The operations against a fake store, including read positions | `test/router-ops.spec.ts` (`test/fake-store.ts`) |
 | Device tools: list checks, call arguments and device answers (pure), and both ops against a fake store and a fake call hook | `test/device-tools-core.spec.ts`, `test/device-tools-ops.spec.ts` |
 | Device tools on workerd: a test device declares tools and answers `tool_call`; results, refusals, a foreign answer, timeouts, a disconnect, the per-device limit, and a call from an MCP client | `test/device-tools.spec.ts` |
-| The router Durable Object on workerd: hello, protocol mismatch, agent_call, notify and resync, refresh, grace, retention | `test/router.spec.ts` |
+| The router Durable Object on workerd: hello, protocol mismatch, call, notify and resync, refresh, grace, retention | `test/router.spec.ts` |
 | MCP Agent idle rules and the MCP JSON-RPC surface | `test/remote-mcp-core.spec.ts` |
 | The Remote MCP Durable Object end to end: MCP calls, registration on first call, the idle rule, messages between an MCP Agent and a daemon Agent | `test/remote-mcp.spec.ts` |
 | Frames against the protocol fixtures and version | `test/wire.spec.ts` |

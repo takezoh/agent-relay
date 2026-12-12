@@ -139,7 +139,10 @@ describe("Muse as an agent of the Remote MCP device", () => {
       const sent = await museTool("send_message", { to: `${LAPTOP}/${BOT_DEVELOPER}`, body: "run the tests" });
       expect(sent.isError, JSON.stringify(sent.structured)).toBe(false);
       const message = sent.structured.message as Frame;
-      expect(message).toMatchObject({ from: MUSE, state: "delivered" });
+      expect(message).toMatchObject({
+        from: { kind: "agent", device_id: "cf:remote-mcp", agent_id: "muse" },
+        state: "delivered",
+      });
 
       expect(await laptop.nextFrame((frame) => frame.type === "notify")).toEqual({
         type: "notify",

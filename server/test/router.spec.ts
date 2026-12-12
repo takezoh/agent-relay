@@ -1,10 +1,10 @@
 /**
  * The router through the real Worker and Durable Object: devices connect on
- * /device/ws, speak protocol v2 by hand, and call operations for their Agents.
+ * /device/ws, speak protocol v1 by hand, and call operations for their Agents or
+ * for themselves.
  */
 
 import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
-import { SCHEMA } from "../src/router/worker/store.js";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -59,7 +59,7 @@ describe("connection", () => {
     const device = await connectDevice({ host: "Desktop-Example" });
     try {
       const welcome = await sayHello(device, [BOT_A]);
-      expect(welcome).toEqual({ type: "welcome", protocol: 2, device_id: deviceIdFor(TEST_CLIENT_ID, "desktop-example"), agents: 1 });
+      expect(welcome).toEqual({ type: "welcome", protocol: 1, device_id: deviceIdFor(TEST_CLIENT_ID, "desktop-example"), agents: 1 });
     } finally {
       device.close();
       await device.closed;
@@ -75,9 +75,9 @@ describe("connection", () => {
   it("requires hello first and refuses another protocol revision", async () => {
     const device = await connectDevice({ host: "laptop" });
     try {
-      device.send({ type: "agent_call", call_id: "c1", agent_id: BOT_DEVELOPER, op: "list_agents", args: {} });
+      device.send({ type: "call", call_id: "c1", sender: { kind: "agent", agent_id: BOT_DEVELOPER }, op: "list_agents", args: {} });
       expect(await device.nextFrame((frame) => frame.type === "error")).toMatchObject({ code: "hello_required" });
-      device.send({ type: "hello", protocol: 1, device: {}, agents: [] });
+      device.send({ type: "hello", protocol: 2, device: {}, agents: [] });
       expect(await device.nextFrame((frame) => frame.code === "protocol_mismatch")).toMatchObject({ type: "error" });
       await device.closed;
     } finally {
@@ -87,23 +87,74 @@ describe("connection", () => {
 });
 
 describe("messages between devices", () => {
-  it("keeps legacy read positions when upgrading an existing inbox", async () => {
-    await withDevices(async (sender, recipient) => {
-      const send = async (body: string) => (okResult(await sender.call(BOT_DEVELOPER, "send_message", {
-        to: `${STUDIO}/${BOT_REVIEWER}`, body,
-      })).message as Frame);
-      const first = await send("already read");
-      okResult(await recipient.call(BOT_REVIEWER, "acknowledge", {message_id: first.message_id}));
-      const second = await send("still unread");
-      await runInDurableObject(routerStub(), (_instance, state) => {
-        const sql = state.storage.sql;
-        sql.exec("DROP TABLE relay_message_reads");
-        for (const statement of SCHEMA) sql.exec(statement);
+  it("stores a message in the protocol v1 shape: a tagged sender, no kind", async () => {
+    await withDevices(async (laptop, studio) => {
+      okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "one" }));
+      const columns = await runInDurableObject(routerStub(), (_instance, state) =>
+        state.storage.sql
+          .exec<{ name: string }>("PRAGMA table_info(relay_messages)")
+          .toArray()
+          .map((row) => String(row.name)),
+      );
+      expect(columns).toContain("from_kind");
+      expect(columns).not.toContain("kind");
+    });
+  });
+
+  it("lets the device itself send, and keeps it out of every inbox and reply target", async () => {
+    await withDevices(async (laptop, studio) => {
+      const sent = okResult(
+        await laptop.callAsDevice("send_message", {
+          to: `${STUDIO}/${BOT_REVIEWER}`,
+          body: "the nightly backup finished",
+          idempotency_key: "device-1",
+        }),
+      );
+      const message = sent.message as Frame;
+      expect(sent.idempotent_replay).toBe(false);
+      expect(message.from).toEqual({ kind: "device", device_id: LAPTOP });
+      expect(await studio.nextFrame((frame) => frame.type === "notify")).toEqual({
+        type: "notify",
+        agent_id: BOT_REVIEWER,
       });
-      const listed = okResult(await recipient.call(BOT_REVIEWER, "list_messages", {unread_only: true}));
-      expect((listed.messages as Frame[]).map(m => m.message_id)).toEqual([second.message_id]);
-      expect(okResult(await sender.call(BOT_DEVELOPER, "get_message", {message_id: first.message_id})).message)
-        .toMatchObject({read: true, state: "read"});
+
+      // The recipient reads it like any message.
+      const inbox = okResult(await studio.call(BOT_REVIEWER, "list_messages", { unread_only: true }));
+      expect((inbox.messages as Frame[]).map((m) => m.from)).toEqual([{ kind: "device", device_id: LAPTOP }]);
+
+      // The device sends; it never reads, acknowledges or calls tools.
+      expect(errorCode(await laptop.callAsDevice("list_messages"))).toBe("agent_only");
+      expect(errorCode(await laptop.callAsDevice("acknowledge", { message_id: message.message_id }))).toBe("agent_only");
+      expect(errorCode(await laptop.callAsDevice("get_device_tools", { device: LAPTOP }))).toBe("agent_only");
+
+      // A device has no inbox, so its message cannot be answered.
+      expect(
+        errorCode(
+          await studio.call(BOT_REVIEWER, "send_message", {
+            to: `${LAPTOP}/${BOT_DEVELOPER}`,
+            body: "thanks",
+            reply_to: message.message_id,
+          }),
+        ),
+      ).toBe("message_not_replyable");
+
+      // Its idempotency keys are its own, not its Agents'.
+      const replay = okResult(
+        await laptop.callAsDevice("send_message", {
+          to: `${STUDIO}/${BOT_REVIEWER}`,
+          body: "the nightly backup finished",
+          idempotency_key: "device-1",
+        }),
+      );
+      expect(replay.idempotent_replay).toBe(true);
+      const agentSend = okResult(
+        await laptop.call(BOT_DEVELOPER, "send_message", {
+          to: `${STUDIO}/${BOT_REVIEWER}`,
+          body: "the nightly backup finished",
+          idempotency_key: "device-1",
+        }),
+      );
+      expect(agentSend.idempotent_replay).toBe(false);
     });
   });
 
@@ -113,7 +164,10 @@ describe("messages between devices", () => {
         await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "please review" }),
       );
       const message = sent.message as Frame;
-      expect(message).toMatchObject({ from: `${LAPTOP}/${BOT_DEVELOPER}`, state: "delivered" });
+      expect(message).toMatchObject({
+        from: { kind: "agent", device_id: LAPTOP, agent_id: BOT_DEVELOPER },
+        state: "delivered",
+      });
 
       expect(await studio.nextFrame((frame) => frame.type === "notify")).toEqual({ type: "notify", agent_id: BOT_REVIEWER });
 
@@ -122,16 +176,16 @@ describe("messages between devices", () => {
       okResult(await studio.call(BOT_REVIEWER, "acknowledge", { message_id: message.message_id }));
 
       const seen = okResult(await laptop.call(BOT_DEVELOPER, "get_message", { message_id: message.message_id }));
-      expect(seen.message).toMatchObject({ state: "read", read: true });
+      expect(seen.message).toMatchObject({ state: "read" });
 
       const reply = okResult(
         await studio.call(BOT_REVIEWER, "send_message", {
-          to: message.from,
+          to: `${LAPTOP}/${BOT_DEVELOPER}`,
           body: "looks good",
           reply_to: message.message_id,
         }),
       );
-      expect(reply.message).toMatchObject({ kind: "reply", thread_id: message.message_id });
+      expect(reply.message).toMatchObject({ thread_id: message.message_id });
       expect(await laptop.nextFrame((frame) => frame.type === "notify")).toEqual({ type: "notify", agent_id: BOT_DEVELOPER });
     });
   });

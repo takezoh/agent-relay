@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 
 import { runOp, type OpContext, type OpResult, type ToolCallOutcome, type ToolCallRequest } from "../src/router/app/ops.js";
-import type { AgentOp } from "../src/contract/frames.js";
+import type { Op } from "../src/contract/frames.js";
 import { MemoryStore } from "./fake-store.js";
 
 const T0 = "2026-12-01T00:00:00.000Z";
@@ -14,7 +14,7 @@ const at = (ms: number): string => new Date(Date.parse(T0) + ms).toISOString();
 
 const BOX = "ws:build-box";
 const MCP = "cf:remote-mcp";
-const MUSE = { device_id: MCP, agent_id: "muse" };
+const MUSE = { kind: "agent", device_id: MCP, agent_id: "muse" } as const;
 const STATUS = { name: "build_status", description: "CI result", inputSchema: { type: "object" }, "x-team": "ci" };
 
 interface Harness {
@@ -24,7 +24,7 @@ interface Harness {
   calls: { deviceId: string; request: ToolCallRequest }[];
   answer: ToolCallOutcome;
   principal: "human" | "machine";
-  call(op: AgentOp, args?: Record<string, unknown>): Promise<OpResult>;
+  call(op: Op, args?: Record<string, unknown>): Promise<OpResult>;
 }
 
 function harness(): Harness {

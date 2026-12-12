@@ -43,7 +43,7 @@ async function toolDevice(tools: Frame[] = [STATUS]): Promise<OpenedSocket> {
   box.answerRefreshWith([]);
   box.send({
     type: "hello",
-    protocol: 2,
+    protocol: 1,
     observed_at: new Date().toISOString(),
     device: { name: "build-box", platform: "linux/amd64", version: "test" },
     agents: [],

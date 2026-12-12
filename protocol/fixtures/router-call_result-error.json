@@ -1,5 +1,5 @@
 {
-  "type": "agent_result",
+  "type": "call_result",
   "call_id": "c_0001",
   "ok": false,
   "error": {

@@ -8,7 +8,7 @@
   "properties": {
     "type": { "const": "hello" },
     "protocol": {
-      "const": 2,
+      "const": 1,
       "description": "Protocol revision. The single source of truth is protocol/version."
     },
     "observed_at": {

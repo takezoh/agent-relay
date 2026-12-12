@@ -1,3 +1,5 @@
+import { formatSender, type Sender } from "../../contract/agent.js";
+
 export function museMail(env: RelayEnv) {
   const { MUSE_GMAIL_CLIENT_ID: clientId, MUSE_GMAIL_CLIENT_SECRET: clientSecret,
     MUSE_GMAIL_REFRESH_TOKEN: refreshToken } = env;
@@ -43,12 +45,12 @@ export interface MuseAttachmentRef {
 
 /**
  * The Muse email port. The message is the email: the body is the mail body, and
- * two plain sentences follow it — how to reply, and the attachments by message
- * id when there are any.
+ * the relay calls it takes follow it — how to reply (a message an Agent sent) and
+ * the attachments by message id (when there are any).
  */
 export function buildMuseMessageNotice(input: {
   id: string;
-  from: string;
+  from: Sender;
   to: string;
   body: string;
   fromAddress: string;
@@ -60,16 +62,18 @@ export function buildMuseMessageNotice(input: {
     `To: ${input.toAddress}`,
     "Subject: Agent Relay message",
   ];
-  // The body carries only the message. At its end, the relay calls it takes:
-  // the reply, then the attachments by message id when there are any.
-  const body = [
-    input.body,
-    "",
-    `To reply, call send_message addressed to ${input.from} with reply_to ${input.id}.`,
+  // The body carries only the message. At its end, the relay calls it takes: the
+  // reply (an Agent's message: a device cannot receive one), then the attachments
+  // by message id when there are any.
+  const calls = [
+    ...(input.from.kind === "agent"
+      ? [`To reply, call send_message addressed to ${formatSender(input.from)} with reply_to ${input.id}.`]
+      : []),
     ...(input.attachments?.length
       ? [`This message has attachments; call list_attachments with message_id ${input.id}.`]
       : []),
-  ].join("\r\n");
+  ];
+  const body = [input.body, ...(calls.length ? ["", ...calls] : [])].join("\r\n");
 
   return base64UrlUtf8([...headers, "", body].join("\r\n"));
 }

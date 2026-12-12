@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "agent_result",
-  "description": "router -> device. The answer to one agent_call, on the socket that sent it. `ok: true` carries the operation's result; `ok: false` carries a stable error code, a human-readable message and the HTTP-like status the tool reports.",
+  "title": "call_result",
+  "description": "router -> device. The answer to one call, on the socket that sent it. `ok: true` carries the operation's result; `ok: false` carries a stable error code, a human-readable message and the HTTP-like status the tool reports.",
   "oneOf": [{ "$ref": "#/$defs/ok" }, { "$ref": "#/$defs/failed" }],
   "$defs": {
     "ok": {
@@ -9,7 +9,7 @@
       "additionalProperties": false,
       "required": ["type", "call_id", "ok", "result"],
       "properties": {
-        "type": { "const": "agent_result" },
+        "type": { "const": "call_result" },
         "call_id": { "type": "string" },
         "ok": { "const": true },
         "result": { "type": "object" }
@@ -20,7 +20,7 @@
       "additionalProperties": false,
       "required": ["type", "call_id", "ok", "error"],
       "properties": {
-        "type": { "const": "agent_result" },
+        "type": { "const": "call_result" },
         "call_id": { "type": "string" },
         "ok": { "const": false },
         "error": {

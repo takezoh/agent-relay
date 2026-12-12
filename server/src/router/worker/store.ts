@@ -4,8 +4,8 @@
 
 import type { AgentDecl } from "../../contract/frames.js";
 import type { ToolDefinition } from "../../contract/tools.js";
-import type { AgentRef } from "../../contract/agent.js";
-import type { MessageKind, MessageRecord } from "../domain/messaging.js";
+import type { Sender } from "../../contract/agent.js";
+import type { MessageRecord } from "../domain/messaging.js";
 import type {
   AgentRow,
   DeviceRow,
@@ -37,8 +37,8 @@ const READ_POSITION = {
     sql.exec(
       `INSERT INTO relay_read_positions (device_id, agent_id, position) VALUES (?, ?, ?)
        ON CONFLICT(device_id, agent_id) DO UPDATE SET position = MAX(position, excluded.position)`,
-      record.to_device,
-      record.to_agent,
+      record.to.device_id,
+      record.to.agent_id,
       record.seq ?? 0,
     );
   },
@@ -73,23 +73,26 @@ export const SCHEMA: readonly string[] = [
    )`,
   // seq is AUTOINCREMENT on purpose: rows are deleted after the retention
   // period, and a reused seq would make a client's cursor skip new messages.
+  // `from_kind` is the sender discriminator; `from_agent` is null only for the
+  // device itself, and the CHECK keeps the two from disagreeing.
   `CREATE TABLE IF NOT EXISTS relay_messages (
      seq INTEGER PRIMARY KEY AUTOINCREMENT,
      id TEXT NOT NULL UNIQUE,
+     from_kind TEXT NOT NULL,
      from_device TEXT NOT NULL,
-     from_agent TEXT NOT NULL,
+     from_agent TEXT,
      to_device TEXT NOT NULL,
      to_agent TEXT NOT NULL,
      subject TEXT,
      body TEXT NOT NULL,
-     kind TEXT NOT NULL,
      reply_to TEXT,
      thread_id TEXT NOT NULL,
      idempotency_key TEXT,
-     created_at TEXT NOT NULL
+     created_at TEXT NOT NULL,
+     CHECK ((from_kind = 'agent') = (from_agent IS NOT NULL))
    )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS relay_messages_idem
-     ON relay_messages(from_device, from_agent, idempotency_key)
+     ON relay_messages(from_device, COALESCE(from_agent,''), idempotency_key)
      WHERE idempotency_key IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS relay_messages_inbox
      ON relay_messages(to_device, to_agent, seq)`,
@@ -100,9 +103,14 @@ export const SCHEMA: readonly string[] = [
   ...READ_MODEL.schema,
 ];
 
-const MESSAGE_COLUMNS = `m.seq, m.id, m.from_device, m.from_agent, m.to_device, m.to_agent, m.subject,
-  m.body, m.kind, m.reply_to, m.thread_id, m.idempotency_key, m.created_at,
+const MESSAGE_COLUMNS = `m.seq, m.id, m.from_kind, m.from_device, m.from_agent, m.to_device, m.to_agent, m.subject,
+  m.body, m.reply_to, m.thread_id, m.idempotency_key, m.created_at,
   ${READ_MODEL.readExpr} AS is_read`;
+
+/** The key that stands for a sender in a unique index (see relay_messages_idem). */
+function idempotencyAgent(sender: Sender): string {
+  return sender.kind === "agent" ? sender.agent_id : "";
+}
 
 function text(value: SqlStorageValue | undefined): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -112,16 +120,17 @@ function rowToMessage(row: SqlRow): MessageRecord {
   const subject = text(row.subject);
   const replyTo = text(row.reply_to);
   const key = text(row.idempotency_key);
+  const from: Sender =
+    String(row.from_kind) === "agent"
+      ? { kind: "agent", device_id: String(row.from_device), agent_id: String(row.from_agent) }
+      : { kind: "device", device_id: String(row.from_device) };
   return {
     seq: Number(row.seq),
     id: String(row.id),
-    from_device: String(row.from_device),
-    from_agent: String(row.from_agent),
-    to_device: String(row.to_device),
-    to_agent: String(row.to_agent),
+    from,
+    to: { device_id: String(row.to_device), agent_id: String(row.to_agent) },
     ...(subject !== undefined ? { subject } : {}),
     body: String(row.body),
-    kind: String(row.kind) as MessageKind,
     ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
     thread_id: String(row.thread_id),
     ...(key !== undefined ? { idempotency_key: key } : {}),
@@ -262,18 +271,18 @@ export function createSqlStore(sql: SqlStorage): StorePort {
 
     insertMessage(record) {
       const cursor = sql.exec(
-        `INSERT INTO relay_messages (id, from_device, from_agent, to_device, to_agent, subject, body,
-           kind, reply_to, thread_id, idempotency_key, created_at)
+        `INSERT INTO relay_messages (id, from_kind, from_device, from_agent, to_device, to_agent, subject, body,
+           reply_to, thread_id, idempotency_key, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING`,
         record.id,
-        record.from_device,
-        record.from_agent,
-        record.to_device,
-        record.to_agent,
+        record.from.kind,
+        record.from.device_id,
+        record.from.kind === "agent" ? record.from.agent_id : null,
+        record.to.device_id,
+        record.to.agent_id,
         record.subject ?? null,
         record.body,
-        record.kind,
         record.reply_to ?? null,
         record.thread_id,
         record.idempotency_key ?? null,
@@ -290,9 +299,9 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       const row = sql
         .exec<SqlRow>(
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages m
-           WHERE m.from_device = ? AND m.from_agent = ? AND m.idempotency_key = ?`,
+           WHERE m.from_device = ? AND COALESCE(m.from_agent,'') = ? AND m.idempotency_key = ?`,
           from.device_id,
-          from.agent_id,
+          idempotencyAgent(from),
           key,
         )
         .toArray()[0];
@@ -302,18 +311,20 @@ export function createSqlStore(sql: SqlStorage): StorePort {
     deleteExpiredByKey(from, key, cutoff) {
       sql.exec(
         `DELETE FROM relay_messages
-         WHERE from_device = ? AND from_agent = ? AND idempotency_key = ? AND created_at < ?`,
+         WHERE from_device = ? AND COALESCE(from_agent,'') = ? AND idempotency_key = ? AND created_at < ?`,
         from.device_id,
-        from.agent_id,
+        idempotencyAgent(from),
         key,
         cutoff,
       );
     },
 
     listMessages(query) {
-      const own = query.box === "inbox" ? ["m.to_device = ?", "m.to_agent = ?"] : ["m.from_device = ?", "m.from_agent = ?"];
+      const own = query.box === "inbox"
+        ? ["m.to_device = ?", "m.to_agent = ?"]
+        : ["m.from_device = ?", "COALESCE(m.from_agent,'') = ?"];
       const clauses = [...own, "m.created_at >= ?"];
-      const params: SqlStorageValue[] = [query.agent.device_id, query.agent.agent_id, query.cutoff];
+      const params: SqlStorageValue[] = [query.caller.device_id, idempotencyAgent(query.caller), query.cutoff];
       if (query.unreadOnly) clauses.push(`NOT ${READ_MODEL.readExpr}`);
       if (query.threadId !== undefined) {
         clauses.push("m.thread_id = ?");
@@ -372,4 +383,43 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       return cursor.rowsWritten;
     },
   };
+}
+
+// ----------------------------------------------------------- v1 store reset
+
+/** The tables whose shape this contract changed; see resetLegacyStore. */
+const RESET_TABLES = [
+  "relay_message_reads",
+  "relay_read_positions",
+  "relay_messages",
+  "transfer_chunks",
+  "transfers",
+] as const;
+
+function columnsOf(sql: SqlStorage, table: string): string[] {
+  return sql
+    .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+    .toArray()
+    .map((row) => String(row.name));
+}
+
+/**
+ * Protocol v1 changed the shape of a message (tagged sender, no `kind`, no
+ * `read` flag) and of a transfer (tagged owner). A store written by the older
+ * contract is dropped instead of migrated: the relay keeps no log, and an old
+ * read position would silently mark new messages read once AUTOINCREMENT starts
+ * again at 1. Devices, Agent declarations and device tools are kept; a
+ * connected device re-sends them in its next hello.
+ *
+ * The check is the shape itself, so this runs once and is a no-op afterwards.
+ */
+export function resetLegacyStore(sql: SqlStorage): void {
+  const messages = columnsOf(sql, "relay_messages");
+  const transfers = columnsOf(sql, "transfers");
+  const legacy =
+    messages.includes("kind") ||
+    (messages.length > 0 && !messages.includes("from_kind")) ||
+    (transfers.length > 0 && !transfers.includes("owner_kind"));
+  if (!legacy) return;
+  for (const table of RESET_TABLES) sql.exec(`DROP TABLE IF EXISTS ${table}`);
 }

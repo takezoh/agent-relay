@@ -7,7 +7,7 @@
  * that cannot be reached.
  */
 
-import type { AgentRef } from "../../contract/agent.js";
+import { sameSender, type AgentRef, type Sender } from "../../contract/agent.js";
 import { failure, isRetained, type Failure, type MessageRecord } from "./messaging.js";
 
 /** The caller must be one of the Agents its own device declared. */
@@ -35,6 +35,9 @@ export interface RecipientFacts {
  * `device_unreachable`, a reachable device that does not declare the Agent with
  * `unknown_agent`. A device that is gone and one that never existed are not
  * told apart.
+ *
+ * Only Agents receive. A device has no inbox, so a device address is never a
+ * recipient.
  */
 export function resolveTo(to: AgentRef, facts: RecipientFacts): { ok: true } | Failure {
   if (!facts.deviceReachable) {
@@ -55,16 +58,20 @@ export function resolveTo(to: AgentRef, facts: RecipientFacts): { ok: true } | F
 }
 
 /** A message is the business of its sender and its recipient. */
-export function canRead(record: MessageRecord, caller: AgentRef): boolean {
+export function canRead(record: MessageRecord, caller: Sender): boolean {
   return isSender(record, caller) || isRecipient(record, caller);
 }
 
-export function isSender(record: MessageRecord, caller: AgentRef): boolean {
-  return record.from_device === caller.device_id && record.from_agent === caller.agent_id;
+export function isSender(record: MessageRecord, caller: Sender): boolean {
+  return sameSender(record.from, caller);
 }
 
-export function isRecipient(record: MessageRecord, caller: AgentRef): boolean {
-  return record.to_device === caller.device_id && record.to_agent === caller.agent_id;
+export function isRecipient(record: MessageRecord, caller: Sender): boolean {
+  return (
+    caller.kind === "agent" &&
+    record.to.device_id === caller.device_id &&
+    record.to.agent_id === caller.agent_id
+  );
 }
 
 /**
@@ -74,29 +81,31 @@ export function isRecipient(record: MessageRecord, caller: AgentRef): boolean {
  */
 export function visibleMessage(
   record: MessageRecord | null,
-  caller: AgentRef,
+  caller: Sender,
   now: string,
   retentionSeconds: number,
 ): { ok: true; record: MessageRecord } | Failure {
   if (!record || !isRetained(record.created_at, now, retentionSeconds) || !canRead(record, caller)) {
-    return failure("message_not_found", "No such message for this agent.", 404);
+    return failure("message_not_found", "No such message for this caller.", 404);
   }
   return { ok: true, record };
 }
 
 /** Only the recipient acknowledges: read state belongs to the recipient. */
-export function checkAcknowledge(record: MessageRecord, caller: AgentRef): { ok: true } | Failure {
+export function checkAcknowledge(record: MessageRecord, caller: Sender): { ok: true } | Failure {
   if (isRecipient(record, caller)) return { ok: true };
   return failure(
     "message_not_acknowledgeable",
-    "Only the recipient can acknowledge a message; this agent sent it.",
+    "Only the recipient can acknowledge a message; this caller sent it.",
     409,
   );
 }
 
 /**
- * `reply_to` must name a message that still exists. Anyone may reply to it: it
- * is a thread reference, not a permission.
+ * `reply_to` must name a message that still exists, and one whose sender can
+ * receive. Anyone may reply to any Agent's message: it is a thread reference,
+ * not a permission. A message a device sent is not replyable: a device has no
+ * inbox, so an answer would go nowhere.
  */
 export function checkReplyTo(
   parent: MessageRecord | null,
@@ -108,6 +117,13 @@ export function checkReplyTo(
       "unknown_reply_to",
       "reply_to names no message the relay still keeps (messages are deleted after the retention period).",
       404,
+    );
+  }
+  if (parent.from.kind === "device") {
+    return failure(
+      "message_not_replyable",
+      "That message was sent by a device, which cannot receive; start a new message instead.",
+      409,
     );
   }
   return { ok: true, parent };

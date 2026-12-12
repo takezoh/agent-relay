@@ -133,7 +133,7 @@ func TestLocalHandOverCycle(t *testing.T) {
 	d := startLocal(t, fake.NewOrca("orca.sbx"), nil)
 
 	hello := d.router.Hello()
-	if hello.Protocol != 2 || len(hello.Agents) != 1 || hello.Agents[0].AgentID != fake.DeveloperBotID {
+	if hello.Protocol != 1 || len(hello.Agents) != 1 || hello.Agents[0].AgentID != fake.DeveloperBotID {
 		t.Fatalf("hello = %+v", hello)
 	}
 	id := d.router.Store(fake.DeveloperBotID, sender, "run the tests")

@@ -36,9 +36,9 @@ func TestCallWaitGivesDeviceToolsTheirTimeoutPlusAMargin(t *testing.T) {
 
 // The caller applies that wait: a call_device_tool outlives the usual timeout.
 func TestCallerWaitsLongerForADeviceTool(t *testing.T) {
-	sent := make(chan contract.AgentCall, 2)
+	sent := make(chan contract.Call, 2)
 	caller := NewCaller(func(frame any) error {
-		sent <- frame.(contract.AgentCall)
+		sent <- frame.(contract.Call)
 		return nil
 	}, 50*time.Millisecond)
 
@@ -49,7 +49,7 @@ func TestCallerWaitsLongerForADeviceTool(t *testing.T) {
 	}()
 	call := <-sent
 	time.Sleep(150 * time.Millisecond)
-	caller.Resolve(contract.Inbound{Type: contract.TypeAgentResult, CallID: call.CallID, OK: true, Result: json.RawMessage(`{"result":{}}`)})
+	caller.Resolve(contract.Inbound{Type: contract.TypeCallResult, CallID: call.CallID, OK: true, Result: json.RawMessage(`{"result":{}}`)})
 	if err := <-done; err != nil {
 		t.Fatalf("the tool call must still be waiting after the usual timeout: %v", err)
 	}

@@ -134,7 +134,7 @@ export function validateCallInput(args: Record<string, unknown>): { ok: true; va
 }
 
 /**
- * How long a calling device waits for the router's answer to one agent_call.
+ * How long a calling device waits for the router's answer to one call.
  * For call_device_tool that is the call's own timeout plus a margin, so the
  * router's tool_timeout always arrives before the device gives up; every other
  * op keeps the device's usual wait.

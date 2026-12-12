@@ -1,5 +1,5 @@
 /**
- * The router operations (`agent_call`) against fake ports: an in-memory store,
+ * The router operations (`call`) against fake ports: an in-memory store,
  * a settable clock, and recorded device hooks (connected, refresh, notify). No
  * Durable Object and no socket are involved.
  */
@@ -8,7 +8,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { runOp, type OpContext, type OpResult } from "../src/router/app/ops.js";
 import type { RefreshOutcome } from "../src/router/domain/directory.js";
-import type { AgentOp } from "../src/contract/frames.js";
+import type { Op } from "../src/contract/frames.js";
+import type { Sender } from "../src/contract/agent.js";
 import { MemoryStore } from "./fake-store.js";
 
 const SEVEN_DAYS = 7 * 24 * 60 * 60;
@@ -18,8 +19,8 @@ const at = (ms: number): string => new Date(Date.parse(T0) + ms).toISOString();
 const LAPTOP = "ws:laptop";
 const MCP = "cf:remote-mcp";
 const BOT = "c915bfa1-c423-4deb-96f3-3552d45f0222";
-const MUSE = { device_id: MCP, agent_id: "muse" };
-const DEV_BOT = { device_id: LAPTOP, agent_id: BOT };
+const MUSE: Sender = { kind: "agent", device_id: MCP, agent_id: "muse" };
+const DEV_BOT: Sender = { kind: "agent", device_id: LAPTOP, agent_id: BOT };
 
 interface Harness {
   store: MemoryStore;
@@ -29,7 +30,7 @@ interface Harness {
   refreshed: string[];
   refreshAnswer: (deviceId: string) => RefreshOutcome;
   ids: number;
-  call(caller: { device_id: string; agent_id: string }, op: AgentOp, args?: Record<string, unknown>): Promise<OpResult>;
+  call(caller: Sender, op: Op, args?: Record<string, unknown>): Promise<OpResult>;
 }
 
 function harness(): Harness {
@@ -87,7 +88,7 @@ beforeEach(() => {
 
 describe("caller", () => {
   it("refuses an agent its own device does not declare", async () => {
-    expect(errorCode(await h.call({ device_id: MCP, agent_id: "ghost" }, "list_messages"))).toBe("unknown_agent");
+    expect(errorCode(await h.call({ kind: "agent", device_id: MCP, agent_id: "ghost" }, "list_messages"))).toBe("unknown_agent");
   });
 });
 
@@ -170,7 +171,11 @@ describe("send_message", () => {
     const sent = result(await h.call(MUSE, "send_message", { to: `${LAPTOP}/${BOT}`, body: "review please" }));
     expect(sent).toMatchObject({
       idempotent_replay: false,
-      message: { from: `${MCP}/muse`, to: `${LAPTOP}/${BOT}`, state: "delivered", kind: "message" },
+      message: {
+        from: { kind: "agent", device_id: MCP, agent_id: "muse" },
+        to: `${LAPTOP}/${BOT}`,
+        state: "delivered",
+      },
     });
     expect(h.notified).toEqual([`${LAPTOP}/${BOT}`]);
     expect(h.refreshed).toEqual([LAPTOP]);
@@ -220,7 +225,7 @@ describe("send_message", () => {
     const first = result(await h.call(MUSE, "send_message", { to: `${LAPTOP}/${BOT}`, body: "q" }));
     const firstId = (first.message as Record<string, unknown>).message_id as string;
     const reply = result(await h.call(DEV_BOT, "send_message", { to: `${MCP}/muse`, body: "a", reply_to: firstId }));
-    expect(reply.message).toMatchObject({ kind: "reply", reply_to: firstId, thread_id: firstId });
+    expect(reply.message).toMatchObject({ reply_to: firstId, thread_id: firstId });
 
     h.now = at(SEVEN_DAYS * 1000 + 1);
     expect(
@@ -242,13 +247,13 @@ describe("inbox, read state and retention", () => {
     expect((inbox.messages as unknown[]).length).toBe(2);
 
     expect(errorCode(await h.call(MUSE, "acknowledge", { message_id: id }))).toBe("message_not_acknowledgeable");
-    expect(result(await h.call(DEV_BOT, "acknowledge", { message_id: id }))).toEqual({ message_id: id, read: true });
-    expect(result(await h.call(DEV_BOT, "acknowledge", { message_id: id }))).toEqual({ message_id: id, read: true });
+    expect(result(await h.call(DEV_BOT, "acknowledge", { message_id: id }))).toEqual({ message_id: id, state: "read" });
+    expect(result(await h.call(DEV_BOT, "acknowledge", { message_id: id }))).toEqual({ message_id: id, state: "read" });
 
     inbox = result(await h.call(DEV_BOT, "list_messages", { unread_only: true }));
     expect((inbox.messages as Record<string, unknown>[]).map((message) => message.body)).toEqual(["two"]);
     const sent = result(await h.call(MUSE, "get_message", { message_id: id }));
-    expect(sent.message).toMatchObject({ state: "read", read: true });
+    expect(sent.message).toMatchObject({ state: "read" });
   });
 
   it("keeps one read position per recipient: acknowledging a message reads everything up to it", async () => {
@@ -270,7 +275,7 @@ describe("inbox, read state and retention", () => {
     const id = await sendToBot("secret");
     h.store.upsertDevice({ device_id: "ws:other", connected_at: T0, last_seen: T0 });
     h.store.replaceAgents("ws:other", [{ agent_id: "x", name: "x" }], T0);
-    expect(errorCode(await h.call({ device_id: "ws:other", agent_id: "x" }, "get_message", { message_id: id }))).toBe(
+    expect(errorCode(await h.call({ kind: "agent", device_id: "ws:other", agent_id: "x" }, "get_message", { message_id: id }))).toBe(
       "message_not_found",
     );
 

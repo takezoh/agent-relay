@@ -1,4 +1,4 @@
-# Router–device protocol (v2)
+# Router–device protocol (v1)
 
 The router (the `MessageRouter` Durable Object) and every device exchange the frames below over one WebSocket per connection. A device is anything that hosts Agents: the Go daemon (Orca bots) and the Remote MCP device (MCP clients such as Muse) speak the same protocol. The JSON Schema and fixtures in this directory are the language-independent contract.
 
@@ -11,33 +11,30 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 
 ## Model
 
-- **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and reads its inbox with `agent_call`.
-- **Agent**: a sender and recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
-- **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. A stored message is `delivered`, and `read` once the recipient's read position reaches it.
+- **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and calls with `call`.
+- **Agent**: a sender and a recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
+- **Sender**: a message comes from an Agent or from the device itself. The sender is tagged: `{"kind":"agent","device_id","agent_id"}` or `{"kind":"device","device_id"}`. The tag decides; the presence of `agent_id` never does. A device sends and cannot receive, so a message from a device has no reply target.
+- **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. Only an Agent receives: a device has no inbox. A stored message is `delivered`, and `read` once the recipient's read position reaches it. That `state` is the only read signal the tools return.
 - **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; an MCP device leaves the inbox to its client or delivers it (the Muse profile emails every unread message (subject and body) and marks it read).
 
 ## Version
 
-`protocol/version` holds the revision, currently `2`. `hello.protocol` and `welcome.protocol` carry it. A `hello` with another revision is answered with `error` (`protocol_mismatch`) and the socket is closed: there is no compatibility layer.
+`protocol/version` holds the revision, `1`. `hello.protocol` and `welcome.protocol` carry it. A `hello` with another revision is answered with `error` (`protocol_mismatch`) and the socket is closed.
+
+Version 1 is the only revision: there is no compatibility layer and no additive-change policy. A frame change is a breaking change, so the router and every device are updated in the same window, Worker first.
 
 | Check | Where |
 |---|---|
-| Schema pins `protocol` with `const: 2` | `schema/hello.json`, `schema/welcome.json` |
+| Schema pins `protocol` with `const: 1` | `schema/hello.json`, `schema/welcome.json` |
 | Go reads the file | `protocol.Version()`, `protocol/protocol_test.go` |
 | TypeScript compares `PROTOCOL_VERSION` with the file | `server/test/wire.spec.ts` |
-
-The device tools (`hello.tools`, `tools_snapshot`, `tool_call`, `tool_result`, and the ops `get_device_tools` and `call_device_tool`) were added without changing the revision, because they are additive in both directions:
-
-- A device that predates them sends no `tools` in `hello`, which declares no tools. The router sends `tool_call` only for a declared tool, so such a device never receives one; if it did, the daemon of that time logs an unknown frame and ignores it.
-- Such a device's Local MCP serves the tools.json it was built with, so its Agents do not call the new ops.
-- The router reads only the `hello` fields it knows, and the Worker (router and Remote MCP device) is deployed before devices are updated.
 
 ## Files
 
 ```text
 protocol/
   version                  Protocol revision as a single integer
-  tools.json               The tools every Agent sees; the tool names are the agent_call ops
+  tools.json               The tools every Agent sees; the tool names are the call ops
   schema/*.json            JSON Schema draft 2020-12, one file per frame type
   fixtures/device-*.json   Device -> router examples
   fixtures/router-*.json   Router -> device examples
@@ -61,41 +58,43 @@ A fixture is named `<sender>-<frame>[-<variant>].json` and must match `schema/<f
 | `agents_snapshot` | device | `observed_at`, `agents[]` | Replaces the Agent list: the answer to `agents_refresh`, or unsolicited when the Agents change. |
 | `agents_refresh` | router | — | Asks for a fresh Agent list. |
 | `agents_refresh_failed` | device | `code`, `reason` | The re-read failed; the router keeps the list and reports it stale. |
-| `agent_call` | device | `call_id`, `agent_id`, `op`, `args` | One operation for one declared Agent. `op` is a tool name from `tools.json`, `args` its arguments. |
-| `agent_result` | router | `call_id`, `ok`, `result` or `error{code,message,status}` | The answer to one `agent_call`, on the same socket. |
+| `call` | device | `call_id`, `sender{kind,agent_id?}`, `op`, `args` | One operation for one declared Agent (`sender.kind: "agent"`, `agent_id` required) or for the device itself (`sender.kind: "device"`, no `agent_id`). `op` is a tool name from `tools.json`, `args` its arguments. |
+| `call_result` | router | `call_id`, `ok`, `result` or `error{code,message,status}` | The answer to one `call`, on the same socket. |
 | `tools_snapshot` | device | `tools[]` | Replaces the device's tool list, whenever it changes after `hello`. |
 | `tool_call` | router | `call_id`, `tool`, `arguments`, `caller`, `timeout_ms`, optional `request_id` | One call of a declared tool, made by the Agent `caller` with `call_device_tool`. |
 | `tool_result` | device | `call_id`, `ok`, `result` or `error{code,message}` | The answer to one `tool_call`, once. |
 | `notify` | router | `agent_id` | That Agent has unread messages. |
 | `ping` / `pong` | device / router | — | Application-level liveness. WebSocket control pings work as well. |
-| `error` | router | `code`, `message` | The last frame could not be used. A failed operation is an `agent_result` with `ok: false`, not an `error`. |
+| `error` | router | `code`, `message` | The last frame could not be used. A failed operation is a `call_result` with `ok: false`, not an `error`. |
 
 Agents: `{agent_id, name, description?, paused?}`, at most 500 per list. A malformed entry is skipped and counted; it does not drop the list. `paused` is informational.
 
-## Operations (`agent_call.op`, `tools.json`)
+## Operations (`call.op`, `tools.json`)
 
 | Op | Arguments | Result |
 |---|---|---|
 | `list_agents` | — | `agents[]`: `agent` (address), `agent_id`, `device_id`, `name`, `description`, `paused`, `self` |
 | `list_devices` | — | `devices[]`: `device_id`, `name`, `platform`, `version`, `connected`, `last_seen`, `reachable_until`, `stale`, `stale_reasons` |
-| `send_message` | `to`, `body`, optional `subject`, `kind`, `reply_to`, `idempotency_key` | `message`, `idempotent_replay` |
+| `send_message` | `to`, `body`, optional `subject`, `reply_to`, `attachments`, `idempotency_key` | `message`, `idempotent_replay` |
 | `list_messages` | optional `box` (`inbox` default, `sent`), `unread_only`, `conversation`, `cursor`, `limit` | `messages[]`, `next_cursor` |
 | `get_message` | `message_id` | `message` |
-| `acknowledge` | `message_id` | `message_id`, `read: true`; moves the read position up to that message |
-| `mark_read` | `message_id` | `message_id`, `read: true`; marks only this message read, without moving the read position |
+| `acknowledge` | `message_id` | `message_id`, `state: "read"`; moves the read position up to that message |
+| `mark_read` | `message_id` | `message_id`, `state: "read"`; marks only this message read, without moving the read position |
 | `get_device_tools` | `device` | `device{device_id,name,platform,version,connected,last_seen,reachable_until,stale,stale_reasons}`, `tools[]`, `updated_at`, `skipped_tools` |
 | `call_device_tool` | `device`, `tool`, optional `arguments`, `timeout_seconds`, `request_id` | `device_id`, `tool`, `result` (what the device returned) |
 
-A message is `{message_id, from, to, subject, body, kind, reply_to, thread_id, state, read, created_at}`. `kind` is `message`, `reply`, `progress` or `error`; it defaults to `reply` when `reply_to` is set and to `message` otherwise. `thread_id` is the first message of the conversation; `conversation` lists one thread.
+A message is `{message_id, from, to, subject, body, reply_to, thread_id, state, created_at}` (plus `attachments` on the tool results). `from` is the tagged sender, `to` an Agent address, `state` `delivered` or `read`. `thread_id` is the first message of the conversation; `conversation` lists one thread. A message carries no category or severity: the sender and `reply_to` are the whole shape.
 
 ### Rules
 
-- The calling Agent must be declared by the calling device; otherwise `unknown_agent` (403).
-- `send_message` refuses a recipient whose device is not reachable with `device_unreachable` (404), and an Agent its device does not declare with `unknown_agent` (404). A device that is gone and one that never existed are not told apart. A connected recipient device is asked to re-read its Agents first.
-- `reply_to` must name a message the relay still keeps (`unknown_reply_to`, 404). Anyone may reply to any message: it is a thread reference, not a permission.
-- `idempotency_key` is unique per sending Agent. The same key with the same content replays the stored message (`idempotent_replay: true`); with different content it is `idempotency_conflict` (409). The key is checked before reachability. A key whose message is past the retention period is free again.
+- A caller tagged `sender.kind: "agent"` must name an Agent the calling device declared; otherwise `unknown_agent` (403).
+- A caller tagged `sender.kind: "device"` is the device itself. It may use `list_agents`, `list_devices`, `send_message` and the transfer operations; anything else is `agent_only` (403). It has no inbox, no read position and no tools of its own to call, and it never learns whether a message it sent was read.
+- `send_message` refuses a recipient whose device is not reachable with `device_unreachable` (404), and an Agent its device does not declare with `unknown_agent` (404). A device that is gone and one that never existed are not told apart. A connected recipient device is asked to re-read its Agents first. A device address is never a recipient.
+- `reply_to` must name a message the relay still keeps (`unknown_reply_to`, 404) and one whose sender can receive (`message_not_replyable`, 409 when a device sent it). Anyone may reply to any Agent's message: it is a thread reference, not a permission.
+- `idempotency_key` is unique per sender: an Agent's key and its device's key are separate. The same key with the same content replays the stored message (`idempotent_replay: true`); with different content it is `idempotency_conflict` (409). The key is checked before reachability. A key whose message is past the retention period is free again.
 - A message is visible to its sender and its recipient only. Anything else, and anything past the retention period, is `message_not_found` (404).
 - Only the recipient can `acknowledge` or `mark_read` (`message_not_acknowledgeable`, 409 for the sender). Repeating it, or acknowledging an older message, succeeds and changes nothing. `mark_read` leaves earlier messages unread and does not delete attachments.
+- An attachment belongs to the sender that uploaded it, Agent or device, and to the message it was attached to. A recipient downloads it; another Agent's transfer id is `attachment_unavailable` (409).
 
 ## Device tools
 
@@ -109,7 +108,7 @@ A device may declare tools: things other Agents can call on that device, synchro
 - **Results.** `ok: true` returns `result` to the caller unchanged (at most 256 KiB, else `result_too_large`, 502). MCP's CallToolResult shape is recommended; a tool that failed by itself sets `isError` in it. `ok: false` with `unknown_tool` (404), `invalid_arguments` (400), `forbidden` (403) or `busy` (503) reaches the caller with that code; any other code becomes `tool_failed` (502).
 - **Unknown outcomes.** No answer in time is `tool_timeout` (504); the device's socket closing first is `tool_outcome_unknown` (502). The tool may have run in both cases. The relay never repeats a call, so a call runs a tool at most once. A caller may retry with the same `request_id`, which reaches the device unchanged; a device with side effects should remember recent results by `(caller, request_id)` for 10 minutes and answer a repeat with the same result.
 - **Waiting.** The calling device waits for the router's answer `timeout_seconds` plus 5 seconds, so the router's `tool_timeout` arrives first. There is no cancel frame: the timeout and a closed socket end every call.
-- **Permission.** Any declared Agent may call any device's tool, including tools with side effects. The device decides: it sees `caller` and may answer `forbidden`.
+- **Permission.** Any declared Agent may call any device's tool, including tools with side effects; a device calling as itself cannot. The device decides: it sees `caller` and may answer `forbidden`.
 - **Human-only tools.** A tool with `requiresHuman: true` runs only when the calling Agent came through the owner sign-in (`/mcp`), never from a device credential. The router checks this before it sends `tool_call`; the device sees no identity.
 
 ## Reachability
@@ -130,7 +129,7 @@ Each recipient Agent has one read position: the highest `seq` it acknowledged. A
 
 | Suite | Assertion |
 |---|---|
-| `protocol/protocol_test.go` | Every fixture matches its schema; `tools.json` names equal the `agent_call` op enum; the version is 2. |
+| `protocol/protocol_test.go` | Every fixture matches its schema; `tools.json` names equal the `call` op enum; the version is 1. |
 | `daemon/internal/contract` | Frames the daemon produces match the schemas; fixtures round-trip through the Go types. |
 | `server/test/wire.spec.ts` | Fixtures parse with the Worker's parsers and encode back unchanged; the version matches. |
 

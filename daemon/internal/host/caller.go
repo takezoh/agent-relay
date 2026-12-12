@@ -20,11 +20,11 @@ import (
 // acknowledge, reads).
 var ErrLinkLost = errors.New("relay: the router connection was lost before the answer arrived")
 
-// DefaultCallTimeout bounds one agent_call.
+// DefaultCallTimeout bounds one call.
 const DefaultCallTimeout = 30 * time.Second
 
-// Caller runs router operations (`agent_call`) for the daemon's Agents and
-// matches each `agent_result` to its call. Both the Local MCP (a bot calling a
+// Caller runs router operations (`call`) for the daemon's Agents and matches
+// each `call_result` to its call. Both the Local MCP (a bot calling a
 // tool) and the hand-over pass (the daemon reading and acknowledging the inbox
 // for a bot) use it; the router does not tell them apart.
 type Caller struct {
@@ -70,8 +70,8 @@ func (c *Caller) Call(ctx context.Context, agentID, op string, args any) (json.R
 		c.mu.Unlock()
 	}()
 
-	if err := c.send(contract.NewAgentCall(callID, agentID, op, raw)); err != nil {
-		return nil, fmt.Errorf("agent_call %s: %w", op, err)
+	if err := c.send(contract.NewCall(callID, agentID, op, raw)); err != nil {
+		return nil, fmt.Errorf("call %s: %w", op, err)
 	}
 	wait := CallWait(op, raw, c.timeout)
 	timer := time.NewTimer(wait)
@@ -80,7 +80,7 @@ func (c *Caller) Call(ctx context.Context, agentID, op string, args any) (json.R
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, fmt.Errorf("agent_call %s: no answer within %s", op, wait)
+		return nil, fmt.Errorf("call %s: no answer within %s", op, wait)
 	case frame, ok := <-answer:
 		if !ok {
 			return nil, ErrLinkLost
@@ -98,7 +98,7 @@ func (c *Caller) Call(ctx context.Context, agentID, op string, args any) (json.R
 	}
 }
 
-// Resolve hands an agent_result to the call waiting for it. It reports whether
+// Resolve hands a call_result to the call waiting for it. It reports whether
 // a call was waiting.
 func (c *Caller) Resolve(frame contract.Inbound) bool {
 	c.mu.Lock()
@@ -136,7 +136,7 @@ func encodeArgs(args any) (json.RawMessage, error) {
 	default:
 		raw, err := json.Marshal(v)
 		if err != nil {
-			return nil, fmt.Errorf("agent_call args: %w", err)
+			return nil, fmt.Errorf("call args: %w", err)
 		}
 		return raw, nil
 	}

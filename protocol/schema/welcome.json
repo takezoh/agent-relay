@@ -7,7 +7,7 @@
   "required": ["type", "protocol", "device_id", "agents"],
   "properties": {
     "type": { "const": "welcome" },
-    "protocol": { "const": 2 },
+    "protocol": { "const": 1 },
     "device_id": { "type": "string" },
     "agents": { "type": "integer", "minimum": 0 }
   }

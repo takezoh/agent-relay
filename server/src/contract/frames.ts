@@ -1,25 +1,25 @@
 /**
- * Protocol v2 frames between the router and its devices (protocol/schema).
+ * Protocol v1 frames between the router and its devices (protocol/schema).
  *
  * This is the parser boundary on both ends that run in the Worker: the router
  * parses device frames, and the Remote MCP device parses router frames. Frames
  * arrive from a socket, so every field is checked here and nowhere else.
  */
 
-import { isAgentId } from "./agent.js";
+import { isAgentId, parseCallSender, type CallSender } from "./agent.js";
 import { parseToolList, TOOL_NAME_PATTERN, type ToolDefinition } from "./tools.js";
 
 /** The revision this implementation speaks; protocol/version is its source. */
-export const PROTOCOL_VERSION = 2 as const;
+export const PROTOCOL_VERSION = 1 as const;
 
-/** The agent_call ops; they are the tool names in protocol/tools.json. */
+/** The handoff ops; they are the tool names in protocol/tools.json. */
 export type HandoffOp = "allocate_handoff" | "get_handoff_status";
 
 export function isHandoffOp(op: string): op is HandoffOp {
   return op === "allocate_handoff" || op === "get_handoff_status";
 }
 
-export const AGENT_OPS = [
+export const OPS = [
   "list_agents",
   "list_devices",
   "send_message",
@@ -37,10 +37,28 @@ export const AGENT_OPS = [
   "allocate_handoff",
   "get_handoff_status",
 ] as const;
-export type AgentOp = (typeof AGENT_OPS)[number];
+export type Op = (typeof OPS)[number];
 
-export function isAgentOp(value: unknown): value is AgentOp {
-  return typeof value === "string" && (AGENT_OPS as readonly string[]).includes(value);
+export function isOp(value: unknown): value is Op {
+  return typeof value === "string" && (OPS as readonly string[]).includes(value);
+}
+
+/**
+ * The ops a device may run as itself. It sends; it never reads its Agents' mail
+ * or their read state, which belong to the Agents.
+ */
+export const DEVICE_OPS = [
+  "list_agents",
+  "list_devices",
+  "send_message",
+  "begin_transfer",
+  "transfer_status",
+  "complete_transfer",
+  "abort_transfer",
+] as const;
+
+export function isDeviceOp(op: Op): boolean {
+  return (DEVICE_OPS as readonly string[]).includes(op);
 }
 
 export interface AgentDecl {
@@ -77,10 +95,11 @@ export type DeviceFrame =
   | { type: "tool_result"; call_id: string; ok: false; error: { code: string; message: string } }
   | { type: "agents_refresh_failed"; code: string; reason: string }
   | {
-      type: "agent_call";
+      type: "call";
       call_id: string;
-      agent_id: string;
-      op: AgentOp;
+      /** Who is calling: an Agent the device declared, or the device itself. */
+      sender: CallSender;
+      op: Op;
       args: Record<string, unknown>;
     }
   | { type: "ping" };
@@ -104,8 +123,8 @@ export type RouterFrame =
   | { type: "welcome"; protocol: typeof PROTOCOL_VERSION; device_id: string; agents: number }
   | { type: "notify"; agent_id: string }
   | { type: "agents_refresh" }
-  | { type: "agent_result"; call_id: string; ok: true; result: Record<string, unknown> }
-  | { type: "agent_result"; call_id: string; ok: false; error: CallError }
+  | { type: "call_result"; call_id: string; ok: true; result: Record<string, unknown> }
+  | { type: "call_result"; call_id: string; ok: false; error: CallError }
   | {
       type: "tool_call";
       call_id: string;
@@ -283,25 +302,29 @@ export function parseDeviceFrame(raw: unknown): ParseResult<DeviceFrame> {
       return { ok: true, frame: { type: "agents_refresh_failed", code, reason } };
     }
 
-    case "agent_call": {
+    case "call": {
       if (typeof frame.call_id !== "string" || !CALL_ID_PATTERN.test(frame.call_id)) {
-        return fail("bad_frame", "agent_call.call_id must be 1-64 letters, digits, '_' or '-'.");
+        return fail("bad_frame", "call.call_id must be 1-64 letters, digits, '_' or '-'.");
       }
-      if (!isAgentId(frame.agent_id)) {
-        return fail("bad_frame", "agent_call.agent_id must be an agent id.");
+      const sender = parseCallSender(frame.sender);
+      if (!sender) {
+        return fail(
+          "bad_frame",
+          'call.sender must be {"kind":"agent","agent_id":...} or {"kind":"device"}.',
+        );
       }
-      if (!isAgentOp(frame.op)) {
-        return fail("bad_frame", `agent_call.op must be one of ${AGENT_OPS.join(", ")}.`);
+      if (!isOp(frame.op)) {
+        return fail("bad_frame", `call.op must be one of ${OPS.join(", ")}.`);
       }
       if (!frame.args || typeof frame.args !== "object" || Array.isArray(frame.args)) {
-        return fail("bad_frame", "agent_call.args must be an object.");
+        return fail("bad_frame", "call.args must be an object.");
       }
       return {
         ok: true,
         frame: {
-          type: "agent_call",
+          type: "call",
           call_id: frame.call_id,
-          agent_id: frame.agent_id,
+          sender,
           op: frame.op,
           args: frame.args as Record<string, unknown>,
         },
@@ -324,7 +347,7 @@ export function parseRouterFrame(raw: unknown): ParseResult<RouterFrame> {
   switch (frame.type) {
     case "welcome":
       if (frame.protocol !== PROTOCOL_VERSION || typeof frame.device_id !== "string") {
-        return fail("bad_frame", "welcome needs protocol 2 and a device_id.");
+        return fail("bad_frame", `welcome needs protocol ${PROTOCOL_VERSION} and a device_id.`);
       }
       return {
         ok: true,
@@ -340,20 +363,20 @@ export function parseRouterFrame(raw: unknown): ParseResult<RouterFrame> {
       return { ok: true, frame: { type: "notify", agent_id: frame.agent_id } };
     case "agents_refresh":
       return { ok: true, frame: { type: "agents_refresh" } };
-    case "agent_result": {
-      if (typeof frame.call_id !== "string") return fail("bad_frame", "agent_result needs a call_id.");
+    case "call_result": {
+      if (typeof frame.call_id !== "string") return fail("bad_frame", "call_result needs a call_id.");
       if (frame.ok === true) {
         const result =
           frame.result && typeof frame.result === "object" && !Array.isArray(frame.result)
             ? (frame.result as Record<string, unknown>)
             : {};
-        return { ok: true, frame: { type: "agent_result", call_id: frame.call_id, ok: true, result } };
+        return { ok: true, frame: { type: "call_result", call_id: frame.call_id, ok: true, result } };
       }
       const error = (frame.error ?? {}) as Record<string, unknown>;
       return {
         ok: true,
         frame: {
-          type: "agent_result",
+          type: "call_result",
           call_id: frame.call_id,
           ok: false,
           error: {

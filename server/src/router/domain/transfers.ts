@@ -49,7 +49,9 @@ export function byteRange(header: string | null, size: number) {
   return { start, end };
 }
 
-export type Grant = { transfer: string; agent: string; mode: "upload" | "download"; expiresAt: number };
+import type { Sender } from "../../contract/agent.js";
+
+export type Grant = { transfer: string; actor: Sender; mode: "upload" | "download"; expiresAt: number };
 function encode(data: Uint8Array) {
   return btoa(String.fromCharCode(...data))
     .replaceAll("+", "-")

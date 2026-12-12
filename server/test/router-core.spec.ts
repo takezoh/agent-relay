@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import { readSettings, settingsProblems } from "../src/shared/settings.js";
-import { formatAgentRef, parseAgentRef } from "../src/contract/agent.js";
+import { formatAgentRef, parseAgentRef, type Sender } from "../src/contract/agent.js";
 import {
   clampObservedAt,
   isReachable,
@@ -33,6 +33,7 @@ import {
 } from "../src/router/domain/messaging.js";
 import { resyncTargets, notifyOnStore } from "../src/router/domain/notify.js";
 import {
+  canRead,
   checkAcknowledge,
   checkCaller,
   checkReplyTo,
@@ -81,9 +82,9 @@ describe("reachability (one grace for every device)", () => {
 
   it("sweeps only devices that are disconnected and past the grace", () => {
     const devices = [
-      { device_id: "a", last_seen: at(0) },
-      { device_id: "b", last_seen: at(0) },
-      { device_id: "c", last_seen: at(500_000) },
+      { kind: "agent", device_id: "a", last_seen: at(0) },
+      { kind: "agent", device_id: "b", last_seen: at(0) },
+      { kind: "agent", device_id: "c", last_seen: at(500_000) },
     ];
     expect(unreachableDeviceIds(devices, (id) => id === "b", at(700_000), 600)).toEqual(["a"]);
   });
@@ -100,18 +101,13 @@ describe("reachability (one grace for every device)", () => {
 });
 
 describe("send validation", () => {
-  it("needs an address and a body, and defaults kind from reply_to", () => {
+  it("needs an address and a body, and carries no kind", () => {
     const plain = validateSendInput({ to: "cf:remote-mcp/muse", body: "hi" });
-    expect(plain.ok && plain.value.kind).toBe("message");
+    expect(plain.ok).toBe(true);
+    expect(plain.ok && "kind" in plain.value).toBe(false);
+    expect(plain.ok && plain.value.reply_to).toBeUndefined();
     const reply = validateSendInput({ to: "cf:remote-mcp/muse", body: "hi", reply_to: "msg_0123456789ab" });
-    expect(reply.ok && reply.value.kind).toBe("reply");
-    const progress = validateSendInput({
-      to: "cf:remote-mcp/muse",
-      body: "hi",
-      reply_to: "msg_0123456789ab",
-      kind: "progress",
-    });
-    expect(progress.ok && progress.value.kind).toBe("progress");
+    expect(reply.ok && reply.value.reply_to).toBe("msg_0123456789ab");
   });
 
   it("refuses bad arguments with stable codes", () => {
@@ -122,7 +118,6 @@ describe("send validation", () => {
     expect(code({ body: "x" })).toBe("invalid_to");
     expect(code({ to: "cf:remote-mcp/muse", body: " " })).toBe("empty_body");
     expect(code({ to: "cf:remote-mcp/muse", body: "x".repeat(64 * 1024 + 1) })).toBe("body_too_large");
-    expect(code({ to: "cf:remote-mcp/muse", body: "x", kind: "answer" })).toBe("invalid_kind");
     expect(code({ to: "cf:remote-mcp/muse", body: "x", reply_to: "nope" })).toBe("invalid_reply_to");
     expect(code({ to: "cf:remote-mcp/muse", body: "x", idempotency_key: "" })).toBe("invalid_idempotency_key");
   });
@@ -134,7 +129,7 @@ function message(overrides: Partial<MessageRecord> = {}): MessageRecord {
   return {
     ...createMessage({
       id: "msg_0123456789ab",
-      from: { device_id: "ws:laptop", agent_id: "bot-a" },
+      from: { kind: "agent", device_id: "ws:laptop", agent_id: "bot-a" },
       send: send.value,
       now: T0,
     }),
@@ -160,7 +155,7 @@ describe("retention (7 days, inclusive)", () => {
     // The previous read and the new message share T0 (timestamps can collide);
     // the next read comes exactly one retention period later.
     const record = message({ created_at: T0 });
-    const caller = { device_id: "cf:remote-mcp", agent_id: "muse" };
+    const caller: Sender = { kind: "agent", device_id: "cf:remote-mcp", agent_id: "muse" };
     const found = visibleMessage(record, caller, at(SEVEN_DAYS * 1000), SEVEN_DAYS);
     expect(found.ok).toBe(true);
   });
@@ -171,7 +166,7 @@ describe("retention (7 days, inclusive)", () => {
     expect(checkReplyTo(record, late, SEVEN_DAYS)).toMatchObject({ ok: false, code: "unknown_reply_to" });
     expect(checkReplyTo(record, at(SEVEN_DAYS * 1000), SEVEN_DAYS).ok).toBe(true);
     expect(
-      visibleMessage(record, { device_id: "cf:remote-mcp", agent_id: "muse" }, late, SEVEN_DAYS),
+      visibleMessage(record, { kind: "agent", device_id: "cf:remote-mcp", agent_id: "muse" }, late, SEVEN_DAYS),
     ).toMatchObject({ ok: false, code: "message_not_found" });
   });
 });
@@ -196,17 +191,28 @@ describe("cursors and views", () => {
     expect(decodeCursor(encodeCursor(0)).ok).toBe(false);
   });
 
-  it("derives state from read and prints addresses", () => {
+  it("prints a tagged sender, the recipient address and one state", () => {
     const view = publicMessage(message());
     expect(view).toMatchObject({
-      from: "ws:laptop/bot-a",
+      from: { kind: "agent", device_id: "ws:laptop", agent_id: "bot-a" },
       to: "cf:remote-mcp/muse",
       state: "delivered",
-      read: false,
       thread_id: "msg_0123456789ab",
     });
+    // `state` is the only read signal: there is no `read` flag beside it.
+    expect(view).not.toHaveProperty("read");
+    expect(view).not.toHaveProperty("kind");
     expect(publicMessage(message({ read: true })).state).toBe("read");
     expect(newMessageId()).toMatch(/^msg_[0-9a-f]{12}$/);
+  });
+
+  it("keeps a device sender apart from any Agent address", () => {
+    const record = message({ from: { kind: "device", device_id: "ws:laptop" } });
+    expect(publicMessage(record).from).toEqual({ kind: "device", device_id: "ws:laptop" });
+    // The sender can never be a recipient, and its message is not replyable.
+    expect(checkReplyTo(record, T0, SEVEN_DAYS)).toMatchObject({ ok: false, code: "message_not_replyable" });
+    expect(canRead(record, { kind: "device", device_id: "ws:laptop" })).toBe(true);
+    expect(canRead(record, { kind: "agent", device_id: "ws:laptop", agent_id: "bot-a" })).toBe(false);
   });
 });
 
@@ -217,7 +223,7 @@ describe("call rules", () => {
   });
 
   it("refuses an unreachable device before an undeclared agent", () => {
-    const to = { device_id: "ws:laptop", agent_id: "bot-a" };
+    const to = { kind: "agent", device_id: "ws:laptop", agent_id: "bot-a" };
     expect(resolveTo(to, { deviceReachable: false, declaredAgentIds: ["bot-a"] })).toMatchObject({
       code: "device_unreachable",
     });
@@ -229,11 +235,11 @@ describe("call rules", () => {
 
   it("lets only the recipient acknowledge and hides messages from third parties", () => {
     const record = message();
-    const sender = { device_id: "ws:laptop", agent_id: "bot-a" };
-    const recipient = { device_id: "cf:remote-mcp", agent_id: "muse" };
+    const sender: Sender = { kind: "agent", device_id: "ws:laptop", agent_id: "bot-a" };
+    const recipient: Sender = { kind: "agent", device_id: "cf:remote-mcp", agent_id: "muse" };
     expect(checkAcknowledge(record, recipient).ok).toBe(true);
     expect(checkAcknowledge(record, sender)).toMatchObject({ code: "message_not_acknowledgeable" });
-    expect(visibleMessage(record, { device_id: "ws:other", agent_id: "x" }, T0, SEVEN_DAYS)).toMatchObject({
+    expect(visibleMessage(record, { kind: "agent", device_id: "ws:other", agent_id: "x" }, T0, SEVEN_DAYS)).toMatchObject({
       code: "message_not_found",
     });
   });

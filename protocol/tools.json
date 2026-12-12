@@ -22,7 +22,7 @@
   {
     "name": "send_message",
     "title": "Send a message",
-    "description": "Send a message to an Agent: it is stored in the recipient's inbox and the recipient's device is told, and the call returns once stored. to is an Agent address from list_agents. Set reply_to to the message_id you answer (kind defaults to reply). device_unreachable means the recipient's device is past its grace period; unknown_agent means the device does not declare that Agent. idempotency_key makes a retry safe: the same key with the same content returns the stored message.",
+    "description": "Send a message to an Agent: it is stored in the recipient's inbox and the recipient's device is told, and the call returns once stored. to is an Agent address from list_agents; only Agents receive, so a device is never a recipient. Set reply_to to the message_id you answer. device_unreachable means the recipient's device is past its grace period; unknown_agent means the device does not declare that Agent; message_not_replyable means the message you answer was sent by a device, which cannot receive. idempotency_key makes a retry safe: the same key with the same content returns the stored message.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -38,19 +38,9 @@
           "type": "string",
           "description": "Optional short subject (at most 200 characters)."
         },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "message",
-            "reply",
-            "progress",
-            "error"
-          ],
-          "description": "message (default), reply (default when reply_to is set), progress or error."
-        },
         "reply_to": {
           "type": "string",
-          "description": "The message_id this answers. Any message the relay still keeps; it is a thread reference, not a permission."
+          "description": "The message_id this answers. Any message an Agent sent; it is a thread reference, not a permission. A message a device sent cannot be answered."
         },
         "attachments": {
           "type": "array",
@@ -75,7 +65,7 @@
   {
     "name": "list_messages",
     "title": "List messages",
-    "description": "Your inbox (default) or what you sent (box: sent), oldest first, each attachment with its transfer id and state. unread_only limits the inbox to messages after your read position. conversation limits the list to one thread: pass any message_id of it. Pass next_cursor as cursor; null ends the list. Messages are kept for the retention period (7 days by default).",
+    "description": "Your inbox (default) or what you sent (box: sent), oldest first, each attachment with its transfer id and state. Each message carries from, the tagged sender, and to, an Agent address. unread_only limits the inbox to messages after your read position. conversation limits the list to one thread: pass any message_id of it. Pass next_cursor as cursor; null ends the list. Messages are kept for the retention period (7 days by default).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -112,7 +102,7 @@
   {
     "name": "get_message",
     "title": "Get a message",
-    "description": "One message you sent or received, by message_id. state is delivered while the message sits in the recipient's inbox and read once the recipient's read position reaches it.",
+    "description": "One message you sent or received, by message_id. from is the sender, tagged: {kind: \"agent\", device_id, agent_id}, or {kind: \"device\", device_id} when the sender is that device itself. A device sends and never receives, so a message from a device has no reply target. to is an Agent address. state is delivered while the message sits in the recipient's inbox and read once the recipient's read position reaches it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -130,7 +120,7 @@
   {
     "name": "acknowledge",
     "title": "Acknowledge a message",
-    "description": "Move your read position up to this inbox message: it and every earlier inbox message become read, unread_only stops returning them, and their senders see read. Their attachments are deleted, so download them first. The position never moves back. The recipient is the one who can acknowledge.",
+    "description": "Move your read position up to this inbox message: it and every earlier inbox message become read, unread_only stops returning them, and their senders see state read. Their attachments are deleted, so download them first. The position never moves back. The recipient is the one who can acknowledge.",
     "inputSchema": {
       "type": "object",
       "properties": {

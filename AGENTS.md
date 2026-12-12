@@ -122,7 +122,8 @@ go build -o relayd ./daemon/cmd/relayd
 
 Deployment is the owner's step. `server/cloudflare.config.ts` is the `cf`
 deployment config; `cf deploy --mode handoffs-toolsmith` from `server`
-deploys the Worker. Protocol v2 is a breaking change: update every daemon and
+deploys the Worker. Protocol v1 is the only revision and has no compatibility
+layer, so a frame change is a breaking change: update every daemon and
 the Access device application's path (`/device/*`) in the same window.
 
 ## Never commit deployment values

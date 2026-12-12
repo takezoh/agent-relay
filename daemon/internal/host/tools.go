@@ -18,7 +18,7 @@ const (
 	toolCallMargin     = 5 * time.Second
 )
 
-// CallWait is how long one agent_call waits for its agent_result.
+// CallWait is how long one call waits for its call_result.
 func CallWait(op string, args json.RawMessage, usual time.Duration) time.Duration {
 	if op != "call_device_tool" {
 		return usual

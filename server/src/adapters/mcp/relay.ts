@@ -6,15 +6,15 @@
  */
 
 import tools from "../../../../protocol/tools.json";
-import { isAgentOp, isHandoffOp, type AgentOp, type CallError } from "../../contract/frames.js";
+import { isHandoffOp, isOp, type CallError, type Op } from "../../contract/frames.js";
 import type { ToolDefinition, ToolResult } from "./jsonrpc.js";
 
 const definitions: readonly ToolDefinition[] = tools;
 export const TOOLS = definitions.filter(tool => !isHandoffOp(tool.name));
 export const HANDOFF_TOOLS = definitions.filter(tool => isHandoffOp(tool.name));
 
-export function toolOp(name: string): AgentOp | null {
-  return isAgentOp(name) ? name : null;
+export function toolOp(name: string): Op | null {
+  return isOp(name) ? name : null;
 }
 
 export function okToolResult(result: Record<string, unknown>): ToolResult {

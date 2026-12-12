@@ -110,16 +110,16 @@ func (l *loop) hello(ctx context.Context) (contract.Hello, error) {
 }
 
 // onFrame runs inside the socket's read loop, so it must not wait on the
-// router: notify only schedules a device pass, and agent_result only wakes a
+// router: notify only schedules a device pass, and call_result only wakes a
 // waiting call.
 func (l *loop) onFrame(ctx context.Context, frame contract.Inbound) (any, error) {
 	switch frame.Type {
 	case contract.TypeNotify:
 		l.opts.Device.Notify(frame.AgentID)
 		return nil, nil
-	case contract.TypeAgentResult:
+	case contract.TypeCallResult:
 		if !l.caller.Resolve(frame) {
-			l.logf("late agent_result %s ignored", frame.CallID)
+			l.logf("late call_result %s ignored", frame.CallID)
 		}
 		return nil, nil
 	case contract.TypeAgentsRefresh:

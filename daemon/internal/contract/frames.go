@@ -1,16 +1,16 @@
-// Package contract holds the Go types for the protocol v2 frames exchanged with the
+// Package contract holds the Go types for the protocol v1 frames exchanged with the
 // router (protocol/schema). It encodes and decodes only; the contract lives in
 // `protocol/` at the repository root.
 //
 //	Hello                <-> schema/hello.json                  (device -> router)
 //	AgentsSnapshot       <-> schema/agents_snapshot.json        (device -> router)
 //	AgentsRefreshFailed  <-> schema/agents_refresh_failed.json  (device -> router)
-//	AgentCall            <-> schema/agent_call.json             (device -> router)
+//	Call                 <-> schema/call.json                   (device -> router)
 //	ToolsSnapshot        <-> schema/tools_snapshot.json         (device -> router)
 //	ToolResult           <-> schema/tool_result.json            (device -> router)
 //	Ping                 <-> schema/ping.json                   (device -> router)
 //	Inbound is the union of the router -> device frames:
-//	  schema/{welcome,notify,agents_refresh,agent_result,tool_call,pong,error}.json
+//	  schema/{welcome,notify,agents_refresh,call_result,tool_call,pong,error}.json
 //
 // The router is the authority for messages and read state; this package never
 // decides anything.
@@ -23,7 +23,7 @@ import (
 
 // Version is the protocol revision advertised in hello. Its source of truth is
 // the protocol/version file (TestVersionMatchesTheContract).
-const Version = 2
+const Version = 1
 
 // Frame types.
 const (
@@ -32,8 +32,8 @@ const (
 	TypeAgentsSnapshot      = "agents_snapshot"
 	TypeAgentsRefresh       = "agents_refresh"
 	TypeAgentsRefreshFailed = "agents_refresh_failed"
-	TypeAgentCall           = "agent_call"
-	TypeAgentResult         = "agent_result"
+	TypeCall                = "call"
+	TypeCallResult          = "call_result"
 	TypeNotify              = "notify"
 	TypeToolsSnapshot       = "tools_snapshot"
 	TypeToolCall            = "tool_call"
@@ -113,22 +113,50 @@ func NewAgentsRefreshFailed(code, reason string) AgentsRefreshFailed {
 	return AgentsRefreshFailed{Type: TypeAgentsRefreshFailed, Code: code, Reason: reason}
 }
 
-// AgentCall is one operation for one declared Agent. Op is a tool name from
-// protocol/tools.json and Args its arguments.
-type AgentCall struct {
-	Type    string          `json:"type"`
-	CallID  string          `json:"call_id"`
-	AgentID string          `json:"agent_id"`
-	Op      string          `json:"op"`
-	Args    json.RawMessage `json:"args"`
+// CallSender is who is calling on a device socket. The device id is never here:
+// it comes from the verified credential. Kind is the tag, so a caller that is
+// not an Agent is never inferred from a missing AgentID alone.
+type CallSender struct {
+	Kind    string `json:"kind"`
+	AgentID string `json:"agent_id,omitempty"`
 }
 
-// NewAgentCall builds a call; nil args become `{}`.
-func NewAgentCall(callID, agentID, op string, args json.RawMessage) AgentCall {
+// The two sender kinds.
+const (
+	SenderAgent  = "agent"
+	SenderDevice = "device"
+)
+
+// AgentSender is the sender of one of the device's declared Agents.
+func AgentSender(agentID string) CallSender { return CallSender{Kind: SenderAgent, AgentID: agentID} }
+
+// DeviceSender is the sender of the device itself.
+func DeviceSender() CallSender { return CallSender{Kind: SenderDevice} }
+
+// Call is one operation for one declared Agent, or for the device itself. Op is
+// a tool name from protocol/tools.json and Args its arguments.
+type Call struct {
+	Type   string          `json:"type"`
+	CallID string          `json:"call_id"`
+	Sender CallSender      `json:"sender"`
+	Op     string          `json:"op"`
+	Args   json.RawMessage `json:"args"`
+}
+
+// NewCall builds a call by one of the device's Agents; nil args become `{}`.
+func NewCall(callID, agentID, op string, args json.RawMessage) Call {
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
 	}
-	return AgentCall{Type: TypeAgentCall, CallID: callID, AgentID: agentID, Op: op, Args: args}
+	return Call{Type: TypeCall, CallID: callID, Sender: AgentSender(agentID), Op: op, Args: args}
+}
+
+// NewDeviceCall builds a call by the device itself; nil args become `{}`.
+func NewDeviceCall(callID, op string, args json.RawMessage) Call {
+	if len(args) == 0 {
+		args = json.RawMessage(`{}`)
+	}
+	return Call{Type: TypeCall, CallID: callID, Sender: DeviceSender(), Op: op, Args: args}
 }
 
 // ToolsSnapshot replaces the device's tool list after hello.
@@ -164,7 +192,7 @@ type Ping struct {
 	Type string `json:"type"`
 }
 
-// CallError is a failed agent_result: a stable code, a message for humans and
+// CallError is a failed call_result: a stable code, a message for humans and
 // the HTTP-like status the tool reports.
 type CallError struct {
 	MissingChunks []int  `json:"missing_chunks,omitempty"`
@@ -187,7 +215,7 @@ type Inbound struct {
 	Agents   int    `json:"agents,omitempty"`
 	// notify
 	AgentID string `json:"agent_id,omitempty"`
-	// agent_result (and tool_call's call_id)
+	// call_result (and tool_call's call_id)
 	CallID string          `json:"call_id,omitempty"`
 	OK     bool            `json:"ok,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
@@ -212,17 +240,37 @@ type Attachment struct {
 type InboxMessage struct {
 	Attachments []Attachment `json:"attachments,omitempty"`
 	MessageID   string       `json:"message_id"`
-	From        string       `json:"from"`
+	From        MessageFrom  `json:"from"`
 	To          string       `json:"to"`
 	Subject     string       `json:"subject"`
 	Body        string       `json:"body"`
-	Kind        string       `json:"kind"`
 	ReplyTo     string       `json:"reply_to"`
 	ThreadID    string       `json:"thread_id"`
 	State       string       `json:"state"`
-	Read        bool         `json:"read"`
 	CreatedAt   string       `json:"created_at"`
 }
+
+// MessageFrom is the sender of a message: an Agent on a device, or the device
+// itself. Kind is the tag; AgentID is set only when Kind is "agent". A device has
+// no inbox, so a message from one has no reply target.
+type MessageFrom struct {
+	Kind     string `json:"kind"`
+	DeviceID string `json:"device_id"`
+	AgentID  string `json:"agent_id,omitempty"`
+}
+
+// Address is "<device_id>/<agent_id>" for an Agent, or the device id for the
+// device itself, for the mail header. It is never parsed back.
+func (m MessageFrom) Address() string {
+	if m.Kind == SenderDevice || m.AgentID == "" {
+		return m.DeviceID
+	}
+	return m.DeviceID + "/" + m.AgentID
+}
+
+// CanReceive reports whether an answer can reach the sender: only an Agent has
+// an inbox.
+func (m MessageFrom) CanReceive() bool { return m.Kind == SenderAgent && m.AgentID != "" }
 
 // MessagePage is the list_messages result.
 type MessagePage struct {

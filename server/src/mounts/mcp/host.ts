@@ -3,7 +3,7 @@
  *
  * To the router it is a device like the daemon: it holds one WebSocket to the
  * MessageRouter, declares its Agents with hello / agents_snapshot, and runs
- * every MCP tool call as an `agent_call`. It lives in the same Worker as the
+ * every MCP tool call as a `call` from the Agent the path names. It lives in the same Worker as the
  * router, as its own Durable Object class, and connects through the Durable
  * Object binding. Each device has its own object and router identity. Muse
  * retains the original object and `cf:remote-mcp/muse` address.
@@ -65,7 +65,7 @@ const SCHEMA = [
 ];
 
 interface PendingCall {
-  resolve(frame: Extract<RouterFrame, { type: "agent_result" }> | null): void;
+  resolve(frame: Extract<RouterFrame, { type: "call_result" }> | null): void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -194,14 +194,14 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     // Synchronous from here to the send: declare first if needed, then call.
     this.syncDeclaration(ws, new Date().toISOString());
     const callId = `m${(this.callSeq += 1).toString(36)}_${Date.now().toString(36)}`;
-    const answer = new Promise<Extract<RouterFrame, { type: "agent_result" }> | null>((resolve) => {
+    const answer = new Promise<Extract<RouterFrame, { type: "call_result" }> | null>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(callId);
         resolve(null);
       }, callerWaitSeconds(op, args, this.settings().mcpCallTimeoutSeconds) * 1000);
       this.pending.set(callId, { resolve, timer });
     });
-    sendFrame(ws, { type: "agent_call", call_id: callId, agent_id: agentId, op, args });
+    sendFrame(ws, { type: "call", call_id: callId, sender: { kind: "agent", agent_id: agentId }, op, args });
 
     const result = await answer;
     if (!result) {
@@ -296,7 +296,7 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     if (!parsed.ok) return;
     const frame = parsed.frame;
     switch (frame.type) {
-      case "agent_result": {
+      case "call_result": {
         const pending = this.pending.get(frame.call_id);
         if (!pending) return;
         this.pending.delete(frame.call_id);

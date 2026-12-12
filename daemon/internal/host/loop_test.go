@@ -23,9 +23,9 @@ func TestObservedAtIsRFC3339OrAbsent(t *testing.T) {
 // The caller matches answers to calls, reports refusals as CallError, and ends
 // waiting calls when the socket is replaced.
 func TestCallerMatchesAnswersAndFailsOnLinkLoss(t *testing.T) {
-	sent := make(chan contract.AgentCall, 4)
+	sent := make(chan contract.Call, 4)
 	caller := NewCaller(func(frame any) error {
-		sent <- frame.(contract.AgentCall)
+		sent <- frame.(contract.Call)
 		return nil
 	}, time.Second)
 
@@ -39,10 +39,11 @@ func TestCallerMatchesAnswersAndFailsOnLinkLoss(t *testing.T) {
 		done <- outcome{raw, err}
 	}()
 	call := <-sent
-	if call.Op != "list_messages" || call.AgentID != "bot" || string(call.Args) != `{"unread_only":true}` {
+	if call.Op != "list_messages" || call.Sender.Kind != contract.SenderAgent || call.Sender.AgentID != "bot" ||
+		string(call.Args) != `{"unread_only":true}` {
 		t.Fatalf("call = %+v", call)
 	}
-	caller.Resolve(contract.Inbound{Type: contract.TypeAgentResult, CallID: call.CallID, OK: true, Result: json.RawMessage(`{"messages":[]}`)})
+	caller.Resolve(contract.Inbound{Type: contract.TypeCallResult, CallID: call.CallID, OK: true, Result: json.RawMessage(`{"messages":[]}`)})
 	if got := <-done; got.err != nil || string(got.raw) != `{"messages":[]}` {
 		t.Fatalf("got %+v", got)
 	}
@@ -52,7 +53,7 @@ func TestCallerMatchesAnswersAndFailsOnLinkLoss(t *testing.T) {
 		done <- outcome{raw, err}
 	}()
 	call = <-sent
-	caller.Resolve(contract.Inbound{Type: contract.TypeAgentResult, CallID: call.CallID, Error: &contract.CallError{Code: "message_not_found", Status: 404}})
+	caller.Resolve(contract.Inbound{Type: contract.TypeCallResult, CallID: call.CallID, Error: &contract.CallError{Code: "message_not_found", Status: 404}})
 	var refused *contract.CallError
 	if got := <-done; !errors.As(got.err, &refused) || refused.Code != "message_not_found" {
 		t.Fatalf("got %+v", got)

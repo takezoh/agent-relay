@@ -54,11 +54,12 @@ protocol/        Frames, JSON Schema, fixtures, tools.json
 
 - **Host**: the process that hosts a device: the daemon process or the server process. The router does not see the host.
 - **Device**: the unit of authentication and connection. The Worker derives the device id from the credential: `ws:<client id>[:<host>]` for a device hosted by a daemon, or a Cloudflare device id from the Access identity. A device cannot claim another device id in a frame.
-- **Agent**: lives on exactly one device, which declares it. Its address is `<device_id>/<agent_id>`.
+- **Agent**: lives on exactly one device, which declares it. Its address is `<device_id>/<agent_id>`. An Agent sends and receives.
+- **Sender**: a message comes from an Agent or from the device itself. The sender is tagged (`kind: agent | device`) with the device id always present, so nothing has to be inferred from an address string. A device sends and never receives: it has no inbox, no read position and no reply target.
 - **Delivery port**: the device's own mechanism for handing a message to its Agent, such as a bot chat or an email. The router never sees the port; it only stores messages and notifies the device.
-- **Delivery** is storing the message in the recipient's inbox, inside `send_message`. There is no queue and no retry state on the router.
+- **Delivery** is storing the message in the recipient's inbox, inside `send_message`. There is no queue and no retry state on the router. Only an Agent receives.
 - **notify** tells a connected device that one of its Agents has unread messages. It is a hint. The router sends it after each stored message and again after every `hello`.
-- **Read state** is the recipient's cumulative read position plus per-message receipts. `acknowledge(message_id)` advances the position to that message; it and every earlier message are read. `mark_read(message_id)` marks only that message, leaving earlier messages unread. A sender sees `state: read` when either applies. A device chooses which operation it uses.
+- **Read state** is the recipient's cumulative read position plus per-message receipts. `acknowledge(message_id)` advances the position to that message; it and every earlier message are read. `mark_read(message_id)` marks only that message, leaving earlier messages unread. The message field `state` (`delivered` or `read`) is the whole of it. A device chooses which operation it uses; a device that sent a message cannot see its state, because reading is the recipient's.
 - **Retention**: messages are deleted 7 days after they were created, read or not. An MCP Agent stops being declared 7 days after its last call; the next call declares it again. An upload that never completes is closed at its deadline; attachment bytes are removed when the transfer closes or the message is acknowledged.
 
 The full contract, with frames, rules and boundaries, is in `protocol/README.md`. Concrete devices and their read operations are in [`docs/devices.md`](docs/devices.md).
@@ -76,20 +77,18 @@ The full contract, with frames, rules and boundaries, is in `protocol/README.md`
 
 A device may hide message retrieval from its Agent when the device itself owns retrieval. It may hide `acknowledge` / `mark_read` when it records read state itself. The handoff tools require an enabled handoff configuration and an authorized caller. The current per-device surfaces are in [`docs/devices.md`](docs/devices.md).
 
-`send_message` takes `to`, `body`, optional `subject`, `kind`, `reply_to`, `attachments`, and `idempotency_key`. `attachments` is an array of at most ten distinct transfer IDs.
+`send_message` takes `to`, `body`, optional `subject`, `reply_to`, `attachments`, and `idempotency_key`. `attachments` is an array of at most ten distinct transfer IDs; the sender, Agent or device, uploads them and the recipient Agent downloads them. There is no message category: `from` and `reply_to` carry the whole shape.
 
 ```json
 {
   "message_id": "msg_0123456789ab",
-  "from": "cf:example/agent",
+  "from": { "kind": "agent", "device_id": "cf:example", "agent_id": "agent" },
   "to": "ws:client-id:workstation/<uuid>",
   "subject": "CI is red",
   "body": "…",
-  "kind": "message",
   "reply_to": null,
   "thread_id": "msg_0123456789ab",
   "state": "delivered",
-  "read": false,
   "created_at": "2026-12-06T00:00:00.000Z",
   "attachments": [
     {
@@ -103,7 +102,7 @@ A device may hide message retrieval from its Agent when the device itself owns r
 }
 ```
 
-`send_message` refuses an empty body, a body over 64 KiB, a recipient on an unreachable device (`device_unreachable`), an Agent its device does not declare (`unknown_agent`), and an attachment that is closed or already attached to another message (`attachment_unavailable`). The 64 KiB limit keeps a stored message small enough for one delivery step.
+`send_message` refuses an empty body, a body over 64 KiB, a recipient on an unreachable device (`device_unreachable`), an Agent its device does not declare (`unknown_agent`), a `reply_to` naming a message a device sent (`message_not_replyable`), and an attachment that is closed, owned by someone else, or already attached to another message (`attachment_unavailable`). The 64 KiB limit keeps a stored message small enough for one delivery step.
 
 ## Attachments
 
@@ -155,7 +154,7 @@ For daemon configuration, continuous operation and secret storage, see `daemon/R
 ## Security assumptions
 
 - **The credential alone establishes the device.** The Worker derives the device id from the verified Access JWT (or the stub credentials in tests) and passes it to the router. A frame cannot claim another device.
-- **A device speaks only for its own Agents.** Every `agent_call` names an Agent the calling device declared; anything else is `unknown_agent`.
+- **A device speaks for itself and for its Agents.** A `call` is tagged: `sender: {kind: "agent", agent_id}` must name an Agent the calling device declared (else `unknown_agent`), and `sender: {kind: "device"}` is the device itself, limited to `list_agents`, `list_devices`, `send_message` and the transfer operations (else `agent_only`).
 - `DEVICE_AUTH` denies by default. `/device/ws` and each `/<device>/mcp` are verified against separate Access audiences.
 - A Remote MCP device trusts the Agent named in the path. Anyone who passes the `/<device>/mcp` Access policy can act as any MCP Agent of that device, so that policy must admit only the owner.
 - A device's local MCP token names the calling Agent. It is a label between Agents on one computer, not isolation between them. A local server listens on loopback only.
@@ -166,7 +165,7 @@ Device-specific security (mail framing, Local MCP, sandbox paths) is in [`docs/d
 
 ## Deployment status
 
-Protocol v2 is live. The relay and [Agent Auth](https://github.com/takezoh/agent-auth) are deployed from their repositories with the `cf` tool. The generic `/mcp/<agent>` route is retired; a client uses `/<device>/mcp`. The old approval Durable Object was retired with a tombstone when approvals moved to Agent Auth.
+Protocol v1 is the only revision; there is no compatibility layer. The relay and [Agent Auth](https://github.com/takezoh/agent-auth) are deployed from their repositories with the `cf` tool. The generic `/mcp/<agent>` route is retired; a client uses `/<device>/mcp`. The old approval Durable Object was retired with a tombstone when approvals moved to Agent Auth.
 
 Hostnames, audiences, service-token client ids, account ids and version ids are kept in the operator's local deploy configuration, not in this repository. See [`DEPLOY.md`](DEPLOY.md).
 
