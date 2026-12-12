@@ -6,7 +6,7 @@
 import { errorToolResult } from "../../adapters/mcp/relay.js";
 import type { DeviceContext, DeviceRuntime } from "../../mounts/mcp/device.js";
 import { ROUTER_NAME } from "../../router/client.js";
-import { buildMuseNotice, MUSE_UNREAD_PROTOCOL, museMail, unreadRequestNumber } from "./index.js";
+import { buildMuseMessageNotice, buildMuseNotice, MUSE_UNREAD_PROTOCOL, museMail, unreadRequestNumber } from "./index.js";
 import { replyKeyId, scopedReply } from "./reply.js";
 
 export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
@@ -38,12 +38,14 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       for (const message of result.structured.messages) {
         if (typeof message?.message_id !== "string" || typeof message.created_at !== "string" ||
             typeof message.body !== "string" || typeof message.from !== "string") continue;
-        if (message.from !== ctx.env.MUSE_UNREAD_SENDER) continue;
-        const number = unreadRequestNumber(message.body);
-        if (number && await notifyStored(message.message_id, message.created_at, number)) {
-          // The device delivered the request (email); it marks this message read
-          // as the daemon does after handing a message to its bot. The individual
-          // receipt leaves earlier unrelated messages unread.
+        const request = message.from === ctx.env.MUSE_UNREAD_SENDER
+          ? unreadRequestNumber(message.body) : undefined;
+        const delivered = request
+          ? await notifyStored(message.message_id, message.created_at, request)
+          : await notifyMessage(message.message_id, message.created_at);
+        if (delivered) {
+          // The device delivered the message by email; mark this message read as
+          // the daemon does after handing one to its bot.
           await ctx.call("muse", "mark_read", { message_id: message.message_id });
         }
       }
@@ -81,6 +83,30 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       if (!receipt.ok) throw new Error("Muse conversion receipt failed");
       await mail(raw);
       ctx.sql.exec("UPDATE muse_requests SET gmail=1 WHERE id=?", id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** True when any message has been delivered by email (now or earlier). */
+  async function notifyMessage(id: string, createdAt: string): Promise<boolean> {
+    const cutoff = new Date(Date.now() - ctx.settings().retentionSeconds * 1000).toISOString();
+    if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt))) return false;
+    const mail = museMail(ctx.env);
+    if (createdAt < cutoff || !mail) return false;
+    ctx.sql.exec("DELETE FROM muse_notices WHERE occurred < ?", cutoff);
+    const claim = ctx.sql.exec("INSERT OR IGNORE INTO muse_notices (id, occurred) VALUES (?, ?)", id, createdAt);
+    if (!claim.rowsWritten) {
+      const existing = ctx.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", id).toArray()[0];
+      return existing?.gmail === 1;
+    }
+    try {
+      const from = ctx.env.MUSE_NOTICE_FROM;
+      const to = ctx.env.MUSE_NOTICE_TO;
+      if (!from || !to) throw new Error("MUSE_NOTICE_FROM/TO missing");
+      await mail(buildMuseMessageNotice(id, from, to));
+      ctx.sql.exec("UPDATE muse_notices SET gmail=1 WHERE id=?", id);
       return true;
     } catch {
       return false;

@@ -62,6 +62,9 @@ const SCHEMA = [
     id TEXT PRIMARY KEY, number TEXT NOT NULL, occurred TEXT NOT NULL,
     gmail INTEGER DEFAULT 0, retrieved INTEGER DEFAULT 0
   )`,
+  `CREATE TABLE IF NOT EXISTS muse_notices (
+    id TEXT PRIMARY KEY, occurred TEXT NOT NULL, gmail INTEGER DEFAULT 0
+  )`,
   ...DOTS_SCHEMA,
 ];
 
