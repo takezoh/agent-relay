@@ -197,11 +197,13 @@ it("verifies and signs Dots deliveries, retries with the same ID, and isolates s
   const challenges: SignedDelivery[] = [];
   const deliveries: SignedDelivery[] = [];
   let validChallenge = true;
+  let redirectEgress = false;
   const statuses = [503, 204, 410, 413];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
     expect(String(target)).toBe("https://egress.example.com/deliver");
-    expect(init?.redirect).toBe("error");
+    expect(new Request(target, init).redirect).toBe("manual");
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer local-fake-egress-token");
+    if (redirectEgress) return Response.redirect("https://redirect.example.com/");
     const request: SignedDelivery = JSON.parse(String(init?.body));
     const body = JSON.parse(request.body);
     if (body.type === "verification") {
@@ -219,6 +221,11 @@ it("verifies and signs Dots deliveries, retries with the same ID, and isolates s
     ...event, delivery: { ...event.delivery, url: "https://127.0.0.1/mcp" },
   })).error).toMatchObject({ code: -32015, data: { reason: "destination_rejected" } });
   expect(challenges).toHaveLength(0);
+
+  redirectEgress = true;
+  expect((await rpc(path, "events/subscribe", event)).error).toMatchObject({ code: -32015, data: { reason: "challenge_failed" } });
+  expect(challenges).toHaveLength(0);
+  redirectEgress = false;
 
   validChallenge = false;
   expect((await rpc(path, "events/subscribe", event)).error).toMatchObject({ code: -32015, data: { reason: "challenge_failed" } });
