@@ -192,10 +192,11 @@ Use `wrangler secret put` for the following.
 ## Not in this implementation
 
 - Deployment, Cloudflare resource creation, DNS and Service Token issuance.
-- OAuth 2.1 for MCP clients. The `/mcp` route relies on Cloudflare Access.
-- SSE and server-initiated MCP notifications. MCP clients poll their inbox.
-- Attachments (binary transfer). Planned as a later phase.
+- OAuth 2.1 for MCP clients. Each `/<device>/mcp` route relies on Cloudflare Access.
+- SSE and server-initiated MCP notifications. A device reads its Agent's inbox after `notify`.
 - CI execution. Tests ran locally.
+
+Attachments are implemented: transfer tools are served on the device MCP surface, and `/cap/transfers` carries the capability-scoped chunks. See `docs/operations/binary-attachments.md`.
 
 See [Private handoffs](HANDOFF.md) for the opt-in MCP tools, human pages, Access configuration, and local verification.
 
