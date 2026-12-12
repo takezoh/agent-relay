@@ -1,7 +1,7 @@
 # Cloudflare Worker configuration.
 #
 # Deployed from this repo on 2026-12-06; the Access-enabled version runs with
-# `DEVICE_AUTH = "access-jwt"`. See docs/operations/deploy-cloudflare-muse.md
+# `DEVICE_AUTH = "access-jwt"`. See docs/operations/deploy-cloudflare.md
 # for the Access applications and secrets.
 # `wrangler deploy` is deliberately absent from the scripts — read ../README.md
 # ("Before deploying to Cloudflare") before running it by hand.
