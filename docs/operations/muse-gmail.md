@@ -46,5 +46,6 @@ mail in the mailbox:
 
 - The mail is from the owner's sending address to the Muse address, with the
   subject `Agent Relay message`.
-- The body is the message body, verbatim, then the reply line and one line per
-  attachment. Nothing else is added.
+- The body is the message body, verbatim, then a sentence saying how to reply
+  and, when the message carries attachments, a sentence naming
+  `list_attachments` for it. Nothing else is added.

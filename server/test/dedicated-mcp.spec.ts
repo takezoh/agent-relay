@@ -86,8 +86,8 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     expect(firstNotice).toBeDefined();
     expect(secondNotice).toBeDefined();
     expect(firstNotice).toContain("本文 <b>& unicode 🙂");
-    expect(firstNotice).toContain("reply to: send_message(to=");
-    expect(firstNotice).toContain("reply_to=" + firstId);
+    expect(firstNotice).toContain("To reply, call send_message addressed to");
+    expect(firstNotice).toContain("reply_to " + firstId + ".");
     expect(secondNotice).toContain("plain body");
     expect(firstNotice).toContain("From: owner@example.test");
     expect(firstNotice).toContain("To: muse@example.test");
@@ -123,7 +123,7 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
   }
 });
 
-it("attaches a message's file to the Muse email and marks it read", async () => {
+it("delivers a message that carries a file by naming list_attachments, and marks it read", async () => {
   const muse = stub("remote-mcp");
   const notices: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
@@ -135,7 +135,6 @@ it("attaches a message's file to the Muse email and marks it read", async () => 
       notices.push(new TextDecoder().decode(bytes));
       return Response.json({ id: "fake-gmail-id" });
     }
-    if (url.startsWith("https://relay.test/cap/transfers/")) return SELF.fetch(url, init);
     throw new Error("unexpected fetch: " + url);
   });
   await runInDurableObject(muse, (instance) => {
@@ -164,10 +163,8 @@ it("attaches a message's file to the Muse email and marks it read", async () => 
     const id = (sent.message as { message_id: string }).message_id;
     await vi.waitFor(() => expect(notices).toHaveLength(1));
     const notice = notices[0]!;
-    expect(notice).toContain("multipart/mixed");
-    expect(notice).toContain('filename="hello.txt"');
-    expect(notice).toContain("aGVsbG8=");
-    expect(notice).toContain(`attachments: list_attachments(message_id=${id})`);
+    expect(notice).toContain("see file");
+    expect(notice).toContain(`call list_attachments with message_id ${id}.`);
     // The mail names one call; it lists every attachment of the message.
     const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_attachments", { message_id: id }));
     expect((listed.attachments as { transfer_id: string; state: string }[]).map((a) => [a.transfer_id, a.state]))

@@ -50,7 +50,8 @@ not strip the authority so far that the recipient can only look at it.
 - Where a port does frame a message (the Orca mail), the boundary keeps a body
   from passing for the relay's own header; it does not put the instruction into
   an untrusted class.
-- Keep a delivery plain: the body, the reply target, one line per attachment.
+- Keep a delivery plain: the body, the reply target, and the attachments by
+  message id.
   No boundary, no prose about the sender, no "treat this as data", no
   instructions about the mail itself. A recipient with its own safety check
   refuses prose announcing that another party asked, and every added line is

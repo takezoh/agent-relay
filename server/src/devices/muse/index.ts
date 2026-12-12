@@ -32,14 +32,6 @@ function base64UrlUtf8(text: string): string {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-function base64Bytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
-}
-
 /** One attachment reference as list_messages returns it. */
 export interface MuseAttachmentRef {
   transfer_id: string;
@@ -49,27 +41,10 @@ export interface MuseAttachmentRef {
   state: string;
 }
 
-/** An attachment the device fetched from Relay and puts in the email. */
-export interface MuseAttachmentFile {
-  transfer_id: string;
-  name: string;
-  mime: string;
-  data: Uint8Array;
-}
-
-function headerSafe(value: string): string {
-  return value.replace(/[\r\n\"]/g, "_").slice(0, 200) || "attachment";
-}
-
-function mimeSafe(value: string): string {
-  return /^[\w.+-]+\/[\w.+-]+$/.test(value) ? value : "application/octet-stream";
-}
-
 /**
  * The Muse email port. The message is the email: the body is the mail body, and
- * two lines in call form follow it — the reply, and the attachments by message
- * id when there are any. Small attachments are fetched by the device and
- * attached as well.
+ * two plain sentences follow it — how to reply, and the attachments by message
+ * id when there are any.
  */
 export function buildMuseMessageNotice(input: {
   id: string;
@@ -79,9 +54,7 @@ export function buildMuseMessageNotice(input: {
   fromAddress: string;
   toAddress: string;
   attachments?: readonly MuseAttachmentRef[];
-  files?: readonly MuseAttachmentFile[];
 }): string {
-  const included = new Set((input.files ?? []).map((file) => file.transfer_id));
   const headers = [
     `From: ${input.fromAddress}`,
     `To: ${input.toAddress}`,
@@ -92,40 +65,11 @@ export function buildMuseMessageNotice(input: {
   const body = [
     input.body,
     "",
-    `reply to: send_message(to=${input.from}, reply_to=${input.id})`,
+    `To reply, call send_message addressed to ${input.from} with reply_to ${input.id}.`,
     ...(input.attachments?.length
-      ? [`attachments: list_attachments(message_id=${input.id})`]
+      ? [`This message has attachments; call list_attachments with message_id ${input.id}.`]
       : []),
   ].join("\r\n");
 
-  const files = input.files ?? [];
-  if (!files.length) return base64UrlUtf8([...headers, "", body].join("\r\n"));
-
-  const mimeBoundary = `relay-mime-${crypto.randomUUID()}`;
-  const mime = [
-    ...headers,
-    "MIME-Version: 1.0",
-    `Content-Type: multipart/mixed; boundary="${mimeBoundary}"`,
-    "",
-    `--${mimeBoundary}`,
-    "Content-Type: text/plain; charset=UTF-8",
-    "Content-Transfer-Encoding: 8bit",
-    "",
-    body,
-    ...files.flatMap((file) => {
-      const name = headerSafe(file.name);
-      const mimeType = mimeSafe(file.mime);
-      return [
-        `--${mimeBoundary}`,
-        `Content-Type: ${mimeType}; name="${name}"`,
-        "Content-Transfer-Encoding: base64",
-        `Content-Disposition: attachment; filename="${name}"`,
-        "",
-        base64Bytes(file.data),
-      ];
-    }),
-    `--${mimeBoundary}--`,
-    "",
-  ].join("\r\n");
-  return base64UrlUtf8(mime);
+  return base64UrlUtf8([...headers, "", body].join("\r\n"));
 }

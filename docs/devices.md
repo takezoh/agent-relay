@@ -131,10 +131,10 @@ as `cf:remote-mcp/muse`.
   is added. The device calls `mark_read` after the mail is accepted.
 - **No relay copy**: the delivered mail in the mailbox is the record; the claim
   row only prevents a second send.
-- **Attachments**: completed attachments up to 10 MiB each and 15 MiB total are
-  fetched and attached to the email. Larger, unfinished, or failed transfers are
-  named by `transfer_id`; the Agent lists them with `list_attachments` and
-  fetches the chunks it needs, in parallel, with the returned descriptor.
+- **Attachments**: the mail names `list_attachments` for the message; the Agent
+  lists its attachments there and fetches the chunks it needs, in parallel, with
+  the returned descriptor. The files stay in Relay until the transfer closes or
+  the message is acknowledged.
 - **Tool surface**: no `list_messages`, `get_message`, `acknowledge`, or
   `mark_read`; `list_attachments`, transfers and the shared directory/device
   tools remain.
@@ -143,12 +143,11 @@ as `cf:remote-mcp/muse`.
 
 1. A sender calls `send_message` with `to` set to `cf:remote-mcp/muse`. The
    router stores it and notifies the `RemoteMcpDevice`.
-2. The device scans its unread inbox on notify, builds one email per message,
-   and fetches the message's completed attachments.
+2. The device scans its unread inbox on notify and builds one email per message.
 3. The device sends the email through its mail port.
 4. After the mail is accepted, the device calls `mark_read` for that message. An
-   attachment that was not included remains fetchable by its `transfer_id`
-   until the transfer closes or the message is acknowledged.
+   attachment stays fetchable by its `transfer_id` until the transfer closes or
+   the message is acknowledged.
 
 ## Duet
 
