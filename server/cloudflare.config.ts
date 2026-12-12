@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bindings, defineConfig, exports as workerExports } from "cf/config";
-import { isAgentId } from "./src/contract/agent.js";
 
 const worker = "agent-relay";
+const AGENT_ID = /^[!-.0-~]{1,128}$/;
 const deploy = loadDeployConfig("relay.json");
 
 export default defineConfig(({ mode, isPreview }) => {
@@ -67,7 +67,7 @@ export default defineConfig(({ mode, isPreview }) => {
 function toolSmithHandoffBindings() {
   const config = loadToolSmithConfig("handoff-transport.json");
   if (typeof config.clientId !== "string" || !/^[a-f0-9]{32}\.access$/.test(config.clientId) ||
-      !isAgentId(config.agent)) {
+      !AGENT_ID.test(config.agent)) {
     throw new Error("Invalid ToolSmith Handoff identity");
   }
   return {
