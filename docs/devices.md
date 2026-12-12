@@ -181,9 +181,12 @@ scan, no device-specific tools. It exposes the shared MCP tools.
 Dots is a `RemoteMcpDevice` Durable Object at `/dots/mcp`. Its device id is
 `cf:dots:<subject hash>` and its Agent is `dots`. It has an event stream and an
 unread scan: `onNotify` reads unread messages into the event queue, and its alarm
-keeps the scan and delivery moving. It exposes the shared MCP tools. The egress
-configuration and callback checks are in
-[`../server/README.md`](../server/README.md).
+keeps the scan and delivery moving. It exposes the shared MCP tools.
+
+Each subscription watches the authenticated owner's inbox. The Worker sends
+signed verification challenges and unread events through the HTTPS egress
+service. See [Deploy the Dots egress service](operations/deploy-cloudflare.md#deploy-the-dots-egress-service)
+for the Access settings, callback allowlist, and subscription check.
 
 ## Device-specific security
 

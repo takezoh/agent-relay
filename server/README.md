@@ -116,6 +116,8 @@ The generic `/mcp/<agent>` route is retired: create one owner-only Access applic
 
 Dots requires a trusted HTTPS egress endpoint at `DOTS_EGRESS_URL` (the `/deliver` path). Build it with `go build ./server/dots-egress` from the repository root. Run it behind a trusted TLS terminator with a shared `DOTS_EGRESS_TOKEN` of at least 32 characters, the same exact `DOTS_CALLBACK_HOSTS` comma-separated list on both processes, and `DOTS_EGRESS_LISTEN` if the default loopback listener `127.0.0.1:8788` is unsuitable. Configure only callback hosts operated by the receiving service. The egress service resolves and checks public addresses for every request, connects to a checked address, verifies TLS using the callback hostname, and returns the callback status without following redirects. The Worker signs the callback body before passing it to egress. See the [OpenAI MCP Events reference](https://developers.openai.com/plugins/build/mcp-events).
 
+The Worker rejects redirects from the egress endpoint. On a new subscription, the callback must echo the signed verification challenge. A successful `events/subscribe` result includes `id` and `refreshBefore`. See [Deploy the Dots egress service](../docs/operations/deploy-cloudflare.md#deploy-the-dots-egress-service) for HTTPS routing, Access configuration, and subscription checks.
+
 Local verification uses `npm test` from `server/` and `go test ./...` from the root. It uses fake JWKS, email, and webhook services, plus a local TLS server for the egress path.
 
 ## Run and test locally

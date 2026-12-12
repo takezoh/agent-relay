@@ -178,7 +178,7 @@ export class DotsEvents {
     if (!stillActive() || !dotsOwnerAllowed(this.env, this.owner)) throw new Error("Dots access revoked");
     const response = await fetch(proxy, {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       signal,
       headers: {
         "content-type": "application/json",

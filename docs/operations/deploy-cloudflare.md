@@ -49,8 +49,8 @@ The `agent-auth` repository reads
   must include the `sub` the OAuth token carries.
 - ToolSmith Service Tokens for the Handoff connector and, when used, the
   approval machine caller.
-- Dots only: the egress service below, plus `DOTS_EGRESS_URL`,
-  `DOTS_EGRESS_TOKEN` and `DOTS_CALLBACK_HOSTS` on both it and the Worker.
+- For Dots, configure the Worker and the egress service as described in
+  [Deploy the Dots egress service](#deploy-the-dots-egress-service).
 
 ## MCP client OAuth for a device route
 
@@ -126,15 +126,39 @@ every delivery before connecting. The Worker fails the delivery when
      subscription whose callback host is absent;
    - `DOTS_EGRESS_LISTEN`: optional; the default is loopback
      `127.0.0.1:8788`.
-3. Publish it at the `/deliver` path. The service answers `404` on any other
-   path, `401` without the bearer token and `400` when the destination host is
-   not in `DOTS_CALLBACK_HOSTS`.
-4. Set the Worker secrets `DOTS_EGRESS_URL`, `DOTS_EGRESS_TOKEN`,
-   `DOTS_CALLBACK_HOSTS` and `DOTS_ACCESS_SUBJECTS`.
+3. Route HTTPS requests for the exact `/deliver` path to the listener.
+   For a Cloudflare Tunnel, route this path to the loopback listener and use
+   `http_status:404` as the final ingress rule.
+4. In the Cloudflare dashboard, set the Worker secret `DOTS_EGRESS_URL`
+   to `https://<egress-host>/deliver`.
+   Use the final URL. The Worker rejects redirects from egress.
+5. In the same settings, add `DOTS_EGRESS_TOKEN` and `DOTS_CALLBACK_HOSTS`
+   as secrets with the values used by the egress service. The Worker sends
+   the token as a bearer credential. Allow only the hostname from `delivery.url` for each
+   callback that you have confirmed the receiving service operates.
+6. Set `ACCESS_AUD_DOTS` to the Dots Access application's audience. Include
+   the owner's verified OAuth `sub` in `DOTS_ACCESS_SUBJECTS` on the Worker.
 
-Callback hosts belong to the receiving service, not to the relay: configure
-only hosts that service operates. Subscription grants last up to 24 hours and
-retries survive transport failures, `408`, `429` and `5xx` up to five attempts.
+### Verify a Dots subscription
+
+Sign in to the Dots connector as the allowed owner and create an
+`inbox.unread` subscription. On a new subscription, the callback must return
+a 2xx status and a JSON object that echoes the signed verification request's
+`challenge`. Keep the response body within 1024 bytes. Check the
+`events/subscribe` result for an `id` and a `refreshBefore` time.
+If you use a ChatGPT task, also confirm the task is
+enabled. To check delivery, send a new relay message to Dots and confirm
+that the task runs and reads the message. Repeat with a reply. Keep the
+callback URL, signing secret, and bearer token out of logs.
+
+A `destination_rejected` error means the Worker rejected the callback URL.
+Check its hostname against `DOTS_CALLBACK_HOSTS`. For `challenge_failed`,
+check the HTTPS route, shared bearer token, egress allowlist, and challenge
+response. Egress returns `401` for an invalid bearer token and `400` for a
+callback host outside its allowlist.
+
+Subscription grants last up to 24 hours. Dots retries event deliveries after
+transport failures, `408`, `429`, and `5xx`, up to five total attempts.
 
 ## Deploy Agent Auth
 
