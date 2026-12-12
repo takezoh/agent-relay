@@ -123,6 +123,60 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
   }
 });
 
+it("attaches a message's file to the Muse email and marks it read", async () => {
+  const muse = stub("remote-mcp");
+  const notices: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
+    const url = String(target);
+    if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "fake-access" });
+    if (url === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") {
+      const { raw } = JSON.parse(String(init?.body));
+      const bytes = Uint8Array.from(atob(String(raw).replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+      notices.push(new TextDecoder().decode(bytes));
+      return Response.json({ id: "fake-gmail-id" });
+    }
+    if (url.startsWith("https://relay.test/cap/transfers/")) return SELF.fetch(url, init);
+    throw new Error("unexpected fetch: " + url);
+  });
+  await runInDurableObject(muse, (instance) => {
+    Object.assign(Reflect.get(instance, "env"), {
+      MUSE_GMAIL_CLIENT_ID: "fake-client",
+      MUSE_GMAIL_CLIENT_SECRET: "fake-secret",
+      MUSE_GMAIL_REFRESH_TOKEN: "fake-refresh",
+    });
+  });
+  const laptop = await connectDevice({ host: "mcp-tests" });
+  try {
+    await tool("/muse/mcp", "list_agents");
+    await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
+    const begin = okResult(await laptop.call(BOT_DEVELOPER, "begin_transfer", { name: "hello.txt", size: 5 }));
+    const upload = begin.upload as { url: string; capability: string };
+    const put = await SELF.fetch(upload.url.replace("{index}", "0"), {
+      method: "PUT",
+      headers: { authorization: "Bearer " + upload.capability },
+      body: "hello",
+    });
+    expect(put.status).toBe(201);
+    okResult(await laptop.call(BOT_DEVELOPER, "complete_transfer", { transfer_id: begin.transfer_id }));
+    const sent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
+      to: MUSE, body: "see file", attachments: [begin.transfer_id],
+    }));
+    const id = (sent.message as { message_id: string }).message_id;
+    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    const notice = notices[0]!;
+    expect(notice).toContain("multipart/mixed");
+    expect(notice).toContain('filename="hello.txt"');
+    expect(notice).toContain("aGVsbG8=");
+    expect(notice).toContain("[in this email]");
+    await vi.waitFor(async () => expect(await runInDurableObject(muse, (_instance, state) =>
+      state.storage.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", id).toArray()[0]?.gmail,
+    )).toBe(1));
+  } finally {
+    laptop.close();
+    await laptop.closed;
+  }
+});
+
 interface SignedDelivery {
   url: string;
   body: string;

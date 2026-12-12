@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 const port = Number(process.env.RELAY_TEST_PORT ?? 19087);
 const origin = "http://127.0.0.1:" + port,
   tmp = await mkdtemp(join(tmpdir(), "relay-curl-"));
-const dev = await unstable_dev("src/index.ts", {
+const dev = await unstable_dev("src/edge/index.ts", {
   config: "wrangler.toml",
   ip: "127.0.0.1",
   port,
@@ -25,7 +25,7 @@ const dev = await unstable_dev("src/index.ts", {
 });
 try {
   const call = async (name, args) => {
-    const response = await fetch(origin + "/mcp/acceptance", {
+    const response = await fetch(origin + "/muse/mcp", {
       method: "POST",
       headers: {
         "content-type": "application/json",
