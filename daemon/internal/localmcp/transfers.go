@@ -43,7 +43,7 @@ func (s *Server) transferProxy(w http.ResponseWriter, r *http.Request) {
 		p.Out.Host = target.Host
 		p.Out.Header = make(http.Header)
 		p.Out.Header.Set("Accept-Encoding", "identity")
-		for _, name := range []string{"Authorization", "Range", "X-Relay-Sha256", "Content-Length"} {
+		for _, name := range []string{"Authorization", "Range", "X-Relay-Sha256", "Content-Length", "Accept"} {
 			if v := r.Header.Get(name); v != "" {
 				p.Out.Header.Set(name, v)
 			}
