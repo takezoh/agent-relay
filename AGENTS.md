@@ -76,3 +76,18 @@ Deployment is the owner's step. `server/cloudflare.config.ts` is the `cf`
 deployment config; `cf deploy --mode handoffs-toolsmith` from `server`
 deploys the Worker. Protocol v2 is a breaking change: update every daemon and
 the Access device application's path (`/device/*`) in the same window.
+
+## Never commit deployment values
+
+Do not write account ids, resource ids, app ids, audiences, client ids, service
+tokens, passwords, hostnames, domains, email addresses, version ids or commit
+ids into source, tests, docs, commit messages or fixtures. Use the operator's
+local configuration (outside the repository) for deployment values and
+hostnames, Worker secrets for credentials, placeholders in docs
+(`<relay-host>`, `<approval-host>`, `<audience>`, `<client-id>`,
+`<version-id>`), and reserved test domains and synthetic ids in tests.
+
+If a value reaches a commit, rewrite the history before pushing. A force push
+that leaves the value in another branch or in the hosting provider's unreachable
+objects has not removed it.
+
