@@ -251,11 +251,14 @@
   {
     "name": "transfer_status",
     "title": "Transfer status",
-    "description": "The chunks a transfer already holds and fresh upload credentials. Download attachments before acknowledging their message.",
+    "description": "The chunks a transfer already holds and fresh upload credentials, or with message_id the attachments of that message and how to download each one. Download attachments before acknowledging their message.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "transfer_id": {
+          "type": "string"
+        },
+        "message_id": {
           "type": "string"
         },
         "wait_seconds": {
@@ -264,9 +267,7 @@
           "maximum": 20
         }
       },
-      "required": [
-        "transfer_id"
-      ],
+      "required": [],
       "additionalProperties": false
     }
   },

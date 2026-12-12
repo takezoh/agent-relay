@@ -104,13 +104,13 @@ Each device runs as its own `RemoteMcpDevice` host instance. Muse uses the objec
 - A call waits `RELAY_MCP_CALL_TIMEOUT_SECONDS` for the router's answer; a `call_device_tool` waits its `timeout_seconds` plus 5 seconds instead.
 - It declares no device tools and answers a `tool_call` with `unknown_tool`.
 - An alarm every `RELAY_MCP_KEEPALIVE_SECONDS` keeps the link open while Agents are declared and withdraws idle Agents. When none is left, the link is closed.
-- The router sends generic unread hints. Muse can send a fixed email, Dots can deliver an MCP Event, and Duet reads its inbox through the relay tools.
+- The router sends generic unread hints. Muse delivers every message by email, Dots can deliver an MCP Event, and Duet reads its inbox through the relay tools.
 
 ### Dedicated client configuration
 
 The generic `/mcp/<agent>` route is retired: create one owner-only Access application and unique audience per `/<device>/mcp` URL. `ACCESS_AUD_MCP` is kept only as an optional exclusion audience. Point the Muse connector at `/muse/mcp`. The connector uses the existing agent address and inbox. `list_agents` returns the address to use when sending to any client.
 
-- **Muse** sends a Gmail notice from the owner to the fixed Muse mailbox. Its only message-specific field is the Relay message ID. One unread scan can coalesce multiple items into one notice. Each item is durably claimed before sending, including when the provider response is lost. The inbox stays available through the relay tools. See [Muse Gmail setup and acceptance](../docs/operations/muse-gmail.md).
+- **Muse** delivers every unread message as one email from the owner's sending address to the fixed Muse mailbox: the body as the mail body, one line naming the reply target, one line per attachment. Nothing else is added. Each message is durably claimed before sending, including when the provider response is lost; the claim row is not an archive. The inbox stays available through the relay tools. See [Muse Gmail setup and acceptance](../docs/operations/muse-gmail.md).
 - **Duet** supports all relay tools and has no outbound notification configuration.
 - **Dots** uses Streamable HTTP and advertises `inbox.unread` through `events/list`. Each subscription watches the authenticated subject's own Dots inbox. Configure `DOTS_ACCESS_SUBJECTS` with the allowed verified JWT subjects. Remove a subject there to revoke its event delivery as well as access to the MCP route. The subscription grants up to 24 hours and supports refresh, signing-key rotation, and idempotent unsubscribe. Events carry only `{ "unread": true }`, with no replay cursor. Pending events persist and retry on transport failures, 408, 429, and 5xx, up to five total attempts. HTTP 410 also removes the subscription.
 

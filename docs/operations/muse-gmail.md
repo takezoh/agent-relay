@@ -27,12 +27,23 @@ Run `node --test scripts/muse-gmail-authorize.test.mjs` for the loopback fake-pr
 
 [Google Web server OAuth flow](https://developers.google.com/identity/protocols/oauth2/web-server), [refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration).
 
-## ToolSmith unread requests
+## What the delivered mail says
 
-Production mode handoffs-toolsmith authorizes one exact authenticated Relay device/agent address in MUSE_UNREAD_SENDER. Send a new top-level plain message to cf:remote-mcp/muse with a fresh idempotency key, no subject or attachments, and the compact JSON below. Replace the request number with 16 lowercase hexadecimal digits and retain the field order and punctuation.
+The mail is the message, kept plain: the message body is the mail body, then one
+line naming the reply target and one line per attachment. The subject is the
+fixed `Agent Relay message`. Nothing else is added: no boundary, no line about
+who wrote it, no "treat this as data".
 
-    {"operation":"count_unread_and_reply","request_number":"0123456789abcdef"}
+The relay keeps no copy for audit. The claim row in `muse_notices` exists only
+to avoid sending one message twice and to record Gmail acceptance; it is deleted
+with the retention period. The delivered mail is the record.
 
-Only newly stored matching requests trigger delivery. After composing the notice, the Device records only its source message as read before contacting Google. Earlier unread messages remain in the count. The Device persists each claim before contacting Gmail and keeps it when acceptance is unknown. Socket reconnects and idempotent replays do not send mail. The fixed notice identifies the issuer and source and asks Muse to count all unread pages and reply once in the original Relay thread.
+## Checking a delivery
 
-For an approved production check, read a previous Muse request as the configured sender. Verify that muse_unread.router and muse_unread.device.version both equal muse-unread-reply-v2. Record the closure time, then send once. On the new ID, muse_unread.device.delivery is null before the claim. A row records the attempt, gmail=1 records Gmail acceptance, and retrieved=1 records a successful external Muse read. In the sender inbox list the original conversation and check one reply from Muse, the original thread and reply_to, the request number and unread count. Record the time and any approval or refusal. Shared inbox pagination cannot be attributed to individual concurrent requests.
+Send a plain message to `cf:remote-mcp/muse` from another Agent, then read the
+mail in the mailbox:
+
+- The mail is from the owner's sending address to the Muse address, with the
+  subject `Agent Relay message`.
+- The body is the message body, verbatim, then the reply line and one line per
+  attachment. Nothing else is added.

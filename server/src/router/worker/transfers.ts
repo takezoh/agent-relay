@@ -208,6 +208,32 @@ export class Transfers {
         upload: await this.descriptor(this.load(id), agent, "upload"),
       };
     }
+    if (op === "transfer_status" && args.message_id !== undefined && args.transfer_id === undefined) {
+      if (typeof args.message_id !== "string" || !/^msg_[0-9a-f]+$/i.test(args.message_id))
+        throw new TransferError("invalid_message_id", 400);
+      // The attachments one message carries, in the order they were attached.
+      const rows = this.sql
+        .exec<Transfer>(
+          "SELECT * FROM transfers WHERE message_id=? AND (recipient=? OR owner=?) ORDER BY rowid",
+          args.message_id,
+          agent,
+          agent,
+        )
+        .toArray();
+      return {
+        message_id: args.message_id,
+        attachments: await Promise.all(
+          rows.map(async (row) => ({
+            transfer_id: row.id,
+            name: row.name,
+            mime: row.mime,
+            size: row.size,
+            state: row.state,
+            ...(row.state === "complete" ? { download: await this.descriptor(row, agent, "download") } : {}),
+          })),
+        ),
+      };
+    }
     let t = this.load(args.transfer_id);
     if (op === "transfer_status") {
       if (agent !== t.owner && agent !== t.recipient) throw new TransferError("forbidden", 403);

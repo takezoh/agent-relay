@@ -125,9 +125,12 @@ as `cf:remote-mcp/muse`.
 
 - **Inbox**: the device scans unread messages on `notify`. The Agent's MCP does
   not expose `list_messages` or `get_message`.
-- **Delivery**: one email per message through the device's mail port. The
-  subject and body are framed so the sender's text cannot pass for the relay's
-  metadata. The device calls `mark_read` after the mail is accepted.
+- **Delivery**: one email per message through the device's mail port. The body
+  is the mail body, then one line naming the reply target and one line per
+  attachment. Nothing else is added. The device calls `mark_read` after the mail
+  is accepted.
+- **No relay copy**: the delivered mail in the mailbox is the record; the claim
+  row only prevents a second send.
 - **Attachments**: completed attachments up to 10 MiB each and 15 MiB total are
   fetched and attached to the email. Larger, unfinished, or failed transfers are
   named by `transfer_id`; the Agent can call `transfer_status` later.
@@ -167,7 +170,8 @@ configuration and callback checks are in
 - Each MCP device route has its own Access application and audience. The
   `RemoteMcpDevice` trusts the Agent named in the path; the policy must admit
   only the owner.
-- The Orca mail and the Muse email both separate relay metadata from sender
-  text. A sender cannot write a line that passes for the relay's own header.
+- The Orca mail separates relay metadata from sender text: a sender cannot
+  write a line that passes for the relay's own header. The Muse email adds no
+  framing of its own; it is the message body plus the reply and attachment lines.
 - Agent Auth is not called by the relay today. The human-decision guarantee is
   described in [`../README.md`](../README.md).

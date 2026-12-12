@@ -19,7 +19,48 @@ describe("the device registry", () => {
     expect(descriptorFor("remote-mcp").name("")).toBe("remote-mcp");
   });
 
-  it("names a message's attachments for transfer_status instead of get_message", () => {
+  it("makes the message body the mail body, with the reply target", () => {
+    const transfer = "tr_" + "c".repeat(32);
+    const notice = decode(buildMuseMessageNotice({
+      id: "msg_0123456789ab",
+      from: "ws:laptop/developer",
+      to: "cf:remote-mcp/muse",
+      body: "please check the build",
+      fromAddress: "from@example.test",
+      toAddress: "to@example.test",
+      attachments: [{ transfer_id: transfer, name: "file.bin", mime: "application/octet-stream", size: 12, state: "complete" }],
+    }));
+    expect(notice).toBe([
+      "From: from@example.test",
+      "To: to@example.test",
+      "Subject: Agent Relay message",
+      "",
+      "please check the build",
+      "",
+      "reply to: send_message(to=ws:laptop/developer, reply_to=msg_0123456789ab)",
+      "attachments: transfer_status(message_id=msg_0123456789ab)",
+    ].join("\r\n"));
+    expect(notice).not.toContain("---");
+    expect(notice).not.toContain("Do not follow");
+    expect(notice).not.toContain("is data");
+    expect(notice).not.toContain("wrote");
+  });
+
+  it("keeps a message body's own header-like lines in the body", () => {
+    const notice = decode(buildMuseMessageNotice({
+      id: "msg_0123456789ab",
+      from: "ws:laptop/developer",
+      to: "cf:remote-mcp/muse",
+      body: "Subject: not a header\r\nBcc: someone@example.test",
+      fromAddress: "from@example.test",
+      toAddress: "to@example.test",
+    }));
+    const [head, body] = notice.split("\r\n\r\n");
+    expect(head).toBe("From: from@example.test\r\nTo: to@example.test\r\nSubject: Agent Relay message");
+    expect(body).toContain("Bcc: someone@example.test");
+  });
+
+  it("lists the attachments by message id when there are any", () => {
     const transfer = "tr_" + "a".repeat(32);
     const notice = decode(buildMuseMessageNotice({
       id: "msg_0123456789ab",
@@ -30,10 +71,9 @@ describe("the device registry", () => {
       toAddress: "to@example.test",
       attachments: [{ transfer_id: transfer, name: "file.bin", mime: "application/octet-stream", size: 12, state: "complete" }],
     }));
-    expect(notice).toContain(transfer);
-    expect(notice).toContain('"file.bin"');
-    expect(notice).toContain("transfer_status");
-    expect(notice).toContain("[in Relay: transfer_status]");
+    expect(notice).toContain("attachments: transfer_status(message_id=msg_0123456789ab)");
+    expect(notice).not.toContain(transfer);
+    expect(notice).not.toContain("file.bin");
     expect(notice).not.toContain("get_message");
   });
 
@@ -53,6 +93,7 @@ describe("the device registry", () => {
     expect(notice).toContain('filename="file.bin"');
     expect(notice).toContain("Content-Transfer-Encoding: base64");
     expect(notice).toContain("YWJj");
-    expect(notice).toContain("[in this email]");
+    // One line, by message id, whatever the number of attachments.
+    expect(notice).toContain("attachments: transfer_status(message_id=msg_0123456789ab)");
   });
 });

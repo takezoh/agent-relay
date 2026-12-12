@@ -35,7 +35,6 @@ interface RelayEnv {
   readonly DOTS_CALLBACK_HOSTS?: string;
   readonly DOTS_EGRESS_URL?: string;
   readonly DOTS_EGRESS_TOKEN?: string;
-  readonly MUSE_UNREAD_SENDER?: string;
   /** The From/To lines of the Muse notice; configured per deployment. */
   readonly MUSE_NOTICE_FROM?: string;
   readonly MUSE_NOTICE_TO?: string;

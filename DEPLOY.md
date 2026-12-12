@@ -14,7 +14,6 @@ operator's local configuration and are not stored in this repository.
   "domains": ["<relay-host>", "<legacy-relay-host>"],
   "publicOrigin": "https://<relay-host>",
   "handoffOrigin": "https://<relay-host>",
-  "museUnreadSender": "<sender-device-address>",
   "museNoticeFrom": "<owner-email>",
   "museNoticeTo": "<muse-address>"
 }

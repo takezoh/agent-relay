@@ -86,8 +86,8 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     expect(firstNotice).toBeDefined();
     expect(secondNotice).toBeDefined();
     expect(firstNotice).toContain("本文 <b>& unicode 🙂");
-    expect(firstNotice).toContain("Relay message: " + firstId);
-    expect(firstNotice).toContain('Subject: "Report"');
+    expect(firstNotice).toContain("reply to: send_message(to=");
+    expect(firstNotice).toContain("reply_to=" + firstId);
     expect(secondNotice).toContain("plain body");
     expect(firstNotice).toContain("From: owner@example.test");
     expect(firstNotice).toContain("To: muse@example.test");
@@ -167,7 +167,11 @@ it("attaches a message's file to the Muse email and marks it read", async () => 
     expect(notice).toContain("multipart/mixed");
     expect(notice).toContain('filename="hello.txt"');
     expect(notice).toContain("aGVsbG8=");
-    expect(notice).toContain("[in this email]");
+    expect(notice).toContain(`attachments: transfer_status(message_id=${id})`);
+    // The mail names one call; it lists every attachment of the message.
+    const listed = okResult(await laptop.call(BOT_DEVELOPER, "transfer_status", { message_id: id }));
+    expect((listed.attachments as { transfer_id: string; state: string }[]).map((a) => [a.transfer_id, a.state]))
+      .toEqual([[begin.transfer_id, "complete"]]);
     await vi.waitFor(async () => expect(await runInDurableObject(muse, (_instance, state) =>
       state.storage.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", id).toArray()[0]?.gmail,
     )).toBe(1));

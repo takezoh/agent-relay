@@ -90,19 +90,6 @@ export class MessageRouter extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method === "POST" && url.origin === "https://router.internal") {
-      const converted = /^\/muse-converted\/(msg_[0-9a-f]{12})$/.exec(url.pathname);
-      if (converted) {
-        const source = this.store.getMessage(converted[1]!);
-        if (!source || !source.to_device.startsWith("cf:") ||
-            this.env.MUSE_UNREAD_SENDER !== source.from_device + "/" + source.from_agent) {
-          return new Response(null, {status: 404});
-        }
-        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO relay_message_reads (seq) VALUES (?)", source.seq!);
-        await this.ctx.storage.sync();
-        return new Response(null, {status: 204});
-      }
-    }
     const cap = /^\/cap\/transfers\/(tr_[a-f0-9]{32})(?:\/chunks\/(-?\d+))?$/.exec(url.pathname);
     if (cap) {
       try {
@@ -261,16 +248,6 @@ export class MessageRouter extends DurableObject<Env> {
           if (!(e instanceof TransferError)) throw e;
           return {ok:false,error:{code:e.code,message:e.message,status:e.status,missing_chunks:e.details}};
         });
-        if (frame.op === "get_message" && "result" in result && typeof frame.args.message_id === "string") {
-          const record = this.store.getMessage(frame.args.message_id);
-          if (record && record.to_device.startsWith("cf:") &&
-              record.from_device === deviceId && record.from_agent === caller.agent_id &&
-              this.env.MUSE_UNREAD_SENDER === deviceId + "/" + caller.agent_id) {
-            const device = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName(record.to_device.slice(3)));
-            const status = await device.fetch("https://device.internal/on-get-message/" + record.id);
-            if (status.ok) Object.assign(result.result, { muse_unread: await status.json() });
-          }
-        }
         send(ws, { type: "agent_result", call_id: frame.call_id, ...result } as RouterFrame);
         return;
       }

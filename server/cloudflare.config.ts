@@ -55,9 +55,6 @@ export default defineConfig(({ mode, isPreview }) => {
         ...humanBindings,
         ...(handoffsEnabled ? { HANDOFF_ENABLED: bindings.text("true") } : {}),
         ...(toolSmith ? toolSmithHandoffBindings() : {}),
-        ...(mode === "handoffs-toolsmith" && !isPreview ? {
-          MUSE_UNREAD_SENDER: bindings.text(deploy.museUnreadSender),
-        } : {}),
       },
     },
   };
@@ -93,7 +90,6 @@ interface DeployConfig {
   domains: string[];
   publicOrigin: string;
   handoffOrigin: string;
-  museUnreadSender: string;
   museNoticeFrom: string;
   museNoticeTo: string;
 }

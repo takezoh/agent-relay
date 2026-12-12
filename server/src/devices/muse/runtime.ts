@@ -2,7 +2,7 @@
  * The Muse device runtime: the email port.
  *
  * The device reads its Agent's inbox on notify and delivers each message through
- * its port (email): the exact subject and body, framed by a random boundary. It
+ * its port (email): the message body as the mail body, with the reply target. It
  * marks the message read after the email is accepted. The device fetches the
  * message's small attachments and puts them in the email; larger or unfinished
  * ones stay in Relay and are named by transfer id for transfer_status.
@@ -60,7 +60,6 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
         const delivered = await notifyMessage({
           message_id: message.message_id,
           created_at: message.created_at,
-          subject: typeof message.subject === "string" ? message.subject : undefined,
           body: message.body,
           from: message.from,
           to: message.to,
@@ -115,7 +114,6 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
   async function notifyMessage(message: {
     message_id: string;
     created_at: string;
-    subject: string | undefined;
     body: string;
     from: string;
     to: string;
@@ -147,7 +145,6 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
         id: message.message_id,
         from: message.from,
         to: message.to,
-        ...(message.subject === undefined ? {} : { subject: message.subject }),
         body: message.body,
         fromAddress,
         toAddress,
