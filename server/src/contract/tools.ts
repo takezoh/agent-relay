@@ -98,7 +98,7 @@ export interface CallInput {
 /** Validate `call_device_tool` arguments. The caller is not an argument: it is the calling Agent. */
 export function validateCallInput(args: Record<string, unknown>): { ok: true; value: CallInput } | Failure {
   if (!isDeviceId(args.device)) {
-    return failure("invalid_device", "device must be a device_id, as list_agents returns it.", 400);
+    return failure("invalid_device", "device must be a device_id, as list_devices returns it.", 400);
   }
   if (typeof args.tool !== "string" || !TOOL_NAME_PATTERN.test(args.tool)) {
     return failure("invalid_tool", "tool must be a tool name, as get_device_tools returns it.", 400);

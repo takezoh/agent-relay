@@ -2,7 +2,17 @@
   {
     "name": "list_agents",
     "title": "List agents",
-    "description": "Every Agent you can message, on every reachable device, including yourself (self: true). Each Agent has an address in `agent` (\"<device_id>/<agent_id>\"): pass it as `to` to send_message. A device is reachable while it is connected or for a short grace period after it disconnects; its Agents disappear from this list after that. A connected device is asked to re-read its Agent list first, so this call may wait a few seconds. stale means a device's list may be outdated (offline, old, or the re-read failed).",
+    "description": "Every Agent on every reachable device, including yourself (self: true). Each entry carries device_id and agent, its address (\"<device_id>/<agent_id>\"), which send_message takes as `to`. A connected device is re-read first, so this call may wait a few seconds and drops an Agent the device no longer declares.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_devices",
+    "title": "List devices",
+    "description": "Every device the relay can reach, with its identity and presence. A device hosts Agents (see list_agents) and may publish tools (see get_device_tools). reachable_until is when a disconnected device stops being reachable; stale says its Agent list may be out of date.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -12,13 +22,13 @@
   {
     "name": "send_message",
     "title": "Send a message",
-    "description": "Send a message to any Agent. It is delivered when this call returns: it is stored in the recipient's inbox, and the recipient's device is told that there is new mail. To answer a message, pass its message_id as reply_to (kind defaults to reply then). An unreachable device is refused with device_unreachable, an Agent its device does not declare with unknown_agent. Pass idempotency_key to make a retry safe: the same key with the same content returns the stored message instead of sending it again.",
+    "description": "Send a message to an Agent: it is stored in the recipient's inbox and the recipient's device is told, and the call returns once stored. to is an Agent address from list_agents. Set reply_to to the message_id you answer (kind defaults to reply). device_unreachable means the recipient's device is past its grace period; unknown_agent means the device does not declare that Agent. idempotency_key makes a retry safe: the same key with the same content returns the stored message.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "to": {
           "type": "string",
-          "description": "The recipient's address, \"<device_id>/<agent_id>\", as list_agents or a message's from returns it."
+          "description": "The recipient's address, \"<device_id>/<agent_id>\", as list_agents returns it."
         },
         "body": {
           "type": "string",
@@ -65,7 +75,7 @@
   {
     "name": "list_messages",
     "title": "List messages",
-    "description": "Attachments include transfer IDs and their current state. Your inbox (messages sent to you, the default) or what you sent (box: \"sent\"), oldest first. unread_only limits the inbox to the messages after your read position (see acknowledge). conversation limits the list to one thread: pass any message_id of it. Messages are kept for a retention period after they were sent (7 days by default). next_cursor pages through the list: pass it as cursor, and null means the end.",
+    "description": "Your inbox (default) or what you sent (box: sent), oldest first, each attachment with its transfer id and state. unread_only limits the inbox to messages after your read position. conversation limits the list to one thread: pass any message_id of it. Pass next_cursor as cursor; null ends the list. Messages are kept for the retention period (7 days by default).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -102,7 +112,7 @@
   {
     "name": "get_message",
     "title": "Get a message",
-    "description": "One message you sent or received, by message_id. state is delivered (in the recipient's inbox) or read (the recipient's read position has reached it).",
+    "description": "One message you sent or received, by message_id. state is delivered while the message sits in the recipient's inbox and read once the recipient's read position reaches it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -120,7 +130,7 @@
   {
     "name": "acknowledge",
     "title": "Acknowledge a message",
-    "description": "Download attachments first. Acknowledging deletes the attachments of this message and all earlier messages in your inbox. Move your read position up to this inbox message once you have handled it and everything before it: it and every earlier message in your inbox become read, unread_only stops returning them, and their senders see state read. The position never moves back, so repeating it or acknowledging an older message changes nothing. Only the recipient can acknowledge a message.",
+    "description": "Move your read position up to this inbox message: it and every earlier inbox message become read, unread_only stops returning them, and their senders see read. Their attachments are deleted, so download them first. The position never moves back. The recipient is the one who can acknowledge.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -138,7 +148,7 @@
   {
     "name": "mark_read",
     "title": "Mark one message read",
-    "description": "Marks only this message read without moving your read position. It does not acknowledge earlier messages, so unread_only still returns them. Only the recipient can mark a message read.",
+    "description": "Move the read state of this one message. Earlier inbox messages stay unread, so unread_only still returns them. The recipient is the one who can mark a message read.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -156,13 +166,13 @@
   {
     "name": "get_device_tools",
     "title": "Get a device's tools",
-    "description": "The tools a device offers, as that device defined them (each has a name, usually a description and an inputSchema; anything else is the device's own). Pass a device_id from list_agents (an Agent's device.device_id). A device that is reachable but not connected still shows its last list, with device.connected false. Call one of these tools with call_device_tool.",
+    "description": "The tools the device publishes to the relay, as the device defined them: a name, usually a description and an inputSchema, plus any fields the device added. device is a device_id from list_devices. A reachable device that is not connected shows its last published list with device.connected false. Call one with call_device_tool.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "device": {
           "type": "string",
-          "description": "The device_id, as list_agents returns it in device.device_id."
+          "description": "The device_id, as list_devices returns it."
         }
       },
       "required": [
@@ -174,13 +184,13 @@
   {
     "name": "call_device_tool",
     "title": "Call a device's tool",
-    "description": "Call one tool of a device (see get_device_tools) and wait for its result. The result is what the device returned (content, structuredContent, isError); a tool that failed by itself reports isError in it. The call waits at most timeout_seconds. tool_timeout and tool_outcome_unknown mean the tool may have run: retry with the same request_id, which the device can use to answer a repeat without running the tool again. device_offline means the device is not connected right now.",
+    "description": "Call one tool the device publishes (see get_device_tools) and wait for its result as the device returned it: content, structuredContent and isError, so a tool that failed by itself answers with isError. The device must be connected. tool_timeout and tool_outcome_unknown mean the tool may have run: retry with the same request_id, which the device uses to answer a repeat without running the tool again.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "device": {
           "type": "string",
-          "description": "The device_id, as list_agents returns it in device.device_id."
+          "description": "The device_id, as list_devices returns it."
         },
         "tool": {
           "type": "string",
@@ -211,7 +221,7 @@
   {
     "name": "begin_transfer",
     "title": "Begin transfer",
-    "description": "Start an attachment upload and obtain its chunk URL and bearer capability.",
+    "description": "Start an attachment upload. Returns the transfer_id, the chunk URL and bearer capability, and the chunk size. Attach the finished transfer to a message with attachments.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -241,7 +251,7 @@
   {
     "name": "transfer_status",
     "title": "Transfer status",
-    "description": "Inspect completed chunks and obtain fresh curl credentials. Download attachments before acknowledging their message.",
+    "description": "The chunks a transfer already holds and fresh upload credentials. Download attachments before acknowledging their message.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -263,7 +273,7 @@
   {
     "name": "complete_transfer",
     "title": "Complete transfer",
-    "description": "Finish an upload after all chunks are present.",
+    "description": "Close an upload once every chunk is present, so the transfer can be attached to a message.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -280,7 +290,7 @@
   {
     "name": "abort_transfer",
     "title": "Abort transfer",
-    "description": "Abort your transfer and delete its chunks.",
+    "description": "Delete a transfer and its chunks.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -297,7 +307,7 @@
   {
     "name": "allocate_handoff",
     "title": "Allocate a handoff",
-    "description": "Create a write link, a read link for the relay owner, and an ID for checking submission status. Treat the write link as a secret.",
+    "description": "Create a write link, a read link for the relay owner, and an id for checking the submission; returns them. Treat the write link as a secret.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -316,7 +326,7 @@
   {
     "name": "get_handoff_status",
     "title": "Get handoff status",
-    "description": "Check whether a handoff you allocated is pending, submitted, expired, or unavailable.",
+    "description": "The state of a handoff you allocated - pending, submitted, expired or unavailable - by its id.",
     "inputSchema": {
       "type": "object",
       "properties": {

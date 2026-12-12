@@ -52,7 +52,6 @@ export default defineConfig(({ mode, isPreview }) => {
         ACCESS_TEAM_DOMAIN: bindings.secret(),
         DOTS_ACCESS_SUBJECTS: bindings.secret(),
         RELAY_MCP_ADMINS: bindings.secret(),
-        RELAY_MCP_LIST_DEVICES_CLIENT_ID: bindings.secret(),
         ...humanBindings,
         ...(handoffsEnabled ? { HANDOFF_ENABLED: bindings.text("true") } : {}),
         ...(toolSmith ? toolSmithHandoffBindings() : {}),

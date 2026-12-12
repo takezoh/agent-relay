@@ -106,9 +106,3 @@ export function snapshotStaleness(facts: SnapshotFacts): { stale: boolean; reaso
   if (facts.lastRefreshError !== null) reasons.push("refresh_failed");
   return { stale: reasons.length > 0, reasons };
 }
-
-export function describeRefreshFailure(outcome: RefreshOutcome): string | null {
-  if (outcome.ok) return null;
-  const code = outcome.code ? outcome.code : "refresh_failed";
-  return outcome.reason ? `${code}: ${outcome.reason}` : code;
-}

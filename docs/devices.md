@@ -44,12 +44,14 @@ for the route and serves the Agent-facing MCP. Muse, Duet and Dots run here.
 
 ## Tool surfaces
 
-`protocol/tools.json` is the operation set. The mount exposes the subset the
-device allows; `tools/list` is authoritative.
+`protocol/tools.json` is the relay's operation set: the MCP tools a mount serves,
+with `tools/list` authoritative. A device additionally publishes its own tools
+to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
+`tools/list` and are reached with `get_device_tools` and `call_device_tool`.
 
-| Operation | Orca device | Muse | Duet | Dots |
+| Relay operation | Orca device | Muse | Duet | Dots |
 |---|---|---|---|---|
-| `list_agents`, `send_message`, `get_device_tools`, `call_device_tool` | yes | yes | yes | yes |
+| `list_agents`, `list_devices`, `send_message`, `get_device_tools`, `call_device_tool` | yes | yes | yes | yes |
 | `list_messages`, `get_message` | no; the Orca device reads internally | no | yes | yes |
 | `acknowledge`, `mark_read` | yes | no | yes | yes |
 | `begin_transfer`, `transfer_status`, `complete_transfer`, `abort_transfer` | yes | yes | yes | yes |

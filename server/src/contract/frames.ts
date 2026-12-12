@@ -21,6 +21,7 @@ export function isHandoffOp(op: string): op is HandoffOp {
 
 export const AGENT_OPS = [
   "list_agents",
+  "list_devices",
   "send_message",
   "list_messages",
   "get_message",

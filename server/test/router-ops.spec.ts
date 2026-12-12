@@ -92,22 +92,76 @@ describe("caller", () => {
 });
 
 describe("list_agents", () => {
-  it("lists every agent of every reachable device with its address, and marks self", async () => {
+  it("lists every agent of every reachable device with its address and device_id, and marks self", async () => {
     const agents = result(await h.call(MUSE, "list_agents")).agents as Record<string, unknown>[];
     expect(agents.map((agent) => agent.agent)).toEqual([`${MCP}/muse`, `${LAPTOP}/${BOT}`]);
+    expect(agents.map((agent) => agent.device_id)).toEqual([MCP, LAPTOP]);
     expect(agents.find((agent) => agent.agent_id === "muse")?.self).toBe(true);
+    // An Agent entry carries no device detail: that is list_devices.
+    expect(agents.some((agent) => "device" in agent)).toBe(false);
     expect(h.refreshed.sort()).toEqual([MCP, LAPTOP].sort());
   });
 
-  it("drops a device past the grace and reports a disconnected one with reachable_until", async () => {
+  it("drops a device past the grace", async () => {
     h.connected.delete(LAPTOP);
     h.now = at(600_000);
-    let agents = result(await h.call(MUSE, "list_agents")).agents as Record<string, unknown>[];
-    const laptop = agents.find((agent) => agent.agent_id === BOT)?.device as Record<string, unknown>;
-    expect(laptop).toMatchObject({ connected: false, reachable_until: at(600_000), stale: true });
+    expect((result(await h.call(MUSE, "list_agents")).agents as Record<string, unknown>[]).map((a) => a.agent_id)).toEqual([
+      "muse",
+      BOT,
+    ]);
     h.now = at(600_001);
-    agents = result(await h.call(MUSE, "list_agents")).agents as Record<string, unknown>[];
-    expect(agents.map((agent) => agent.agent_id)).toEqual(["muse"]);
+    expect((result(await h.call(MUSE, "list_agents")).agents as Record<string, unknown>[]).map((a) => a.agent_id)).toEqual([
+      "muse",
+    ]);
+  });
+});
+
+describe("list_devices", () => {
+  it("lists every reachable device, including one with no Agents, and no Agent or tool detail", async () => {
+    h.store.upsertDevice({ device_id: "ws:empty", name: "empty", connected_at: T0, last_seen: T0 });
+    h.store.replaceAgents("ws:empty", [], T0);
+    const devices = result(await h.call(MUSE, "list_devices")).devices as Record<string, unknown>[];
+    expect(devices.map((device) => device.device_id)).toEqual([MCP, "ws:empty", LAPTOP]);
+    expect(devices.find((device) => device.device_id === "ws:empty")).toMatchObject({ name: "empty" });
+    for (const device of devices) {
+      expect(Object.keys(device).sort()).toEqual([
+        "connected",
+        "device_id",
+        "last_seen",
+        "name",
+        "platform",
+        "reachable_until",
+        "stale",
+        "stale_reasons",
+        "version",
+      ]);
+    }
+    // A device list does not re-read Agent lists.
+    expect(h.refreshed).toEqual([]);
+  });
+
+  it("reports presence and staleness, and drops a device past the grace", async () => {
+    h.connected.delete(LAPTOP);
+    h.now = at(600_000);
+    let devices = result(await h.call(MUSE, "list_devices")).devices as Record<string, unknown>[];
+    expect(devices.find((device) => device.device_id === LAPTOP)).toMatchObject({
+      connected: false,
+      reachable_until: at(600_000),
+      stale: true,
+      stale_reasons: ["offline"],
+    });
+    h.now = at(600_001);
+    devices = result(await h.call(MUSE, "list_devices")).devices as Record<string, unknown>[];
+    expect(devices.map((device) => device.device_id)).toEqual([MCP]);
+  });
+
+  it("says a device's Agent list is stale when its re-read failed", async () => {
+    h.store.setAgentsRefreshError(MCP, "refresh_timeout");
+    const devices = result(await h.call(MUSE, "list_devices")).devices as Record<string, unknown>[];
+    expect(devices.find((device) => device.device_id === MCP)).toMatchObject({
+      stale: true,
+      stale_reasons: ["refresh_failed"],
+    });
   });
 });
 

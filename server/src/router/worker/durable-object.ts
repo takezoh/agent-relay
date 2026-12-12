@@ -347,6 +347,8 @@ export class MessageRouter extends DurableObject<Env> {
       };
       const limit = settings.agentsRefreshTimeoutSeconds;
       timer = setTimeout(() => {
+        // Record it, so a later list_devices reports the device as stale.
+        this.store.setAgentsRefreshError(deviceId, `refresh_timeout: no agents_snapshot within ${limit}s`);
         finish({ ok: false, code: "refresh_timeout", reason: `no agents_snapshot within ${limit}s` });
       }, limit * 1000);
       waiters.add(finish);

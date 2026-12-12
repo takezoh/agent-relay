@@ -46,7 +46,7 @@ interface RelayEnv {
   readonly RELAY_DEVICE_GRACE_SECONDS?: string;
   /** How long a message is kept after it was created (default 604800, 7 days). */
   readonly RELAY_MESSAGE_RETENTION_SECONDS?: string;
-  /** How old an Agent list may be before list_agents calls it stale (default 900). */
+  /** How old an Agent list may be before list_devices calls it stale (default 900). */
   readonly RELAY_AGENTS_STALE_SECONDS?: string;
   /** How long the router waits for a device's Agent re-read (default 5). */
   readonly RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS?: string;

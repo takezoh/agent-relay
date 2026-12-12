@@ -69,7 +69,7 @@ The full contract, with frames, rules and boundaries, is in `protocol/README.md`
 
 | Group | Operations |
 |---|---|
-| Directory and device | `list_agents`, `get_device_tools`, `call_device_tool` |
+| Directory and device | `list_agents`, `list_devices`, `get_device_tools`, `call_device_tool` |
 | Messaging | `send_message`, `list_messages`, `get_message`, `acknowledge`, `mark_read` |
 | Transfers | `begin_transfer`, `transfer_status`, `complete_transfer`, `abort_transfer` |
 | Handoff | `allocate_handoff`, `get_handoff_status` |

@@ -11,7 +11,6 @@
 import type { Transfers } from "../worker/transfers.js";
 import { formatAgentRef, isDeviceId, type AgentRef } from "../../contract/agent.js";
 import {
-  describeRefreshFailure,
   isReachable,
   reachableUntil,
   snapshotStaleness,
@@ -118,6 +117,8 @@ export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpC
       return ctx.transfers ? ok(await ctx.transfers.operation(op,args,formatAgentRef(ctx.caller))) : fail(failure("transfer_unavailable","Transfer storage unavailable.",503));
     case "list_agents":
       return await listAgents(ctx);
+    case "list_devices":
+      return listDevices(ctx);
     case "send_message":
       return await sendMessage(args, ctx);
     case "list_messages":
@@ -146,36 +147,20 @@ function reachable(device: DeviceRow, ctx: OpContext): boolean {
   });
 }
 
-/** Re-read every connected device in `deviceIds` at once, each bounded by the same wait. */
-async function refreshConnected(
-  deviceIds: readonly string[],
-  ctx: OpContext,
-): Promise<Map<string, RefreshOutcome>> {
-  const outcomes = new Map<string, RefreshOutcome>();
-  await Promise.all(
-    deviceIds.map(async (deviceId) => {
-      if (!ctx.isConnected(deviceId)) return;
-      outcomes.set(deviceId, await ctx.refreshAgents(deviceId));
-    }),
-  );
-  return outcomes;
-}
-
-function deviceView(device: DeviceRow, ctx: OpContext, refresh?: RefreshOutcome): Record<string, unknown> {
+function deviceInfo(device: DeviceRow, ctx: OpContext): Record<string, unknown> {
   const connected = ctx.isConnected(device.device_id);
-  const observedAt = device.agents_observed_at ?? null;
-  const lastRefreshError = refresh ? describeRefreshFailure(refresh) : (device.agents_refresh_error ?? null);
   const staleness = snapshotStaleness({
-    observedAt,
+    observedAt: device.agents_observed_at ?? null,
     connected,
     now: ctx.now,
     staleSeconds: ctx.settings.agentsStaleSeconds,
-    lastRefreshError,
+    lastRefreshError: device.agents_refresh_error ?? null,
   });
   return {
     device_id: device.device_id,
     name: device.name ?? null,
     platform: device.platform ?? null,
+    version: device.version ?? null,
     connected,
     last_seen: device.last_seen,
     reachable_until: reachableUntil({
@@ -183,33 +168,35 @@ function deviceView(device: DeviceRow, ctx: OpContext, refresh?: RefreshOutcome)
       lastSeen: device.last_seen,
       graceSeconds: ctx.settings.deviceGraceSeconds,
     }),
-    observed_at: observedAt,
     stale: staleness.stale,
     stale_reasons: staleness.reasons,
-    last_refresh_error: lastRefreshError,
   };
+}
+
+/** Devices only: an Agent list is `list_agents`, and tools are `get_device_tools`. */
+function listDevices(ctx: OpContext): OpResult {
+  const devices = ctx.store.listDevices().filter((device) => reachable(device, ctx));
+  return ok({ devices: devices.map((device) => deviceInfo(device, ctx)) });
 }
 
 async function listAgents(ctx: OpContext): Promise<OpResult> {
   const devices = ctx.store.listDevices().filter((device) => reachable(device, ctx));
   // A connected device is re-read first, so an Agent that was removed is not
-  // listed. A failed or slow re-read only marks the stored list stale.
-  const outcomes = await refreshConnected(
-    devices.map((device) => device.device_id),
-    ctx,
+  // listed. A failed or slow re-read leaves the stored list as it was.
+  await Promise.all(
+    devices.filter((device) => ctx.isConnected(device.device_id)).map((device) => ctx.refreshAgents(device.device_id)),
   );
   const agents: Record<string, unknown>[] = [];
   for (const device of devices) {
-    const view = deviceView(device, ctx, outcomes.get(device.device_id));
     for (const agent of ctx.store.listAgents(device.device_id)) {
       agents.push({
         agent: formatAgentRef(agent),
         agent_id: agent.agent_id,
+        device_id: agent.device_id,
         name: agent.name,
         description: agent.description ?? null,
         paused: agent.paused ?? false,
         self: agent.device_id === ctx.caller.device_id && agent.agent_id === ctx.caller.agent_id,
-        device: view,
       });
     }
   }
@@ -376,22 +363,6 @@ function markRead(args: Record<string, unknown>, ctx: OpContext): OpResult {
 
 // ------------------------------------------------------------ device tools
 
-function deviceSummary(device: DeviceRow, ctx: OpContext): Record<string, unknown> {
-  const connected = ctx.isConnected(device.device_id);
-  return {
-    device_id: device.device_id,
-    name: device.name ?? null,
-    platform: device.platform ?? null,
-    connected,
-    last_seen: device.last_seen,
-    reachable_until: reachableUntil({
-      connected,
-      lastSeen: device.last_seen,
-      graceSeconds: ctx.settings.deviceGraceSeconds,
-    }),
-  };
-}
-
 function unreachableDevice(deviceId: string): OpResult {
   // A device that is gone and one that never existed are not told apart.
   return fail(failure("device_unreachable", `Device ${deviceId} is not reachable.`, 404));
@@ -399,13 +370,13 @@ function unreachableDevice(deviceId: string): OpResult {
 
 function getDeviceTools(args: Record<string, unknown>, ctx: OpContext): OpResult {
   if (!isDeviceId(args.device)) {
-    return fail(failure("invalid_device", "device must be a device_id, as list_agents returns it.", 400));
+    return fail(failure("invalid_device", "device must be a device_id, as list_devices returns it.", 400));
   }
   const device = ctx.store.getDevice(args.device);
   if (!device || !reachable(device, ctx)) return unreachableDevice(args.device);
   const declared = ctx.store.getDeviceTools(args.device);
   return ok({
-    device: deviceSummary(device, ctx),
+    device: deviceInfo(device, ctx),
     tools: declared?.tools ?? [],
     updated_at: declared?.updated_at ?? null,
     skipped_tools: declared?.skipped ?? 0,

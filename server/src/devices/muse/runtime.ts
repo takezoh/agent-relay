@@ -170,6 +170,7 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     },
     allowedOps: [
       "list_agents",
+      "list_devices",
       "send_message",
       "get_device_tools",
       "call_device_tool",

@@ -27,6 +27,7 @@
     "op": {
       "enum": [
         "list_agents",
+        "list_devices",
         "send_message",
         "list_messages",
         "get_message",

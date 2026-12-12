@@ -145,6 +145,7 @@ describe("messages between devices", () => {
       expect(agents.map((agent) => agent.agent).sort()).toEqual(
         [`${LAPTOP}/${BOT_DEVELOPER}`, `${STUDIO}/new-agent`].sort(),
       );
+      expect(agents.map((agent) => agent.device_id)).toEqual([LAPTOP, STUDIO]);
       expect(agents.find((agent) => agent.self)?.agent_id).toBe(BOT_DEVELOPER);
       expect(
         errorCode(await laptop.call(BOT_DEVELOPER, "send_message", { to: `${STUDIO}/${BOT_REVIEWER}`, body: "gone" })),
@@ -158,12 +159,13 @@ describe("messages between devices", () => {
     });
   });
 
-  it("reports a silent device as stale when its re-read times out", async () => {
+  it("reports a silent device as stale in list_devices after its re-read times out", async () => {
     await withDevices(async (laptop, studio) => {
       studio.answerRefreshWith(null);
-      const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_agents"));
-      const studioAgent = (listed.agents as Frame[]).find((agent) => agent.agent_id === BOT_REVIEWER);
-      expect((studioAgent?.device as Frame).stale).toBe(true);
+      okResult(await laptop.call(BOT_DEVELOPER, "list_agents"));
+      const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_devices"));
+      const device = (listed.devices as Frame[]).find((entry) => entry.device_id === STUDIO);
+      expect(device).toMatchObject({ stale: true, stale_reasons: ["refresh_failed"] });
     });
   });
 });

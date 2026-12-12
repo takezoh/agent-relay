@@ -161,7 +161,7 @@ Nonsecret settings are in `[vars]` in `wrangler.toml`. All boundaries are inclus
 | `DEVICE_AUTH` | `reject` | `access-jwt` or `stub`. All other values deny access. |
 | `RELAY_DEVICE_GRACE_SECONDS` | `600` | How long a disconnected device stays reachable and keeps its Agents |
 | `RELAY_MESSAGE_RETENTION_SECONDS` | `604800` | Messages are deleted this long after they were created, read or not |
-| `RELAY_AGENTS_STALE_SECONDS` | `900` | How old a device's Agent list may be before `list_agents` calls it stale |
+| `RELAY_AGENTS_STALE_SECONDS` | `900` | How old a device's Agent list may be before `list_devices` calls that device stale |
 | `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS` | `5` | How long the router waits for a device's Agent re-read. A late answer is still stored. |
 | `RELAY_MCP_AGENT_IDLE_SECONDS` | `604800` | An MCP Agent stops being declared this long after its last call |
 | `RELAY_MCP_CALL_TIMEOUT_SECONDS` | `15` | How long one MCP call waits for the router |

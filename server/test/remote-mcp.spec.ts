@@ -80,7 +80,7 @@ describe("MCP endpoint", () => {
     const names = (tools.body.result as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
       "abort_transfer", "begin_transfer", "call_device_tool", "complete_transfer",
-      "get_device_tools", "list_agents", "send_message", "transfer_status",
+      "get_device_tools", "list_agents", "list_devices", "send_message", "transfer_status",
     ].sort());
   });
 
@@ -108,8 +108,29 @@ describe("Muse as an agent of the Remote MCP device", () => {
       expect(listed.isError).toBe(false);
       const agents = listed.structured.agents as Frame[];
       expect(agents.map((agent) => agent.agent).sort()).toEqual([MUSE, `${LAPTOP}/${BOT_DEVELOPER}`].sort());
+      expect(agents.map((agent) => agent.device_id).sort()).toEqual(["cf:remote-mcp", LAPTOP].sort());
+      expect(agents.some((agent) => "device" in agent)).toBe(false);
       expect(agents.find((agent) => agent.self)?.agent).toBe(MUSE);
     });
+  });
+
+  it("lists devices through list_devices, including a device that declares no Agents", async () => {
+    const empty = await connectDevice({ host: "empty" });
+    try {
+      await sayHello(empty, []);
+      const listed = await museTool("list_devices");
+      expect(listed.isError, JSON.stringify(listed.structured)).toBe(false);
+      const devices = listed.structured.devices as Frame[];
+      expect(devices.map((device) => device.device_id)).toContain(deviceIdFor(TEST_CLIENT_ID, "empty"));
+      expect(devices.some((device) => device.device_id === "cf:remote-mcp")).toBe(true);
+      // A device entry carries no Agents and no tools.
+      expect(devices.every((device) => !("agents" in device) && !("tools" in device) && !("agent_count" in device))).toBe(
+        true,
+      );
+    } finally {
+      empty.close();
+      await empty.closed;
+    }
   });
 
   it("sends to a daemon agent, which is notified, reads it and replies", async () => {
