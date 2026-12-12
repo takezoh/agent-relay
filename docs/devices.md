@@ -1,77 +1,98 @@
 # Devices
 
-The relay contract is device-neutral. A **Device** is the unit of
-authentication and connection. An **Agent** is declared by exactly one device
-and is addressed as `<device_id>/<agent_id>`. The router stores messages and
-sends `notify`; each device decides how to deliver a message through its own
-port. The contract and the generic model are in [`../README.md`](../README.md)
+The router sees **Devices**. A **Device** is the unit of authentication and
+connection. An **Agent** is declared by exactly one device and is addressed as
+`<device_id>/<agent_id>`. A device is hosted by a process: the daemon process
+(`relayd`) or the server process (`RemoteMcpDevice`). The Agent-facing MCP is
+hosted with the device. The host is an implementation detail; the router does
+not see it. The contract and the generic model are in [`../README.md`](../README.md)
 and [`../protocol/README.md`](../protocol/README.md).
 
 This page describes the concrete devices in this repository. A new device
 implements the same contract; it does not add a new router operation.
 
-## At a glance
+## Hosts and devices
 
-| Device | Device id | Mount | Agent ids | Delivery port | Read operation |
-|---|---|---|---|---|---|
-| Daemon (Orca) | `ws:<client id>[:<host>]` | `/device/ws` | Orca bot ids | `orca orchestration send` | `acknowledge` |
-| Muse | `cf:remote-mcp` | `/muse/mcp` | `muse` | Gmail email | `mark_read` |
-| Duet | `cf:duet` | `/duet/mcp` | `duet` | none; shared MCP tools | `acknowledge` / `mark_read` |
-| Dots | `cf:dots:<subject hash>` | `/dots/mcp` | `dots` | MCP events | `acknowledge` / `mark_read` |
+| Host | Device | Device id | Mount | Agent ids | Delivery port | Read operation |
+|---|---|---|---|---|---|---|
+| daemon (`relayd`) | Orca | `ws:<client id>[:<host>]` | `/device/ws` | Orca bot ids | `orca orchestration send` | `acknowledge` |
+| server (`RemoteMcpDevice`) | Muse | `cf:remote-mcp` | `/muse/mcp` | `muse` | Gmail email | `mark_read` |
+| server (`RemoteMcpDevice`) | Duet | `cf:duet` | `/duet/mcp` | `duet` | none; shared MCP tools | `acknowledge` / `mark_read` |
+| server (`RemoteMcpDevice`) | Dots | `cf:dots:<subject hash>` | `/dots/mcp` | `dots` | MCP events | `acknowledge` / `mark_read` |
 
 `Read operation` is what the device uses. The Agent's own tool surface may be
 smaller; see the next table.
+
+The daemon host currently runs the Orca device only; the server host selects a
+device runtime per `/<device>/mcp` route. The router sees only the Device.
+
+The daemon host is currently Orca-specific: `cmd/relayd` wires the Orca device
+directly and its configuration has Orca flags. The server host is generic over
+device runtimes. Making the daemon host generic is a code change, not a
+documentation change.
+
+## Hosts
+
+### Daemon host (`relayd`)
+
+One `relayd` per computer. It connects to `GET /device/ws` with an Access
+Service Token, derives the device id from the credential, and hosts the Orca
+device. The daemon is the host, not the device.
+
+### Server host (`RemoteMcpDevice`)
+
+A Durable Object host reached at `/<device>/mcp`. It selects the device runtime
+for the route and serves the Agent-facing MCP. Muse, Duet and Dots run here.
 
 ## Tool surfaces
 
 `protocol/tools.json` is the operation set. The mount exposes the subset the
 device allows; `tools/list` is authoritative.
 
-| Operation | Daemon (Orca) | Muse | Duet | Dots |
+| Operation | Orca device | Muse | Duet | Dots |
 |---|---|---|---|---|
 | `list_agents`, `send_message`, `get_device_tools`, `call_device_tool` | yes | yes | yes | yes |
-| `list_messages`, `get_message` | no; the daemon reads internally | no | yes | yes |
+| `list_messages`, `get_message` | no; the Orca device reads internally | no | yes | yes |
 | `acknowledge`, `mark_read` | yes | no | yes | yes |
 | `begin_transfer`, `transfer_status`, `complete_transfer`, `abort_transfer` | yes | yes | yes | yes |
 | `allocate_handoff`, `get_handoff_status` | conditional | conditional | conditional | conditional |
 
-The daemon hides `list_messages` and `get_message` from bots because it owns
-message retrieval and attachment download. Muse hides the message-read
+The Orca device hides `list_messages` and `get_message` from bots because it
+owns message retrieval and attachment download. Muse hides the message-read
 operations because its device marks delivered messages read itself. Duet and
 Dots have no `allowedOps` filter and expose the shared tools.
 
-## Daemon (Orca)
+## Orca device
 
-One `relayd` per computer. It authenticates to `GET /device/ws` with an Access
-Service Token, derives the device id from the credential, and declares the Orca
-bots it can reach as Agents.
+The Orca device is implemented in `daemon/internal/devices/orca/` and runs on
+the daemon host. It declares the Orca bots it can reach as Agents.
 
-- **Inbox**: the daemon reads unread messages for a bot with `list_messages`
-  and acknowledges after handing them over. The bot's Local MCP does not expose
-  `list_messages` or `get_message`.
+- **Inbox**: the Orca device reads unread messages for a bot with
+  `list_messages` and acknowledges after handing them over. The bot's Local MCP
+  does not expose `list_messages` or `get_message`.
 - **Delivery**: each message is sent with `orca orchestration send`. The send is
   keyed by `--retry-request` (message id and bot), so an unknown outcome is
   replayed by Orca instead of delivered twice. A pass stops at the first message
   it cannot hand over; the next `notify` or reconnect resumes.
-- **Attachments**: before delivery, the daemon downloads and verifies the
+- **Attachments**: before delivery, the Orca device downloads and verifies the
   chunks, then saves the file and names it in the Orca mail. The hand-over waits
   for the upload to complete or close. A transfer that closes without completing
   is delivered with a note that the attachment is unavailable.
-- **Local MCP**: `http://127.0.0.1:8765/t/<agent token>/mcp` by default. The
-  token names the calling bot. The listener is loopback only; a sandbox VM
-  reaches it through `host.docker.internal` or `relayd mcp-stdio`. See
-  [`daemon/README.md`](../daemon/README.md).
+- **Local MCP**: `relayd` serves `http://127.0.0.1:8765/t/<agent token>/mcp` by
+  default. The token names the calling bot. The listener is loopback only; a
+  sandbox VM reaches it through `host.docker.internal` or `relayd mcp-stdio`.
+  See [`daemon/README.md`](../daemon/README.md).
 
 ### How a message reaches an Orca bot
 
 1. A sender calls `send_message` with `to` set to a bot's address. The router
-   stores it and sends `notify` to the daemon.
-2. The daemon runs one pass for that bot: it reads unread messages in order and
-   downloads their attachments.
-3. The daemon hands each message to the bot with `orca orchestration send`, then
-   acknowledges it.
-4. The bot answers by calling `send_message` through its Local MCP URL. The
-   daemon relays the call as that bot.
+   stores it and sends `notify` to the Orca device's host.
+2. `relayd` runs one pass for that bot: the Orca device reads unread messages
+   in order and downloads their attachments.
+3. The Orca device hands each message to the bot with `orca orchestration send`,
+   then acknowledges it.
+4. The bot answers by calling `send_message` through its Local MCP URL.
+   `relayd` relays the call as that bot.
 
 ### Sandbox VMs reaching the Local MCP server
 
@@ -141,7 +162,7 @@ configuration and callback checks are in
 
 ## Device-specific security
 
-- The daemon's Local MCP token is a label between bots on one computer, not
+- `relayd`'s Local MCP token is a label between bots on one computer, not
   isolation between them. It listens on loopback only.
 - Each MCP device route has its own Access application and audience. The
   `RemoteMcpDevice` trusts the Agent named in the path; the policy must admit

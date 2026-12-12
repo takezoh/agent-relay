@@ -1,6 +1,6 @@
 # relayd, the local Go daemon
 
-Run one `relayd` process per computer. It is a device of the relay (protocol v2, `protocol/README.md`): it connects to the Worker over WSS, declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and serves the relay's tools to the bots from a loopback MCP server. The daemon uses no LLM and keeps no message state: the inbox and the read positions are the router's. It keeps only which bot chat each relay thread runs in (below).
+Run one `relayd` process per computer. It is the container for the Orca device (protocol v2, `protocol/README.md`): it connects to the Worker over WSS, runs the Orca device that declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and serves the relay's tools to the bots from a loopback MCP server. The daemon uses no LLM and keeps no message state: the inbox and the read positions are the router's. It keeps only which bot chat each relay thread runs in (below).
 
 - `docs/design/design-20261206-muse-bridge.md` records the Orca findings this daemon relies on (F3, F10, the `--on` behaviour).
 - `docs/design/design-20261206-tech-selection.md` records the decision to use Go.

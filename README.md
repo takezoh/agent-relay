@@ -2,14 +2,14 @@
 
 Agent Relay carries messages between Agents on different devices. A **Device** is the unit of authentication and connection. An **Agent** is declared by exactly one device and is addressed as `<device_id>/<agent_id>`. The relay defines one operation set in `protocol/tools.json`; each device exposes the subset its Agents need. The inbox is common. A device that delivers messages does so through its own port: it reads its Agent's unread messages and hands them over. The concrete devices in this repository are described in [`docs/devices.md`](docs/devices.md).
 
-The relay runs as one Cloudflare Worker. `MessageRouter` and `RemoteMcpDevice` are Durable Objects; the Handoff surface has its own object; attachment bytes live in R2. A daemon device keeps a state directory: Local MCP tokens, the thread-to-chat mapping, and saved attachments.
+The relay runs as one Cloudflare Worker. `MessageRouter` and `RemoteMcpDevice` are Durable Objects; the Handoff surface has its own object; attachment bytes live in R2. A device is hosted by a daemon process or by the server process; the host is an implementation detail, not part of the router contract. A daemon host keeps a state directory: Local MCP tokens, the thread-to-chat mapping, and saved attachments.
 
 [Agent Auth](https://github.com/takezoh/agent-auth) is a separate Worker and repository for human approval. It is not an identity provider; Cloudflare Access does identity. The relay does not call Agent Auth today. It is available to devices and consumers that need one exact human decision over a frozen operation.
 
 ## Components
 
 ```text
-Remote MCP device                            Daemon device
+Remote MCP host                              Daemon host
         │ POST /<device>/mcp                          ▲ device port
         │ (Access, owner login)                       │ Local MCP /t/<token>/mcp
         ▼                                             │
@@ -26,7 +26,7 @@ Remote MCP device                            Daemon device
 
 - **Router** (`server/src/router/`). One `MessageRouter` Durable Object named `router`. It keeps the device directory, each device's Agent list, the messages, and read state. It has no public MCP endpoint: every caller is a device on a WebSocket.
 - **Device mounts** (`server/src/mounts/mcp/`). `/<device>/mcp` serves the MCP surface of one device. The device implementations live under `server/src/devices/`; their concrete behavior, addresses and tool surfaces are in [`docs/devices.md`](docs/devices.md).
-- **Daemon** (`daemon/`). One `relayd` per computer. It declares the Agents it can reach, delivers their unread messages through its port, and relays each Agent's tool calls from its Local MCP server to the router.
+- **Device hosts**. The daemon process (`daemon/`) runs one `relayd` per computer, hosts a device, provides the Local MCP server, and connects to the router over WSS. The server process (`RemoteMcpDevice`) hosts a device per `/<device>/mcp`. The router sees the Device, not the host.
 - **Attachments and handoff surfaces** (`server/src/surfaces/`). `/cap/transfers/...` serves capability-scoped uploads and downloads. Handoff is an opt-in surface, not part of the device contract.
 - **Human approval** ([agent-auth](https://github.com/takezoh/agent-auth)). A separate service with its own origin and two Access applications (machine Service Token, human interactive login). It stores one immutable operation per request, binds the designated approver, and serves the decision page. Consumers call `request_approval` / `get_approval_status` and execute only from the frozen operation. The relay is not a consumer today.
 
@@ -51,7 +51,8 @@ protocol/        Frames, JSON Schema, fixtures, tools.json
 
 ## Model
 
-- **Device**: the unit of authentication and connection. The Worker derives the device id from the credential: `ws:<client id>[:<host>]` for a daemon, or a Cloudflare device id from the Access identity. A device cannot claim another device id in a frame.
+- **Host**: the process that hosts a device: the daemon process or the server process. The router does not see the host.
+- **Device**: the unit of authentication and connection. The Worker derives the device id from the credential: `ws:<client id>[:<host>]` for a device hosted by a daemon, or a Cloudflare device id from the Access identity. A device cannot claim another device id in a frame.
 - **Agent**: lives on exactly one device, which declares it. Its address is `<device_id>/<agent_id>`.
 - **Delivery port**: the device's own mechanism for handing a message to its Agent, such as a bot chat or an email. The router never sees the port; it only stores messages and notifies the device.
 - **Delivery** is storing the message in the recipient's inbox, inside `send_message`. There is no queue and no retry state on the router.
