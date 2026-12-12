@@ -1,0 +1,152 @@
+# Devices
+
+The relay contract is device-neutral. A **Device** is the unit of
+authentication and connection. An **Agent** is declared by exactly one device
+and is addressed as `<device_id>/<agent_id>`. The router stores messages and
+sends `notify`; each device decides how to deliver a message through its own
+port. The contract and the generic model are in [`../README.md`](../README.md)
+and [`../protocol/README.md`](../protocol/README.md).
+
+This page describes the concrete devices in this repository. A new device
+implements the same contract; it does not add a new router operation.
+
+## At a glance
+
+| Device | Device id | Mount | Agent ids | Delivery port | Read operation |
+|---|---|---|---|---|---|
+| Daemon (Orca) | `ws:<client id>[:<host>]` | `/device/ws` | Orca bot ids | `orca orchestration send` | `acknowledge` |
+| Muse | `cf:remote-mcp` | `/muse/mcp` | `muse` | Gmail email | `mark_read` |
+| Duet | `cf:duet` | `/duet/mcp` | `duet` | none; shared MCP tools | `acknowledge` / `mark_read` |
+| Dots | `cf:dots:<subject hash>` | `/dots/mcp` | `dots` | MCP events | `acknowledge` / `mark_read` |
+
+`Read operation` is what the device uses. The Agent's own tool surface may be
+smaller; see the next table.
+
+## Tool surfaces
+
+`protocol/tools.json` is the operation set. The mount exposes the subset the
+device allows; `tools/list` is authoritative.
+
+| Operation | Daemon (Orca) | Muse | Duet | Dots |
+|---|---|---|---|---|
+| `list_agents`, `send_message`, `get_device_tools`, `call_device_tool` | yes | yes | yes | yes |
+| `list_messages`, `get_message` | no; the daemon reads internally | no | yes | yes |
+| `acknowledge`, `mark_read` | yes | no | yes | yes |
+| `begin_transfer`, `transfer_status`, `complete_transfer`, `abort_transfer` | yes | yes | yes | yes |
+| `allocate_handoff`, `get_handoff_status` | conditional | conditional | conditional | conditional |
+
+The daemon hides `list_messages` and `get_message` from bots because it owns
+message retrieval and attachment download. Muse hides the message-read
+operations because its device marks delivered messages read itself. Duet and
+Dots have no `allowedOps` filter and expose the shared tools.
+
+## Daemon (Orca)
+
+One `relayd` per computer. It authenticates to `GET /device/ws` with an Access
+Service Token, derives the device id from the credential, and declares the Orca
+bots it can reach as Agents.
+
+- **Inbox**: the daemon reads unread messages for a bot with `list_messages`
+  and acknowledges after handing them over. The bot's Local MCP does not expose
+  `list_messages` or `get_message`.
+- **Delivery**: each message is sent with `orca orchestration send`. The send is
+  keyed by `--retry-request` (message id and bot), so an unknown outcome is
+  replayed by Orca instead of delivered twice. A pass stops at the first message
+  it cannot hand over; the next `notify` or reconnect resumes.
+- **Attachments**: before delivery, the daemon downloads and verifies the
+  chunks, then saves the file and names it in the Orca mail. The hand-over waits
+  for the upload to complete or close. A transfer that closes without completing
+  is delivered with a note that the attachment is unavailable.
+- **Local MCP**: `http://127.0.0.1:8765/t/<agent token>/mcp` by default. The
+  token names the calling bot. The listener is loopback only; a sandbox VM
+  reaches it through `host.docker.internal` or `relayd mcp-stdio`. See
+  [`daemon/README.md`](../daemon/README.md).
+
+### How a message reaches an Orca bot
+
+1. A sender calls `send_message` with `to` set to a bot's address. The router
+   stores it and sends `notify` to the daemon.
+2. The daemon runs one pass for that bot: it reads unread messages in order and
+   downloads their attachments.
+3. The daemon hands each message to the bot with `orca orchestration send`, then
+   acknowledges it.
+4. The bot answers by calling `send_message` through its Local MCP URL. The
+   daemon relays the call as that bot.
+
+### Sandbox VMs reaching the Local MCP server
+
+A bot inside a sandbox VM calls the Local MCP server through
+`host.docker.internal`, or through `relayd mcp-stdio` inside the VM when its
+executor names the VM's relayd (Orca refuses a plain-http URL that is not on
+localhost). The sbx proxy forwards that name to the host's `localhost`, so the
+server stays on `127.0.0.1` and is not exposed to the network.
+
+- The sbx network policy must allow the MCP port on the host, for example
+  `sbx policy allow network localhost:8765`. The default policy blocks
+  localhost.
+- Measured from inside the `orca.sbx` VM on the Linux host (read-only checks):
+  `host.docker.internal` resolves to `fe80::1`, and
+  `http://host.docker.internal:18653/` reaches a host service and returns its
+  HTTP answer. The raw gateway address `172.17.0.0` is not routable (the proxy
+  returns 502 "no route to host"), so the name must be used.
+
+### Orca mail boundary
+
+The relay's header comes first. The sender's text follows between two boundary
+lines derived from the message id, so a sender cannot write a line that passes
+for the relay's header.
+
+## Muse
+
+Muse is a `RemoteMcpDevice` Durable Object. A client reaches it at `/muse/mcp`
+behind its own Access application (owner login). Its Agent is `muse`, addressed
+as `cf:remote-mcp/muse`.
+
+- **Inbox**: the device scans unread messages on `notify`. The Agent's MCP does
+  not expose `list_messages` or `get_message`.
+- **Delivery**: one email per message through the device's mail port. The
+  subject and body are framed so the sender's text cannot pass for the relay's
+  metadata. The device calls `mark_read` after the mail is accepted.
+- **Attachments**: completed attachments up to 10 MiB each and 15 MiB total are
+  fetched and attached to the email. Larger, unfinished, or failed transfers are
+  named by `transfer_id`; the Agent can call `transfer_status` later.
+- **Tool surface**: no `list_messages`, `get_message`, `acknowledge`, or
+  `mark_read`; transfers and the shared directory/device tools remain.
+
+### How a message reaches Muse
+
+1. A sender calls `send_message` with `to` set to `cf:remote-mcp/muse`. The
+   router stores it and notifies the `RemoteMcpDevice`.
+2. The device scans its unread inbox on notify, builds one email per message,
+   and fetches the message's completed attachments.
+3. The device sends the email through its mail port.
+4. After the mail is accepted, the device calls `mark_read` for that message. An
+   attachment that was not included remains fetchable by its `transfer_id`
+   until the transfer closes or the message is acknowledged.
+
+## Duet
+
+Duet is a `RemoteMcpDevice` Durable Object at `/duet/mcp`, with Agent `duet`
+at `cf:duet/duet`. Its runtime adds no behavior: no delivery port, no unread
+scan, no device-specific tools. It exposes the shared MCP tools.
+
+## Dots
+
+Dots is a `RemoteMcpDevice` Durable Object at `/dots/mcp`. Its device id is
+`cf:dots:<subject hash>` and its Agent is `dots`. It has an event stream and an
+unread scan: `onNotify` reads unread messages into the event queue, and its alarm
+keeps the scan and delivery moving. It exposes the shared MCP tools. The egress
+configuration and callback checks are in
+[`../server/README.md`](../server/README.md).
+
+## Device-specific security
+
+- The daemon's Local MCP token is a label between bots on one computer, not
+  isolation between them. It listens on loopback only.
+- Each MCP device route has its own Access application and audience. The
+  `RemoteMcpDevice` trusts the Agent named in the path; the policy must admit
+  only the owner.
+- The Orca mail and the Muse email both separate relay metadata from sender
+  text. A sender cannot write a line that passes for the relay's own header.
+- Agent Auth is not called by the relay today. The human-decision guarantee is
+  described in [`../README.md`](../README.md).
