@@ -2,7 +2,7 @@
  * What a device mounted on the MCP transport may do.
  *
  * The host owns the transport, the Agent registry and the router link. A device
- * owns its own behaviour: reply scope, events, notification handling and the
+ * owns its own behaviour: the tools it exposes, the email port, events and the
  * stored-message hook. The host never branches on a device name.
  */
 
@@ -26,6 +26,8 @@ export interface DeviceContext {
 
 export interface DeviceRuntime {
   readonly descriptor: DeviceDescriptor;
+  /** The router operations this device exposes to its MCP client. Absent = all. */
+  readonly allowedOps?: readonly string[];
   /** Extra MCP tools this device adds (beyond tools.json and handoff). */
   tools(subject: string | undefined): readonly ToolDefinition[];
   /** Return a result to intercept the call before it reaches the router. */
@@ -34,8 +36,6 @@ export interface DeviceRuntime {
   readonly events?: (method: string, params: Record<string, unknown>, id: JsonRpcId) => Promise<JsonRpcResponse>;
   /** A router notify hint for one of this device's Agents. */
   onNotify?(agentId: string): void;
-  /** The router asks for a get_message augmentation. */
-  onGetMessage?(id: string): Promise<Response>;
   /** Called after each MCP request, e.g. to arm a periodic scan. */
   onRequest?(): Promise<void>;
   /** Called at the start of each alarm (wake the Agent, scan). */

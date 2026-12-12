@@ -42,7 +42,7 @@ src/
       store.ts          The SQL implementation of StorePort (relay_* tables)
       transfers.ts      Attachment transfer implementation
   devices/              Device implementations (what the router sees as a device)
-    muse/               Muse device: descriptor, reply scope, Gmail delivery for each message, runtime
+    muse/               Muse device: descriptor, reply scope, Gmail delivery of each message body, runtime
     duet/               Duet device: descriptor and empty runtime
     dots/               Dots device: events, unread scan, alarm, runtime
     registry.ts         Device descriptors, runtimeFor(name, owner, ctx)

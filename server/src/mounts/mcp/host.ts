@@ -58,10 +58,6 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS mcp_device (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, owner TEXT NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS muse_requests (
-    id TEXT PRIMARY KEY, number TEXT NOT NULL, occurred TEXT NOT NULL,
-    gmail INTEGER DEFAULT 0, retrieved INTEGER DEFAULT 0
-  )`,
   `CREATE TABLE IF NOT EXISTS muse_notices (
     id TEXT PRIMARY KEY, occurred TEXT NOT NULL, gmail INTEGER DEFAULT 0
   )`,
@@ -101,10 +97,6 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   // ------------------------------------------------------------------- MCP
 
   override async fetch(request: Request): Promise<Response> {
-    if (request.method === "GET" && request.url.startsWith("https://device.internal/on-get-message/msg_")) {
-      const id = new URL(request.url).pathname.split("/").pop()!;
-      return this.runtime?.onGetMessage?.(id) ?? new Response(null, { status: 404 });
-    }
     const agentId = request.headers.get(MCP_AGENT_HEADER) ?? "";
     if (!isAgentId(agentId) || request.method !== "POST") {
       return json({ error: { code: "bad_request", message: "POST /<device>/mcp through the Worker." } }, 400);
@@ -135,8 +127,14 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     const subject = request.headers.get(MCP_SUBJECT_HEADER);
     const response = await handleJsonRpc(parsed.message, {
       tools: [
-        ...TOOLS,
-        ...(handoff && subject && SUBJECT.test(subject) ? HANDOFF_TOOLS : []),
+        ...(this.runtime?.allowedOps
+          ? TOOLS.filter((definition) => this.runtime!.allowedOps!.includes(definition.name))
+          : TOOLS),
+        ...(handoff && subject && SUBJECT.test(subject)
+          ? (this.runtime?.allowedOps
+            ? HANDOFF_TOOLS.filter((definition) => this.runtime!.allowedOps!.includes(definition.name))
+            : HANDOFF_TOOLS)
+          : []),
         ...(this.runtime?.tools(subject ?? undefined) ?? []),
       ],
       callTool: async (tool, args) => {

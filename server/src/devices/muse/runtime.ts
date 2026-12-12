@@ -1,13 +1,14 @@
 /**
- * The Muse device runtime: the reply scope, the retrieved mark and the Gmail
- * notice. Everything Muse-specific is here; the host only calls the interface.
+ * The Muse device runtime: the email port.
+ *
+ * The device reads its Agent's inbox on notify and delivers each message through
+ * its port (email): the exact subject and body, framed by a random boundary. It
+ * marks the message read after the email is accepted. Attachments stay in Relay
+ * and are fetched over MCP.
  */
 
-import { errorToolResult } from "../../adapters/mcp/relay.js";
+import { buildMuseMessageNotice, museMail } from "./index.js";
 import type { DeviceContext, DeviceRuntime } from "../../mounts/mcp/device.js";
-import { ROUTER_NAME } from "../../router/client.js";
-import { buildMuseMessageNotice, buildMuseNotice, MUSE_UNREAD_PROTOCOL, museMail, unreadRequestNumber } from "./index.js";
-import { replyKeyId, scopedReply } from "./reply.js";
 
 export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
   let scanning: Promise<void> | undefined;
@@ -37,15 +38,18 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       if (result.isError || !Array.isArray(result.structured.messages)) return;
       for (const message of result.structured.messages) {
         if (typeof message?.message_id !== "string" || typeof message.created_at !== "string" ||
-            typeof message.body !== "string" || typeof message.from !== "string") continue;
-        const request = message.from === ctx.env.MUSE_UNREAD_SENDER
-          ? unreadRequestNumber(message.body) : undefined;
-        const delivered = request
-          ? await notifyStored(message.message_id, message.created_at, request)
-          : await notifyMessage(message.message_id, message.created_at);
+            typeof message.body !== "string" || typeof message.from !== "string" || typeof message.to !== "string") continue;
+        const delivered = await notifyMessage({
+          message_id: message.message_id,
+          created_at: message.created_at,
+          subject: typeof message.subject === "string" ? message.subject : undefined,
+          body: message.body,
+          from: message.from,
+          to: message.to,
+        });
         if (delivered) {
-          // The device delivered the message by email; mark this message read as
-          // the daemon does after handing one to its bot.
+          // The device delivered the message through its port; mark it read as
+          // the daemon does after handing a message to its bot.
           await ctx.call("muse", "mark_read", { message_id: message.message_id });
         }
       }
@@ -53,60 +57,44 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     } while (cursor);
   }
 
-  /** True when the request has been delivered by email (now or earlier). */
-  async function notifyStored(id: string, createdAt: string, number: string): Promise<boolean> {
+  /** True when this message has been delivered by email (now or earlier). */
+  async function notifyMessage(message: {
+    message_id: string;
+    created_at: string;
+    subject: string | undefined;
+    body: string;
+    from: string;
+    to: string;
+  }): Promise<boolean> {
     const cutoff = new Date(Date.now() - ctx.settings().retentionSeconds * 1000).toISOString();
-    if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt)) ||
-        typeof number !== "string" || number.length !== 16 || !/^[0-9a-f]+$/.test(number)) {
-      return false;
-    }
+    if (!/^msg_[0-9a-f]{12}$/.test(message.message_id) || !Number.isFinite(Date.parse(message.created_at))) return false;
+    if (message.created_at < cutoff) return false;
     const mail = museMail(ctx.env);
-    if (createdAt < cutoff || !mail || !ctx.env.MUSE_UNREAD_SENDER) return false;
-    ctx.sql.exec("DELETE FROM muse_requests WHERE occurred < ?", cutoff);
+    const fromAddress = ctx.env.MUSE_NOTICE_FROM;
+    const toAddress = ctx.env.MUSE_NOTICE_TO;
+    if (!mail || !fromAddress || !toAddress) return false;
+
+    ctx.sql.exec("DELETE FROM muse_notices WHERE occurred < ?", cutoff);
     const claim = ctx.sql.exec(
-      "INSERT OR IGNORE INTO muse_requests (id, number, occurred) VALUES (?, ?, ?)",
-      id,
-      number,
-      createdAt,
+      "INSERT OR IGNORE INTO muse_notices (id, occurred) VALUES (?, ?)",
+      message.message_id,
+      message.created_at,
     );
     if (!claim.rowsWritten) {
-      const existing = ctx.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_requests WHERE id=?", id).toArray()[0];
+      const existing = ctx.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", message.message_id).toArray()[0];
       return existing?.gmail === 1;
     }
     try {
-      const from = ctx.env.MUSE_NOTICE_FROM;
-      const to = ctx.env.MUSE_NOTICE_TO;
-      if (!from || !to) throw new Error("MUSE_NOTICE_FROM/TO missing");
-      const raw = buildMuseNotice(id, from, to);
-      const receipt = await ctx.env.RELAY_ROUTER.get(ctx.env.RELAY_ROUTER.idFromName(ROUTER_NAME))
-        .fetch("https://router.internal/muse-converted/" + id, { method: "POST" });
-      if (!receipt.ok) throw new Error("Muse conversion receipt failed");
-      await mail(raw);
-      ctx.sql.exec("UPDATE muse_requests SET gmail=1 WHERE id=?", id);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /** True when any message has been delivered by email (now or earlier). */
-  async function notifyMessage(id: string, createdAt: string): Promise<boolean> {
-    const cutoff = new Date(Date.now() - ctx.settings().retentionSeconds * 1000).toISOString();
-    if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt))) return false;
-    const mail = museMail(ctx.env);
-    if (createdAt < cutoff || !mail) return false;
-    ctx.sql.exec("DELETE FROM muse_notices WHERE occurred < ?", cutoff);
-    const claim = ctx.sql.exec("INSERT OR IGNORE INTO muse_notices (id, occurred) VALUES (?, ?)", id, createdAt);
-    if (!claim.rowsWritten) {
-      const existing = ctx.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", id).toArray()[0];
-      return existing?.gmail === 1;
-    }
-    try {
-      const from = ctx.env.MUSE_NOTICE_FROM;
-      const to = ctx.env.MUSE_NOTICE_TO;
-      if (!from || !to) throw new Error("MUSE_NOTICE_FROM/TO missing");
-      await mail(buildMuseMessageNotice(id, from, to));
-      ctx.sql.exec("UPDATE muse_notices SET gmail=1 WHERE id=?", id);
+      await mail(buildMuseMessageNotice({
+        id: message.message_id,
+        from: message.from,
+        to: message.to,
+        ...(message.subject === undefined ? {} : { subject: message.subject }),
+        body: message.body,
+        fromAddress,
+        toAddress,
+      }));
+      ctx.sql.exec("UPDATE muse_notices SET gmail=1 WHERE id=?", message.message_id);
       return true;
     } catch {
       return false;
@@ -120,33 +108,28 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       agentId: "muse",
       info: () => ({ name: "Muse", platform: "cloudflare-workers", version: "" }),
     },
+    allowedOps: [
+      "list_agents",
+      "send_message",
+      "get_message",
+      "get_device_tools",
+      "call_device_tool",
+      "begin_transfer",
+      "transfer_status",
+      "complete_transfer",
+      "abort_transfer",
+      "allocate_handoff",
+      "get_handoff_status",
+    ],
     tools: () => [],
-    async beforeCall(agentId, tool, args) {
-      if (agentId !== "muse" || tool !== "send_message") return;
-      const keyId = replyKeyId(args.idempotency_key);
-      const replyId = typeof args.reply_to === "string" ? args.reply_to : "";
-      const request = ctx.sql.exec<{ id: string; number: string }>(
-        "SELECT id, number FROM muse_requests WHERE id=? OR id=?",
-        replyId,
-        keyId,
-      ).toArray()[0];
-      const decision = scopedReply(args, request, keyId, ctx.env.MUSE_UNREAD_SENDER);
-      return decision.ok
-        ? undefined
-        : errorToolResult({ code: "unread_reply_scope", message: decision.message ?? "Invalid reply.", status: 403 });
+    async beforeCall() {
+      return;
     },
-    afterCall(agentId, tool, args, result) {
-      if (agentId === "muse" && tool === "get_message" && !result.isError && typeof args.message_id === "string") {
-        ctx.sql.exec("UPDATE muse_requests SET retrieved=1 WHERE id=?", args.message_id);
-      }
+    afterCall() {
+      // No post-call state.
     },
     onNotify(agentId) {
       if (agentId === "muse") ctx.waitUntil(scan());
-    },
-    async onGetMessage(id) {
-      if (name !== "remote-mcp") return new Response(null, { status: 404 });
-      const delivery = ctx.sql.exec("SELECT gmail, retrieved FROM muse_requests WHERE id=?", id).toArray()[0];
-      return Response.json({ router: MUSE_UNREAD_PROTOCOL, device: delivery ?? null });
     },
   };
 }

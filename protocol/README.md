@@ -14,7 +14,7 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 - **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and reads its inbox with `agent_call`.
 - **Agent**: a sender and recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
 - **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. A stored message is `delivered`, and `read` once the recipient's read position reaches it.
-- **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; an MCP device leaves the inbox to its client or delivers it (the Muse profile emails every unread message and marks it read).
+- **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; an MCP device leaves the inbox to its client or delivers it (the Muse profile emails every unread message (subject and body) and marks it read).
 
 ## Version
 
@@ -116,7 +116,7 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 - **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and reads its inbox with `agent_call`.
 - **Agent**: a sender and recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
 - **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. A stored message is `delivered`, and `read` once the recipient's read position reaches it.
-- **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; an MCP device leaves the inbox to its client or delivers it (the Muse profile emails every unread message and marks it read).
+- **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; an MCP device leaves the inbox to its client or delivers it (the Muse profile emails every unread message (subject and body) and marks it read).
 
 ## Version
 
