@@ -5,7 +5,7 @@
 // the recovery: the environment is sanitised, `--on` is learned and retried
 // once, a timeout gives up — and nothing loops.
 
-package host
+package device
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host/fake"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device/fake"
 )
 
 const failureTestBot = fake.DeveloperBotID

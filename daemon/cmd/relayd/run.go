@@ -13,11 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device"
+	"github.com/takezoh/agent-relay/daemon/internal/host"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host"
 	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 	"github.com/takezoh/agent-relay/daemon/internal/transport"
 )
@@ -89,7 +90,7 @@ func runCommand(args []string) error {
 
 	// Without a targets file the daemon drives this computer's Orca. With one,
 	// each bot is sent through the executor whose Orca holds it directly.
-	var port host.OrcaPort = cli
+	var port device.OrcaPort = cli
 	ensureOne := func(ctx context.Context, bot orca.Bot, urlFor func(host string) string) error {
 		return cli.EnsureTool(ctx, bot.Name, urlFor(localmcp.LoopbackHost))
 	}
@@ -153,29 +154,37 @@ func runCommand(args []string) error {
 	}
 	logf("thread chats: %d thread(s) in %s", chats.Len(), chatsPath)
 
-	var delivery host.DeliveryPort = host.OrcaDelivery{Orca: port}
+	var delivery device.DeliveryPort = device.OrcaDelivery{Orca: port}
 	if *dryRun {
 		delivery = dryRunDelivery{cli: cli}
 	}
 
-	logf("connecting as host %q (the relay keys this daemon by it)", cfg.HostName)
-	return host.Run(ctx, host.Options{
+	orcaDevice, err := device.New(device.Options{
 		Resolver:      agents.New(port.BotList, cfg.SnapshotTTL),
 		Declare:       registrar.Declare,
 		Delivery:      delivery,
 		ToolName:      normalizedToolName(cfg.ToolName),
 		Chats:         chats,
 		StateDir:      cfg.StateDir,
-		URL:           cfg.WorkerURL,
-		Headers:       dialHeaders(cfg),
 		DeviceName:    cfg.DeviceName,
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 		DaemonVersion: Version,
-		Heartbeat:     cfg.Heartbeat,
-		BaseDelay:     cfg.ReconnectBase,
-		MaxDelay:      cfg.ReconnectMax,
 		Log:           logf,
-		Transport:     host.DialTransport{Dial: transport.DefaultDialer},
+	})
+	if err != nil {
+		return err
+	}
+
+	logf("connecting as host %q (the relay keys this daemon by it)", cfg.HostName)
+	return host.Run(ctx, host.Options{
+		URL:       cfg.WorkerURL,
+		Headers:   dialHeaders(cfg),
+		Heartbeat: cfg.Heartbeat,
+		BaseDelay: cfg.ReconnectBase,
+		MaxDelay:  cfg.ReconnectMax,
+		Log:       logf,
+		Transport: host.DialTransport{Dial: transport.DefaultDialer},
+		Device:    orcaDevice,
 		OnCaller: func(caller *host.Caller) {
 			mcpServer.SetCaller(func(ctx context.Context, agentID, op string, args json.RawMessage) (json.RawMessage, error) {
 				return caller.Call(ctx, agentID, op, args)
@@ -190,13 +199,13 @@ type dryRunDelivery struct {
 	cli *orca.OrcaCliAdapter
 }
 
-func (d dryRunDelivery) Deliver(_ context.Context, in host.Delivery) (host.Receipt, error) {
+func (d dryRunDelivery) Deliver(_ context.Context, in device.Delivery) (device.Receipt, error) {
 	args, err := d.cli.SendArgs(orca.SendRequest{BotUUID: in.BotID, Subject: in.Subject, Body: in.Body, IdempotencyKey: in.IdempotencyKey, Chat: in.Chat})
 	if err != nil {
-		return host.Receipt{}, err
+		return device.Receipt{}, err
 	}
 	logf("[dry-run] orca %s", strings.Join(args, " "))
-	return host.Receipt{}, errors.New("dry-run: nothing was sent")
+	return device.Receipt{}, errors.New("dry-run: nothing was sent")
 }
 
 // dialHeaders is what the WebSocket handshake carries: the Service Token, and the

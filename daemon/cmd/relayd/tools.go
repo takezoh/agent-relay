@@ -5,10 +5,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/contract"
 )
 
 // toolRegistrar decides which bots the daemon declares as Agents, and makes

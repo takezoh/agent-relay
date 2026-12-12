@@ -1,4 +1,4 @@
-package host
+package device
 
 import (
 	"context"
@@ -7,8 +7,37 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
 
-// ErrNoDeliveryPort is a loop without a way to send.
+// ErrNoDeliveryPort is a device without a way to send.
 var ErrNoDeliveryPort = errors.New("relay: no delivery port configured")
+
+// Delivery is one message for one bot, as the relay knows it.
+type Delivery struct {
+	IdempotencyKey string
+	BotID          string
+	Subject        string
+	Body           string
+	Chat           string
+}
+
+// Receipt is the sending side's id for a delivered message and the chat it
+// landed in, when the sending side said so.
+type Receipt struct {
+	Ref    string
+	ChatID string
+}
+
+// DeliveryPort sends one message to one bot.
+type DeliveryPort interface {
+	Deliver(ctx context.Context, d Delivery) (Receipt, error)
+}
+
+// OrcaPort is the Orca CLI surface the device needs.
+type OrcaPort interface {
+	// BotList is `orca bot list --json`.
+	BotList(ctx context.Context) ([]orca.Bot, error)
+	// SendDetailed is `orca orchestration send` plus the outcome classification.
+	SendDetailed(ctx context.Context, req orca.SendRequest) (orca.SendResult, error)
+}
 
 // OrcaDelivery is the DeliveryPort the daemon uses: one Delivery becomes one
 // `orca orchestration send`, keyed by the delivery's idempotency key

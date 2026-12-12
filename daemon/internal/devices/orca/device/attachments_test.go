@@ -1,4 +1,4 @@
-package host
+package device
 
 import (
 	"context"
@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/handoff"
-	"github.com/takezoh/agent-relay/daemon/internal/contract"
 )
 
 type attachmentCall func(context.Context, string, string, any) (json.RawMessage, error)

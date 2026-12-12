@@ -44,6 +44,7 @@ server/src/
   shared/        Identity and settings helpers
 daemon/internal/
   contract/      The Go side of the device contract
+  host/          The generic device host loop
   transport/     The WSS connection
   devices/       Device implementations
 protocol/        Frames, JSON Schema, fixtures, tools.json

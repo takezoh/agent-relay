@@ -12,12 +12,13 @@ device containers, not devices themselves:
 |---|---|
 | Contract (Agents on Device) | `protocol/`, `server/src/contract/`, `daemon/internal/contract/` |
 | Router (the center) | `server/src/router/` |
-| Devices | `server/src/devices/{muse,duet,dots}` (TS), `daemon/internal/devices/orca/` (Go) |
+| Devices | `server/src/devices/{muse,duet,dots}` (TS), `daemon/internal/devices/orca/device/` (Go) |
 | Device mounts | `server/src/mounts/mcp/` (`/<device>/mcp`) |
+| Device host (daemon) | `daemon/internal/host/` |
 | Adapters (external systems) | `server/src/adapters/`, `daemon/internal/devices/orca` (Orca CLI) |
 | Surfaces (not on the device contract) | `server/src/surfaces/handoff/`, `server/src/surfaces/transfers/` |
 | Edge (Worker entry, auth, settings) | `server/src/edge/` |
-| Daemon host | `daemon/cmd/relayd/` |
+| Daemon command | `daemon/cmd/relayd/` |
 
 `agent-auth` is a separate repository and service; the relay does not host
 approvals.

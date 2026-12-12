@@ -23,13 +23,11 @@ implements the same contract; it does not add a new router operation.
 `Read operation` is what the device uses. The Agent's own tool surface may be
 smaller; see the next table.
 
-The daemon host currently runs the Orca device only; the server host selects a
-device runtime per `/<device>/mcp` route. The router sees only the Device.
-
-The daemon host is currently Orca-specific: `cmd/relayd` wires the Orca device
-directly and its configuration has Orca flags. The server host is generic over
-device runtimes. Making the daemon host generic is a code change, not a
-documentation change.
+The daemon host is generic (`internal/host`): it owns the WSS loop, Agent-call
+matching and notify dispatch. The current binary composes the Orca device
+(`internal/devices/orca/device`); Orca-specific configuration, inventory and
+doctor commands remain in `cmd/relayd`. The server host selects a device runtime
+per `/<device>/mcp` route. The router sees only the Device.
 
 ## Hosts
 

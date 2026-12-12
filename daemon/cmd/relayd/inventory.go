@@ -11,8 +11,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
 
 // inventoryCommand prints the bots Orca knows about, using the same adapter

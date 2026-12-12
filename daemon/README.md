@@ -10,7 +10,6 @@ Run one `relayd` process per computer. It is the container for the Orca device (
 
 ```text
 go.mod at repository root   github.com/takezoh/agent-relay, Go 1.26
-internal/devices/orca/      The Orca device: CLI binding, Agent inventory, hand-over rules, host loop
 protocol/                   The contract, embedded for Go (version, tools.json)
 daemon/
   cmd/relayd/main.go        Subcommands: run / inventory / doctor / mcp-stdio / version
@@ -22,7 +21,8 @@ daemon/
   cmd/relayd/mcpstdio.go    mcp-stdio: a bot's stdio MCP relayed to its Local MCP endpoint
   internal/config/          Reads and validates configuration. Secret values stay out of output.
   internal/transport/       Long-running WebSocket client with reconnection and heartbeats
-  internal/devices/orca/host/       The loop: hello, notify, agent_call / agent_result, hand-over worker, ports
+  internal/host/            The generic device host: WSS loop, Agent-call matching, notify dispatch
+  internal/devices/orca/    The Orca device: CLI binding, Agent inventory, hand-over rules, delivery
   internal/devices/orca/handoff/    Pure hand-over rules: the in-order pass, the notify queue, the Orca mail format
   internal/threadchat/      Which bot chat each relay thread runs in: pure table, retention, file store
   internal/localmcp/        Streamable HTTP MCP server on loopback, one token per bot

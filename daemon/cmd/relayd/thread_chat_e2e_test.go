@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device/fake"
 	"github.com/takezoh/agent-relay/daemon/internal/fleet"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host/fake"
 	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 )
 

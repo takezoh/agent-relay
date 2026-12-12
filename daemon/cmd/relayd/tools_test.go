@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/host/fake"
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device/fake"
+	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
 )
 
 const qaBotID = "00000000-0000-4000-8000-000000000002"

@@ -1,21 +1,22 @@
-package host
+package device
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/handoff"
+	"github.com/takezoh/agent-relay/daemon/internal/host"
 	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
-	"github.com/takezoh/agent-relay/daemon/internal/contract"
 )
 
 // RouterInbox is handoff.Inbox over the router: the daemon reads and
 // acknowledges an Agent's inbox with the same operations a bot would call.
 type RouterInbox struct {
-	Caller *Caller
+	Caller *host.Caller
 }
 
 // Unread implements handoff.Inbox.
