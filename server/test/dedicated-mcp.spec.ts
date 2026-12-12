@@ -97,7 +97,7 @@ it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppress
     await vi.waitFor(() => expect(notices).toHaveLength(1));
     const id = (sent.message as { message_id: string }).message_id;
     expect(notices[0]).toBe([
-      "From: <owner-email>", "To: <muse-address>", "Subject: Agent Relay has unread mail", "",
+      "From: owner@example.test", "To: muse@example.test", "Subject: Agent Relay has unread mail", "",
       "Issuer: Agent Relay Muse Device (authorized Gmail sender).",
       "Relay request source: ToolSmith, verified by Agent Relay.",
       `Authorized request: ${id}. Scope: read this request, count unread inbox messages, and reply once to its sender in its Relay thread.`,
@@ -177,12 +177,12 @@ it.each(["accepted", "ambiguous"])("retrieves the Muse notice by ID and suppress
     expect((await tool("/muse/mcp", "get_message", {message_id: priorId})).message.read).toBe(true);
     const encode = globalThis.btoa.bind(globalThis);
     const broken = vi.spyOn(globalThis, "btoa").mockImplementation(value => {
-      if (value.startsWith("From: <owner-email>")) throw new Error("fixture MIME conversion failed");
+      if (value.startsWith("From: owner@example.test")) throw new Error("fixture MIME conversion failed");
       return encode(value);
     });
     const failed = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {to: MUSE, body}));
     const failedId = (failed.message as {message_id: string}).message_id;
-    await vi.waitFor(() => expect(broken.mock.calls.some(([v]) => v.startsWith("From: <owner-email>"))).toBe(true));
+    await vi.waitFor(() => expect(broken.mock.calls.some(([v]) => v.startsWith("From: owner@example.test"))).toBe(true));
     expect((await tool("/muse/mcp", "get_message", {message_id: failedId})).message.read).toBe(false);
     expect(notices).toHaveLength(2);
   } finally {

@@ -34,6 +34,8 @@ export default defineConfig({
           ACCESS_AUD_HUMAN: "test-aud-reader",
           HANDOFF_ORIGIN: "https://relay.test",
           HANDOFF_ENABLED: "true",
+          MUSE_NOTICE_FROM: "owner@example.test",
+          MUSE_NOTICE_TO: "muse@example.test",
           HANDOFF_LOCAL_AGENT: "ws:test-client-id/fixture-toolsmith",
           DOTS_ACCESS_SUBJECTS: "test-client-id,dots-other,recipient-subject",
           DOTS_CALLBACK_HOSTS: "callbacks.example.com",

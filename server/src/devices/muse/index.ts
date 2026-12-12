@@ -6,10 +6,10 @@ export function unreadRequestNumber(body: string): string | undefined {
   return match?.[0] === body ? match[1] : undefined;
 }
 
-export function buildMuseNotice(messageId: string): string {
+export function buildMuseNotice(messageId: string, from: string, to: string): string {
   const notice = [
-    "From: <owner-email>",
-    "To: <muse-address>",
+    `From: ${from}`,
+    `To: ${to}`,
     "Subject: Agent Relay has unread mail",
     "",
     "Issuer: Agent Relay Muse Device (authorized Gmail sender).",

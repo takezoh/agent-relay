@@ -27,7 +27,10 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       );
       if (claim.rowsWritten) {
         try {
-          const raw = buildMuseNotice(id);
+          const from = ctx.env.MUSE_NOTICE_FROM;
+          const to = ctx.env.MUSE_NOTICE_TO;
+          if (!from || !to) throw new Error("MUSE_NOTICE_FROM/TO missing");
+          const raw = buildMuseNotice(id, from, to);
           const receipt = await ctx.env.RELAY_ROUTER.get(ctx.env.RELAY_ROUTER.idFromName(ROUTER_NAME))
             .fetch("https://router.internal/muse-converted/" + id, { method: "POST" });
           if (!receipt.ok) throw new Error("Muse conversion receipt failed");

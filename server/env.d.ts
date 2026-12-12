@@ -36,6 +36,9 @@ interface RelayEnv {
   readonly DOTS_EGRESS_URL?: string;
   readonly DOTS_EGRESS_TOKEN?: string;
   readonly MUSE_UNREAD_SENDER?: string;
+  /** The From/To lines of the Muse notice; configured per deployment. */
+  readonly MUSE_NOTICE_FROM?: string;
+  readonly MUSE_NOTICE_TO?: string;
   readonly MUSE_GMAIL_CLIENT_ID?: string;
   readonly MUSE_GMAIL_CLIENT_SECRET?: string;
   readonly MUSE_GMAIL_REFRESH_TOKEN?: string;

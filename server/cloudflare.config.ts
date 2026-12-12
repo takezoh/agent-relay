@@ -4,6 +4,7 @@ import { bindings, defineConfig, exports as workerExports } from "cf/config";
 import { isAgentId } from "./src/contract/agent.ts";
 
 const worker = "agent-relay";
+const deploy = loadDeployConfig("relay.json");
 
 export default defineConfig(({ mode, isPreview }) => {
   const handoffsEnabled = (mode === "handoffs" || mode === "handoffs-toolsmith") && !isPreview;
@@ -16,7 +17,7 @@ export default defineConfig(({ mode, isPreview }) => {
       compatibilityDate: "2026-08-22",
       workersDev: false,
       previewUrls: false,
-      domains: ["<relay-host>", "<relay-host>"],
+      domains: deploy.domains,
       exports: {
         MessageRouter: workerExports.durableObject({ storage: "sqlite" }),
         RemoteMcpDevice: workerExports.durableObject({ storage: "sqlite" }),
@@ -30,8 +31,10 @@ export default defineConfig(({ mode, isPreview }) => {
         REMOTE_MCP: bindings.durableObject({ worker, exportName: "RemoteMcpDevice" }),
         HANDOFFS: bindings.durableObject({ worker, exportName: "Handoff" }),
         RELAY_BLOBS: bindings.r2({ name: "agent-relay-attachments" }),
-        RELAY_PUBLIC_ORIGIN: bindings.text("https://<relay-host>"),
+        RELAY_PUBLIC_ORIGIN: bindings.text(deploy.publicOrigin),
         HANDOFF_BUCKET: bindings.r2({ name: "agent-relay-handoffs" }),
+        MUSE_NOTICE_FROM: bindings.text(deploy.museNoticeFrom),
+        MUSE_NOTICE_TO: bindings.text(deploy.museNoticeTo),
         MUSE_GMAIL_CLIENT_ID: bindings.secret(),
         MUSE_GMAIL_CLIENT_SECRET: bindings.secret(),
         MUSE_GMAIL_REFRESH_TOKEN: bindings.secret(),
@@ -54,7 +57,7 @@ export default defineConfig(({ mode, isPreview }) => {
         ...(handoffsEnabled ? { HANDOFF_ENABLED: bindings.text("true") } : {}),
         ...(toolSmith ? toolSmithHandoffBindings() : {}),
         ...(mode === "handoffs-toolsmith" && !isPreview ? {
-          MUSE_UNREAD_SENDER: bindings.text("<device-address>"),
+          MUSE_UNREAD_SENDER: bindings.text(deploy.museUnreadSender),
         } : {}),
       },
     },
@@ -83,8 +86,24 @@ function toolSmithHumanBindings() {
   }
   return {
     ACCESS_AUD_HUMAN: bindings.text(config.audience),
-    HANDOFF_ORIGIN: bindings.text("https://<relay-host>"),
+    HANDOFF_ORIGIN: bindings.text(deploy.handoffOrigin),
   };
+}
+
+interface DeployConfig {
+  domains: string[];
+  publicOrigin: string;
+  handoffOrigin: string;
+  museUnreadSender: string;
+  museNoticeFrom: string;
+  museNoticeTo: string;
+}
+
+/** Deployment values stay out of the repository; this file is local to the operator. */
+function loadDeployConfig(file: string): DeployConfig {
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) throw new Error("Deployment requires LOCALAPPDATA (the local deploy config)");
+  return JSON.parse(readFileSync(join(localAppData, "AgentRelay", "deploy", file), "utf8")) as DeployConfig;
 }
 
 function loadToolSmithConfig(file: string) {

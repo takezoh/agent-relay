@@ -29,7 +29,8 @@ export async function authorize(client, openBrowser, endpoints = google, report 
   const url = new URL(endpoints.authorize);
   url.search = new URLSearchParams({
     client_id: client.client_id, redirect_uri: redirect, response_type: "code", scope,
-    login_hint: "<owner-email>", access_type: "offline", prompt: "consent", state,
+    ...(process.env.MUSE_GMAIL_LOGIN_HINT ? { login_hint: process.env.MUSE_GMAIL_LOGIN_HINT } : {}),
+    access_type: "offline", prompt: "consent", state,
     code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"),
   });
   const completion = Promise.withResolvers();

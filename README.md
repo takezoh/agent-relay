@@ -122,12 +122,14 @@ A bot inside a sandbox VM calls the Local MCP server through `host.docker.intern
 
 ## Deployment status
 
-Protocol v2 is live on `<relay-host>` (Worker `agent-relay`, version `0.3.0`,
-version id `<version-id>`, deployed 2026-12-11). The generic
-`/mcp/<agent>` route is retired; a client uses `/<device>/mcp`. The `DeviceApproval`
-Durable Object was retired with a tombstone when approvals moved to
-[Agent Auth](https://github.com/takezoh/agent-auth), which runs at
-`https://<approval-host>` (version `<version-id>`).
+Protocol v2 is live. The relay and [Agent Auth](https://github.com/takezoh/agent-auth)
+are deployed from their repositories with the `cf` tool. The generic
+`/mcp/<agent>` route is retired; a client uses `/<device>/mcp`. The old approval
+Durable Object was retired with a tombstone when approvals moved to Agent Auth.
+
+Hostnames, audiences, service-token client ids, account ids and version ids are
+kept in the operator's local deploy configuration, not in this repository. See
+`docs/operations/deploy-cloudflare-muse.md`.
 
 Deploy from `server/` with the `cf` deployment tool:
 
