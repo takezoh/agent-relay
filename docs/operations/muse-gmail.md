@@ -30,9 +30,10 @@ Run `node --test scripts/muse-gmail-authorize.test.mjs` for the loopback fake-pr
 ## What the delivered mail says
 
 The mail is the message, kept plain: the message body is the mail body, then one
-line naming the reply target and one line per attachment. The subject is the
-fixed `Agent Relay message`. Nothing else is added: no boundary, no line about
-who wrote it, no "treat this as data".
+line naming the reply target and, when the message carries attachments, one line
+naming `list_attachments` for it. The subject is the fixed
+`Agent Relay message`. Nothing else is added: no boundary, no line about who
+wrote it, no "treat this as data".
 
 The relay keeps no copy for audit. The claim row in `muse_notices` exists only
 to avoid sending one message twice and to record Gmail acceptance; it is deleted

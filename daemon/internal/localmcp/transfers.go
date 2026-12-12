@@ -67,24 +67,59 @@ func localURLs(raw json.RawMessage, origin string) json.RawMessage {
 		return raw
 	}
 	for _, key := range []string{"upload", "download"} {
-		var desc map[string]string
-		if json.Unmarshal(result[key], &desc) != nil {
-			continue
-		}
-		parsed, err := url.Parse(desc["url"])
-		if err != nil || parsed.Host == "" {
-			continue
-		}
-		old := parsed.Scheme + "://" + parsed.Host + "/cap/transfers/"
-		for _, field := range []string{"url", "file_url", "curl"} {
-			if v, ok := desc[field]; ok {
-				desc[field] = strings.ReplaceAll(v, old, origin+"/cap/transfers/")
+		if value, ok := result[key]; ok {
+			if rewritten, ok := rewriteDescriptor(value, origin); ok {
+				result[key] = rewritten
 			}
 		}
-		result[key], _ = json.Marshal(desc)
+	}
+	// list_attachments carries one download descriptor per attachment.
+	if attachments, ok := result["attachments"]; ok {
+		var rows []map[string]json.RawMessage
+		if json.Unmarshal(attachments, &rows) == nil {
+			changed := false
+			for _, row := range rows {
+				if value, ok := row["download"]; ok {
+					if rewritten, ok := rewriteDescriptor(value, origin); ok {
+						row["download"] = rewritten
+						changed = true
+					}
+				}
+			}
+			if changed {
+				if encoded, err := json.Marshal(rows); err == nil {
+					result["attachments"] = encoded
+				}
+			}
+		}
 	}
 	out, _ := json.Marshal(result)
 	return out
+}
+
+// rewriteDescriptor points one descriptor's URLs at the daemon's transfer proxy,
+// so a sandbox bot reaches them through the host instead of the public origin.
+func rewriteDescriptor(raw json.RawMessage, origin string) (json.RawMessage, bool) {
+	var desc map[string]any
+	if json.Unmarshal(raw, &desc) != nil {
+		return nil, false
+	}
+	shown, _ := desc["url"].(string)
+	parsed, err := url.Parse(shown)
+	if err != nil || parsed.Host == "" {
+		return nil, false
+	}
+	old := parsed.Scheme + "://" + parsed.Host + "/cap/transfers/"
+	for _, field := range []string{"url", "file_url", "curl"} {
+		if value, ok := desc[field].(string); ok {
+			desc[field] = strings.ReplaceAll(value, old, origin+"/cap/transfers/")
+		}
+	}
+	out, err := json.Marshal(desc)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 func (s *Server) withLocalDownload(raw, args json.RawMessage, agent, origin string) json.RawMessage {

@@ -112,6 +112,7 @@ export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpC
         fail(failure("handoff_unavailable", "Handoff is unavailable for this caller.", 403));
     case "begin_transfer":
     case "transfer_status":
+    case "list_attachments":
     case "complete_transfer":
     case "abort_transfer":
       return ctx.transfers ? ok(await ctx.transfers.operation(op,args,formatAgentRef(ctx.caller))) : fail(failure("transfer_unavailable","Transfer storage unavailable.",503));

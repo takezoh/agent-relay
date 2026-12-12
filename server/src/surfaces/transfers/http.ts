@@ -15,10 +15,20 @@ export async function transferHttp(
     return new Response(null, { status: 405 });
   const router = env.RELAY_ROUTER.get(env.RELAY_ROUTER.idFromName(ROUTER_NAME));
   const headers = new Headers({ "x-direction": upload ? "upload" : "download" });
+  // A downloader that only speaks HTTP asks for the chunk manifest instead of bytes.
+  const manifest = !upload && index === undefined &&
+    new Headers(request.headers).get("accept")?.includes("application/json") === true;
+  if (manifest) headers.set("x-manifest", "1");
   const auth = request.headers.get("Authorization");
   if (auth) headers.set("Authorization", auth);
   const plan = await router.fetch(request.url, { headers });
   if (!plan.ok) return plan;
+  if (manifest) {
+    return new Response(plan.body, {
+      status: 200,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
+  }
   if (upload) {
     const { size } = await plan.json<{ size: number }>();
     const length = request.headers.get("Content-Length");

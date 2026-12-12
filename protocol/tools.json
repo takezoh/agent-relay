@@ -251,7 +251,7 @@
   {
     "name": "transfer_status",
     "title": "Transfer status",
-    "description": "The chunks a transfer already holds and fresh upload credentials, or with message_id the attachments of that message and how to download each one. Download attachments before acknowledging their message.",
+    "description": "The chunks a transfer already holds and fresh upload credentials. chunks_present lists the indexes the relay holds and chunks_missing the ones still to upload; wait_seconds waits for a change, including the arrival of a chunk. Pass message_id instead of transfer_id to get the same list as list_attachments. Download attachments before acknowledging their message.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -268,6 +268,23 @@
         }
       },
       "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_attachments",
+    "title": "List attachments",
+    "description": "The attachments one message carries, in the order they were attached: transfer_id, name, mime, size, state, chunk_size, chunk_count and how many chunks the relay already holds. An attachment that is uploading or complete also carries a download descriptor: its url_template takes {index} and its capability covers every chunk of that transfer, so several chunks can be fetched in parallel. A chunk that has not arrived answers chunk_not_ready; fetch the present ones and ask again. file_url is present only when the whole file can be read.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id"
+      ],
       "additionalProperties": false
     }
   },

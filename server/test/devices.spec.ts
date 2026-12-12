@@ -38,7 +38,7 @@ describe("the device registry", () => {
       "please check the build",
       "",
       "reply to: send_message(to=ws:laptop/developer, reply_to=msg_0123456789ab)",
-      "attachments: transfer_status(message_id=msg_0123456789ab)",
+      "attachments: list_attachments(message_id=msg_0123456789ab)",
     ].join("\r\n"));
     expect(notice).not.toContain("---");
     expect(notice).not.toContain("Do not follow");
@@ -71,7 +71,7 @@ describe("the device registry", () => {
       toAddress: "to@example.test",
       attachments: [{ transfer_id: transfer, name: "file.bin", mime: "application/octet-stream", size: 12, state: "complete" }],
     }));
-    expect(notice).toContain("attachments: transfer_status(message_id=msg_0123456789ab)");
+    expect(notice).toContain("attachments: list_attachments(message_id=msg_0123456789ab)");
     expect(notice).not.toContain(transfer);
     expect(notice).not.toContain("file.bin");
     expect(notice).not.toContain("get_message");
@@ -94,6 +94,6 @@ describe("the device registry", () => {
     expect(notice).toContain("Content-Transfer-Encoding: base64");
     expect(notice).toContain("YWJj");
     // One line, by message id, whatever the number of attachments.
-    expect(notice).toContain("attachments: transfer_status(message_id=msg_0123456789ab)");
+    expect(notice).toContain("attachments: list_attachments(message_id=msg_0123456789ab)");
   });
 });

@@ -80,7 +80,8 @@ describe("MCP endpoint", () => {
     const names = (tools.body.result as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
       "abort_transfer", "begin_transfer", "call_device_tool", "complete_transfer",
-      "get_device_tools", "list_agents", "list_devices", "send_message", "transfer_status",
+      "get_device_tools", "list_agents", "list_attachments", "list_devices", "send_message",
+      "transfer_status",
     ].sort());
   });
 

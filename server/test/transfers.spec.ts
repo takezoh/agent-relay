@@ -69,7 +69,8 @@ it("sends an uploading transfer, resumes it, streams parallel chunks and removes
       (await request(resumed.upload as Descriptor, 2, { method: "PUT", body: new Uint8Array([42]) })).status,
     ).toBe(201);
     okResult(await device.call(owner, "complete_transfer", id));
-    const range = await request(download, null, { headers: { range: "bytes=" + (2 * size - 2) + "-" } });
+    const finished = okResult(await device.call(recipient, "transfer_status", id)).download as Descriptor;
+    const range = await request(finished, null, { headers: { range: "bytes=" + (2 * size - 2) + "-" } });
     expect(range.status).toBe(206);
     expect([...new Uint8Array(await range.arrayBuffer())]).toEqual([23, 23, 42]);
     const get = okResult(await device.call(recipient, "get_message", { message_id }));
@@ -97,6 +98,84 @@ it.each(["abort", "expire"])("cleans orphaned chunks on %s", async (reason) => {
       });
     await runDurableObjectAlarm(routerStub());
     expect((await env.RELAY_BLOBS.list()).objects).toHaveLength(0);
+  } finally {
+    device.close();
+    await device.closed;
+  }
+});
+
+it("lists a message's attachments, offers chunks before completion, and answers an HTTP manifest", async () => {
+  const device = await connectDevice();
+  try {
+    await sayHello(device);
+    const begin = okResult(
+      await device.call(owner, "begin_transfer", { name: "doc.bin", size: size * 2, chunk_size: size }),
+    );
+    const id = { transfer_id: begin.transfer_id };
+    const upload = begin.upload as Descriptor;
+    const send = okResult(
+      await device.call(owner, "send_message", {
+        to: deviceIdFor() + "/" + recipient,
+        body: "doc",
+        attachments: [begin.transfer_id],
+      }),
+    );
+    const message = (send.message as { message_id: string }).message_id;
+
+    expect((await request(upload, 0, { method: "PUT", body: new Uint8Array(size) })).status).toBe(201);
+
+    // One transfer: the present and missing indexes, and a chunk template only.
+    const early = okResult(await device.call(recipient, "transfer_status", id));
+    expect(early).toMatchObject({ state: "uploading", chunks_present: [0], chunks_missing: [1] });
+    const earlyDownload = early.download as Record<string, unknown>;
+    expect(earlyDownload).toMatchObject({ complete: false });
+    expect(earlyDownload).not.toHaveProperty("file_url");
+
+    // The message form lists the same attachment from the message side.
+    const listed = okResult(await device.call(recipient, "list_attachments", { message_id: message }));
+    const attachments = listed.attachments as Array<Record<string, unknown>>;
+    expect(attachments).toMatchObject([
+      {
+        transfer_id: begin.transfer_id,
+        state: "uploading",
+        chunk_size: size,
+        chunk_count: 2,
+        chunks_present_count: 1,
+      },
+    ]);
+    expect(attachments[0]!.download).not.toHaveProperty("file_url");
+    // The older name still answers for a client that has not moved yet.
+    expect(okResult(await device.call(recipient, "transfer_status", { message_id: message })).attachments).toMatchObject([
+      { transfer_id: begin.transfer_id },
+    ]);
+
+    // A downloader that speaks only HTTP reads availability instead of bytes.
+    const path = "/cap/transfers/" + begin.transfer_id;
+    const manifest = await fetchAs(
+      path,
+      {
+        headers: {
+          Authorization: "Bearer " + String(earlyDownload.capability),
+          accept: "application/json",
+        },
+      },
+      {},
+    );
+    expect(manifest.status).toBe(200);
+    expect(await manifest.json()).toMatchObject({
+      state: "uploading",
+      chunk_size: size,
+      chunk_count: 2,
+      chunks_present: [0],
+    });
+    expect((await fetchAs(path, { headers: { accept: "application/json" } }, {})).status).toBe(401);
+
+    expect((await request(upload, 1, { method: "PUT", body: new Uint8Array(size) })).status).toBe(201);
+    okResult(await device.call(owner, "complete_transfer", id));
+    const final = okResult(await device.call(recipient, "list_attachments", { message_id: message }));
+    const attachment = (final.attachments as Array<{ download: Record<string, unknown> }>)[0]!;
+    expect(attachment.download).toMatchObject({ complete: true });
+    expect(attachment.download).toHaveProperty("file_url");
   } finally {
     device.close();
     await device.closed;

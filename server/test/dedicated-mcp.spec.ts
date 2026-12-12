@@ -71,7 +71,7 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     expect(listed).not.toContain("list_messages");
     expect(listed).not.toContain("acknowledge");
     expect(listed).toEqual(expect.arrayContaining([
-      "send_message", "begin_transfer", "transfer_status", "complete_transfer", "abort_transfer",
+      "send_message", "begin_transfer", "transfer_status", "list_attachments", "complete_transfer", "abort_transfer",
     ]));
 
     const first = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
@@ -167,9 +167,9 @@ it("attaches a message's file to the Muse email and marks it read", async () => 
     expect(notice).toContain("multipart/mixed");
     expect(notice).toContain('filename="hello.txt"');
     expect(notice).toContain("aGVsbG8=");
-    expect(notice).toContain(`attachments: transfer_status(message_id=${id})`);
+    expect(notice).toContain(`attachments: list_attachments(message_id=${id})`);
     // The mail names one call; it lists every attachment of the message.
-    const listed = okResult(await laptop.call(BOT_DEVELOPER, "transfer_status", { message_id: id }));
+    const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_attachments", { message_id: id }));
     expect((listed.attachments as { transfer_id: string; state: string }[]).map((a) => [a.transfer_id, a.state]))
       .toEqual([[begin.transfer_id, "complete"]]);
     await vi.waitFor(async () => expect(await runInDurableObject(muse, (_instance, state) =>

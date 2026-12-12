@@ -54,7 +54,7 @@ to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
 | `list_agents`, `list_devices`, `send_message`, `get_device_tools`, `call_device_tool` | yes | yes | yes | yes |
 | `list_messages`, `get_message` | no; the Orca device reads internally | no | yes | yes |
 | `acknowledge`, `mark_read` | yes | no | yes | yes |
-| `begin_transfer`, `transfer_status`, `complete_transfer`, `abort_transfer` | yes | yes | yes | yes |
+| `begin_transfer`, `transfer_status`, `list_attachments`, `complete_transfer`, `abort_transfer` | yes | yes | yes | yes |
 | `allocate_handoff`, `get_handoff_status` | conditional | conditional | conditional | conditional |
 
 The Orca device hides `list_messages` and `get_message` from bots because it
@@ -126,16 +126,18 @@ as `cf:remote-mcp/muse`.
 - **Inbox**: the device scans unread messages on `notify`. The Agent's MCP does
   not expose `list_messages` or `get_message`.
 - **Delivery**: one email per message through the device's mail port. The body
-  is the mail body, then one line naming the reply target and one line per
-  attachment. Nothing else is added. The device calls `mark_read` after the mail
-  is accepted.
+  is the mail body, then one line naming the reply target and, when there are
+  attachments, one line naming `list_attachments` for the message. Nothing else
+  is added. The device calls `mark_read` after the mail is accepted.
 - **No relay copy**: the delivered mail in the mailbox is the record; the claim
   row only prevents a second send.
 - **Attachments**: completed attachments up to 10 MiB each and 15 MiB total are
   fetched and attached to the email. Larger, unfinished, or failed transfers are
-  named by `transfer_id`; the Agent can call `transfer_status` later.
+  named by `transfer_id`; the Agent lists them with `list_attachments` and
+  fetches the chunks it needs, in parallel, with the returned descriptor.
 - **Tool surface**: no `list_messages`, `get_message`, `acknowledge`, or
-  `mark_read`; transfers and the shared directory/device tools remain.
+  `mark_read`; `list_attachments`, transfers and the shared directory/device
+  tools remain.
 
 ### How a message reaches Muse
 

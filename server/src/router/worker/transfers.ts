@@ -167,9 +167,12 @@ export class Transfers {
     const file = new URL("/cap/transfers/" + t.id, this.env.RELAY_PUBLIC_ORIGIN).href;
     const url = file + "/chunks/{index}";
     const flag = mode === "upload" ? "-T part" : "-o part";
+    const complete = t.state === "complete";
     return {
       url,
-      ...(mode === "download" ? { file_url: file } : {}),
+      // A whole-file read only exists once every chunk is present; until then
+      // the descriptor is the chunk template alone.
+      ...(mode === "download" ? { complete, ...(complete ? { file_url: file } : {}) } : {}),
       capability,
       capability_expires_at: new Date(expiresAt).toISOString(),
       curl: "curl -fsS " + flag + ' -H "Authorization: Bearer $CAP" "' + url.replace("{index}", "0") + '"',
@@ -208,31 +211,10 @@ export class Transfers {
         upload: await this.descriptor(this.load(id), agent, "upload"),
       };
     }
-    if (op === "transfer_status" && args.message_id !== undefined && args.transfer_id === undefined) {
-      if (typeof args.message_id !== "string" || !/^msg_[0-9a-f]+$/i.test(args.message_id))
-        throw new TransferError("invalid_message_id", 400);
-      // The attachments one message carries, in the order they were attached.
-      const rows = this.sql
-        .exec<Transfer>(
-          "SELECT * FROM transfers WHERE message_id=? AND (recipient=? OR owner=?) ORDER BY rowid",
-          args.message_id,
-          agent,
-          agent,
-        )
-        .toArray();
-      return {
-        message_id: args.message_id,
-        attachments: await Promise.all(
-          rows.map(async (row) => ({
-            transfer_id: row.id,
-            name: row.name,
-            mime: row.mime,
-            size: row.size,
-            state: row.state,
-            ...(row.state === "complete" ? { download: await this.descriptor(row, agent, "download") } : {}),
-          })),
-        ),
-      };
+    if (op === "list_attachments" ||
+        (op === "transfer_status" && args.message_id !== undefined && args.transfer_id === undefined)) {
+      // `transfer_status` with a message id is the older name of this list.
+      return await this.listAttachments(args, agent);
     }
     let t = this.load(args.transfer_id);
     if (op === "transfer_status") {
@@ -245,6 +227,7 @@ export class Transfers {
         t = this.load(t.id);
       }
       const chunks_done = this.indices(t.id);
+      const present = new Set(chunks_done);
       return {
         transfer_id: t.id,
         name: t.name,
@@ -256,7 +239,9 @@ export class Transfers {
         state: t.state,
         message_id: t.message_id,
         upload_deadline: new Date(t.deadline).toISOString(),
+        chunks_present: chunks_done,
         chunks_done,
+        chunks_missing: Array.from({ length: t.chunk_count }, (_, i) => i).filter((i) => !present.has(i)),
         chunk_sha256: Object.fromEntries(
           this.sql
             .exec<Chunk>("SELECT idx,sha256 FROM transfer_chunks WHERE transfer_id=?", t.id)
@@ -266,7 +251,7 @@ export class Transfers {
         ...(agent === t.owner && t.state === "uploading"
           ? { upload: await this.descriptor(t, agent, "upload") }
           : {}),
-        ...(t.state === "complete" || (t.state === "uploading" && chunks_done.length)
+        ...(t.state === "complete" || t.state === "uploading"
           ? { download: await this.descriptor(t, agent, "download") }
           : {}),
       };
@@ -284,6 +269,38 @@ export class Transfers {
     this.sql.exec("UPDATE transfers SET state='complete' WHERE id=?", t.id);
     this.wake(t.id);
     return { state: "complete" };
+  }
+  /** The attachments one message carries, in the order they were attached. */
+  private async listAttachments(args: Record<string, unknown>, agent: string) {
+    if (typeof args.message_id !== "string" || !/^msg_[0-9a-f]+$/i.test(args.message_id))
+      throw new TransferError("invalid_message_id", 400);
+    const rows = this.sql
+      .exec<Transfer>(
+        "SELECT * FROM transfers WHERE message_id=? AND (recipient=? OR owner=?) ORDER BY rowid",
+        args.message_id,
+        agent,
+        agent,
+      )
+      .toArray();
+    return {
+      message_id: args.message_id,
+      attachments: await Promise.all(
+        rows.map(async (row) => ({
+          transfer_id: row.id,
+          name: row.name,
+          mime: row.mime,
+          size: row.size,
+          state: row.state,
+          chunk_size: row.chunk_size,
+          chunk_count: row.chunk_count,
+          chunks_present_count:
+            row.state === "aborted" || row.state === "deleted" ? 0 : this.indices(row.id).length,
+          ...(row.state === "complete" || row.state === "uploading"
+            ? { download: await this.descriptor(row, agent, "download") }
+            : {}),
+        })),
+      ),
+    };
   }
   private indices(id: string) {
     return this.sql
@@ -343,6 +360,15 @@ export class Transfers {
     );
     const t = this.load(id);
     this.authorize(t, grant.agent, mode);
+    // Availability without bytes, for a downloader that only speaks HTTP.
+    if (request.headers.get("x-manifest") === "1" && index === null) {
+      return Response.json({
+        state: t.state,
+        chunk_size: t.chunk_size,
+        chunk_count: t.chunk_count,
+        chunks_present: this.indices(id),
+      });
+    }
     const size = index === null ? t.size : chunkLength(t, index);
     if (mode === "upload" && index !== null) {
       const key = request.headers.get("x-object-key");

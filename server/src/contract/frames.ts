@@ -31,6 +31,7 @@ export const AGENT_OPS = [
   "call_device_tool",
   "begin_transfer",
   "transfer_status",
+  "list_attachments",
   "complete_transfer",
   "abort_transfer",
   "allocate_handoff",

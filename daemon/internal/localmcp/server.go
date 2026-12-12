@@ -195,7 +195,7 @@ func (s *Server) relay(ctx context.Context, agentID, op string, args json.RawMes
 		}
 		return errorResult(&contract.CallError{Code: "relay_unavailable", Message: err.Error(), Status: 503})
 	}
-	if op == "begin_transfer" || op == "transfer_status" {
+	if op == "begin_transfer" || op == "transfer_status" || op == "list_attachments" {
 		origin, _ := ctx.Value(transferOriginKey{}).(string)
 		result = localURLs(result, origin)
 		if op == "transfer_status" {

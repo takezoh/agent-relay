@@ -94,7 +94,7 @@ export function buildMuseMessageNotice(input: {
     "",
     `reply to: send_message(to=${input.from}, reply_to=${input.id})`,
     ...(input.attachments?.length
-      ? [`attachments: transfer_status(message_id=${input.id})`]
+      ? [`attachments: list_attachments(message_id=${input.id})`]
       : []),
   ].join("\r\n");
 

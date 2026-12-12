@@ -18,18 +18,22 @@ From `server/`, run `npm test` for the Worker and R2 integration suite, and `npm
 
 ## Using attachments
 
-Call `begin_transfer` with the name and byte count. Split the file at the returned chunk size. Set `CAP` from `upload.capability` and substitute the zero-based index in the returned URL. For each chunk:
+Call `begin_transfer` with the name and byte count. Split the file at the returned chunk size. Set `CAP` from `upload.capability` and substitute the zero-based index in `upload.url`. The same capability covers every chunk, so the chunks go up in parallel:
 
 ```sh
 curl -fsS -T part.0000 -H "Authorization: Bearer $CAP" "$CHUNK_URL"
 ```
 
-Pass the transfer ID in the array `attachments` on `send_message`. The recipient can fetch completed chunks while the upload continues. On interruption, call `transfer_status` and resume at the missing indices. Call `complete_transfer` after all PUTs succeed. A complete file supports a single HTTP byte range and curl download resume.
+The upload is chunk by chunk and each chunk is independent: a chunk that did not arrive is simply sent again, and re-sending an index replaces its bytes. After a pause, `transfer_status` returns `chunks_present` and `chunks_missing`; resume at the missing indexes and call `complete_transfer` once none is left.
+
+Pass the transfer ID in the array `attachments` on `send_message`. Downloads are chunk by chunk too and do not wait for the upload to finish: the recipient asks `list_attachments` (or `transfer_status` for one transfer) for `chunks_present` and fetches those chunks in parallel from the `download` descriptor. A chunk that has not arrived answers `chunk_not_ready` 409, so it is fetched on a later pass. An interrupted chunk or whole-file transfer resumes with `curl -C -`. A whole-file GET and `download.file_url` exist only once every chunk is present (`download.complete`); the chunk template works throughout.
+
+A downloader that speaks only HTTP asks for the manifest instead of bytes: `GET /cap/transfers/<id>` with `Accept: application/json` and the download capability returns `{state, chunk_size, chunk_count, chunks_present}` even while the upload runs.
 
 ```sh
 curl -fS -C - -o received.bin -H "Authorization: Bearer $CAP" "$FILE_URL"
 ```
 
-Fetch attachments before advancing the recipient's read position. relayd downloads and verifies the chunks before Orca delivery and names the saved file. A sandbox agent can call Local MCP `transfer_status` and use the returned `local_download.file_url` with `Authorization: Bearer <local_download.capability>`; this copy expires seven days after the message was created. The Muse device fetches small completed attachments and puts them in the email; larger, unfinished, or failed ones are named by transfer id, and the agent can call `transfer_status` for a download URL and capability. A device that does not fetch an attachment delivers the message with its transfer id instead.
+Fetch attachments before advancing the recipient's read position. relayd downloads and verifies the chunks before Orca delivery and names the saved file. A sandbox agent can call Local MCP `transfer_status` and use the returned `local_download.file_url` with `Authorization: Bearer <local_download.capability>`; this copy expires seven days after the message was created. The Muse device fetches small completed attachments and puts them in the email; larger, unfinished, or failed ones are named by `list_attachments`, which returns the descriptor for the chunks. A device that does not fetch an attachment delivers the message with its transfer id instead.
 
 Object keys include an upload attempt ID. This lets two simultaneous PUTs to one index publish exactly the bytes whose hash is recorded, and prevents a late upload from recreating a readable chunk after deletion. Cleanup removes replaced objects and closed transfers. The lifecycle rule catches interrupted writes with no database reference.
