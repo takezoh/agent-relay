@@ -81,6 +81,7 @@ Agents: `{agent_id, name, description?, paused?}`, at most 500 per list. A malfo
 | `list_messages` | optional `box` (`inbox` default, `sent`), `unread_only`, `conversation`, `cursor`, `limit` | `messages[]`, `next_cursor` |
 | `get_message` | `message_id` | `message` |
 | `acknowledge` | `message_id` | `message_id`, `read: true`; moves the read position up to that message |
+| `mark_read` | `message_id` | `message_id`, `read: true`; marks only this message read, without moving the read position |
 | `get_device_tools` | `device` | `device{device_id,name,platform,connected,last_seen,reachable_until}`, `tools[]`, `updated_at`, `skipped_tools` |
 | `call_device_tool` | `device`, `tool`, optional `arguments`, `timeout_seconds`, `request_id` | `device_id`, `tool`, `result` (what the device returned) |
 
@@ -93,7 +94,7 @@ A message is `{message_id, from, to, subject, body, kind, reply_to, thread_id, s
 - `reply_to` must name a message the relay still keeps (`unknown_reply_to`, 404). Anyone may reply to any message: it is a thread reference, not a permission.
 - `idempotency_key` is unique per sending Agent. The same key with the same content replays the stored message (`idempotent_replay: true`); with different content it is `idempotency_conflict` (409). The key is checked before reachability. A key whose message is past the retention period is free again.
 - A message is visible to its sender and its recipient only. Anything else, and anything past the retention period, is `message_not_found` (404).
-- Only the recipient can `acknowledge` (`message_not_acknowledgeable`, 409 for the sender). Repeating it, or acknowledging an older message, succeeds and changes nothing.
+- Only the recipient can `acknowledge` or `mark_read` (`message_not_acknowledgeable`, 409 for the sender). Repeating it, or acknowledging an older message, succeeds and changes nothing. `mark_read` leaves earlier messages unread and does not delete attachments.
 
 ## Device tools
 
@@ -182,6 +183,7 @@ Agents: `{agent_id, name, description?, paused?}`, at most 500 per list. A malfo
 | `list_messages` | optional `box` (`inbox` default, `sent`), `unread_only`, `conversation`, `cursor`, `limit` | `messages[]`, `next_cursor` |
 | `get_message` | `message_id` | `message` |
 | `acknowledge` | `message_id` | `message_id`, `read: true`; moves the read position up to that message |
+| `mark_read` | `message_id` | `message_id`, `read: true`; marks only this message read, without moving the read position |
 | `get_device_tools` | `device` | `device{device_id,name,platform,connected,last_seen,reachable_until}`, `tools[]`, `updated_at`, `skipped_tools` |
 | `call_device_tool` | `device`, `tool`, optional `arguments`, `timeout_seconds`, `request_id` | `device_id`, `tool`, `result` (what the device returned) |
 
@@ -194,7 +196,7 @@ A message is `{message_id, from, to, subject, body, kind, reply_to, thread_id, s
 - `reply_to` must name a message the relay still keeps (`unknown_reply_to`, 404). Anyone may reply to any message: it is a thread reference, not a permission.
 - `idempotency_key` is unique per sending Agent. The same key with the same content replays the stored message (`idempotent_replay: true`); with different content it is `idempotency_conflict` (409). The key is checked before reachability. A key whose message is past the retention period is free again.
 - A message is visible to its sender and its recipient only. Anything else, and anything past the retention period, is `message_not_found` (404).
-- Only the recipient can `acknowledge` (`message_not_acknowledgeable`, 409 for the sender). Repeating it, or acknowledging an older message, succeeds and changes nothing.
+- Only the recipient can `acknowledge` or `mark_read` (`message_not_acknowledgeable`, 409 for the sender). Repeating it, or acknowledging an older message, succeeds and changes nothing. `mark_read` leaves earlier messages unread and does not delete attachments.
 
 , that `inputSchema` is an object, and the sizes: an entry at most 32 KiB, at most 100 entries and 256 KiB in total, as JSON. Every other field is kept as the device wrote it. An entry that fails is dropped and counted (`skipped_tools`); a name declared twice drops every entry with that name. The kept list is a prefix of the valid entries, so the device's order decides what fits.
 - **Declaration.** `hello` carries the whole list (none without `tools`), and `tools_snapshot` replaces it whenever it changes. The router stores it until the device leaves the directory.

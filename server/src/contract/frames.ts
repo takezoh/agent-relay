@@ -25,6 +25,7 @@ export const AGENT_OPS = [
   "list_messages",
   "get_message",
   "acknowledge",
+  "mark_read",
   "get_device_tools",
   "call_device_tool",
   "begin_transfer",

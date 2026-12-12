@@ -4,9 +4,17 @@
   "description": "device -> router. One operation on behalf of one of the device's declared Agents. The router answers with agent_result carrying the same call_id. The router does not know, and does not ask, whether the Agent itself made the call or the device made it for the Agent.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["type", "call_id", "agent_id", "op", "args"],
+  "required": [
+    "type",
+    "call_id",
+    "agent_id",
+    "op",
+    "args"
+  ],
   "properties": {
-    "type": { "const": "agent_call" },
+    "type": {
+      "const": "agent_call"
+    },
     "call_id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
@@ -17,9 +25,26 @@
       "pattern": "^[\\x21-\\x2e\\x30-\\x7e]{1,128}$"
     },
     "op": {
-      "enum": ["list_agents", "send_message", "list_messages", "get_message", "acknowledge", "get_device_tools", "call_device_tool", "begin_transfer", "transfer_status", "complete_transfer", "abort_transfer", "allocate_handoff", "get_handoff_status"],
+      "enum": [
+        "list_agents",
+        "send_message",
+        "list_messages",
+        "get_message",
+        "acknowledge",
+        "mark_read",
+        "get_device_tools",
+        "call_device_tool",
+        "begin_transfer",
+        "transfer_status",
+        "complete_transfer",
+        "abort_transfer",
+        "allocate_handoff",
+        "get_handoff_status"
+      ],
       "description": "The operation; the names and arguments are the tools in protocol/tools.json."
     },
-    "args": { "type": "object" }
+    "args": {
+      "type": "object"
+    }
   }
 }

@@ -355,6 +355,13 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       return getMessage(record.id) ?? { ...record, read: true };
     },
 
+    markRead(record) {
+      // An individual receipt, not the cumulative position: earlier messages stay
+      // unread.
+      if (record.seq !== undefined) sql.exec("INSERT OR IGNORE INTO relay_message_reads (seq) VALUES (?)", record.seq);
+      return getMessage(record.id) ?? { ...record, read: true };
+    },
+
     deleteExpired(cutoff, limit) {
       const cursor = sql.exec(
         `DELETE FROM relay_messages WHERE seq IN (

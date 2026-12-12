@@ -126,6 +126,8 @@ export async function runOp(op: AgentOp, args: Record<string, unknown>, ctx: OpC
       return getMessage(args, ctx);
     case "acknowledge":
       return acknowledge(args, ctx);
+    case "mark_read":
+      return markRead(args, ctx);
     case "get_device_tools":
       return getDeviceTools(args, ctx);
     case "call_device_tool":
@@ -358,6 +360,17 @@ function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {
   // earlier message of the inbox are read. It never moves back.
   const record = ctx.store.acknowledge(found.record);
   if (record.seq !== undefined) ctx.transfers?.read(formatAgentRef(ctx.caller),record.seq);
+  return ok({ message_id: record.id, read: record.read });
+}
+
+function markRead(args: Record<string, unknown>, ctx: OpContext): OpResult {
+  const found = loadVisible(args, ctx);
+  if (!found.ok) return fail(found);
+  const allowed = checkAcknowledge(found.record, ctx.caller);
+  if (!allowed.ok) return fail(allowed);
+  // Only this message is read. The cumulative read position is untouched, so
+  // earlier messages stay unread.
+  const record = ctx.store.markRead(found.record);
   return ok({ message_id: record.id, read: record.read });
 }
 

@@ -16,15 +16,49 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "to": { "type": "string", "description": "The recipient's address, \"<device_id>/<agent_id>\", as list_agents or a message's from returns it." },
-        "body": { "type": "string", "description": "The message text (at most 64 KiB)." },
-        "subject": { "type": "string", "description": "Optional short subject (at most 200 characters)." },
-        "kind": { "type": "string", "enum": ["message", "reply", "progress", "error"], "description": "message (default), reply (default when reply_to is set), progress or error." },
-        "reply_to": { "type": "string", "description": "The message_id this answers. Any message the relay still keeps; it is a thread reference, not a permission." },
-        "attachments": { "type": "array", "maxItems": 10, "uniqueItems": true, "items": { "type": "string" } },
-        "idempotency_key": { "type": "string", "description": "Optional key that makes retries safe." }
+        "to": {
+          "type": "string",
+          "description": "The recipient's address, \"<device_id>/<agent_id>\", as list_agents or a message's from returns it."
+        },
+        "body": {
+          "type": "string",
+          "description": "The message text (at most 64 KiB)."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Optional short subject (at most 200 characters)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "message",
+            "reply",
+            "progress",
+            "error"
+          ],
+          "description": "message (default), reply (default when reply_to is set), progress or error."
+        },
+        "reply_to": {
+          "type": "string",
+          "description": "The message_id this answers. Any message the relay still keeps; it is a thread reference, not a permission."
+        },
+        "attachments": {
+          "type": "array",
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "idempotency_key": {
+          "type": "string",
+          "description": "Optional key that makes retries safe."
+        }
       },
-      "required": ["to", "body"],
+      "required": [
+        "to",
+        "body"
+      ],
       "additionalProperties": false
     }
   },
@@ -35,11 +69,32 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "box": { "type": "string", "enum": ["inbox", "sent"], "description": "inbox (default) or sent." },
-        "unread_only": { "type": "boolean", "description": "Only messages not acknowledged yet (inbox only)." },
-        "conversation": { "type": "string", "description": "A message_id; lists that message's thread." },
-        "cursor": { "type": "string", "description": "next_cursor from the previous page. Opaque: do not build one." },
-        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Page size (default 20)." }
+        "box": {
+          "type": "string",
+          "enum": [
+            "inbox",
+            "sent"
+          ],
+          "description": "inbox (default) or sent."
+        },
+        "unread_only": {
+          "type": "boolean",
+          "description": "Only messages not acknowledged yet (inbox only)."
+        },
+        "conversation": {
+          "type": "string",
+          "description": "A message_id; lists that message's thread."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "next_cursor from the previous page. Opaque: do not build one."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Page size (default 20)."
+        }
       },
       "additionalProperties": false
     }
@@ -51,9 +106,14 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "message_id": { "type": "string", "description": "msg_..." }
+        "message_id": {
+          "type": "string",
+          "description": "msg_..."
+        }
       },
-      "required": ["message_id"],
+      "required": [
+        "message_id"
+      ],
       "additionalProperties": false
     }
   },
@@ -64,9 +124,32 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "message_id": { "type": "string", "description": "msg_..." }
+        "message_id": {
+          "type": "string",
+          "description": "msg_..."
+        }
       },
-      "required": ["message_id"],
+      "required": [
+        "message_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mark_read",
+    "title": "Mark one message read",
+    "description": "Marks only this message read without moving your read position. It does not acknowledge earlier messages, so unread_only still returns them. Only the recipient can mark a message read.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "description": "msg_..."
+        }
+      },
+      "required": [
+        "message_id"
+      ],
       "additionalProperties": false
     }
   },
@@ -77,9 +160,14 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "device": { "type": "string", "description": "The device_id, as list_agents returns it in device.device_id." }
+        "device": {
+          "type": "string",
+          "description": "The device_id, as list_agents returns it in device.device_id."
+        }
       },
-      "required": ["device"],
+      "required": [
+        "device"
+      ],
       "additionalProperties": false
     }
   },
@@ -90,13 +178,33 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "device": { "type": "string", "description": "The device_id, as list_agents returns it in device.device_id." },
-        "tool": { "type": "string", "description": "The tool's name, as get_device_tools returns it." },
-        "arguments": { "type": "object", "description": "The tool's arguments, matching its inputSchema (at most 64 KiB as JSON)." },
-        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 120, "description": "How long to wait for the result (default 30)." },
-        "request_id": { "type": "string", "description": "Optional id (1-128 characters) for retrying a call whose outcome is unknown." }
+        "device": {
+          "type": "string",
+          "description": "The device_id, as list_agents returns it in device.device_id."
+        },
+        "tool": {
+          "type": "string",
+          "description": "The tool's name, as get_device_tools returns it."
+        },
+        "arguments": {
+          "type": "object",
+          "description": "The tool's arguments, matching its inputSchema (at most 64 KiB as JSON)."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "description": "How long to wait for the result (default 30)."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Optional id (1-128 characters) for retrying a call whose outcome is unknown."
+        }
       },
-      "required": ["device", "tool"],
+      "required": [
+        "device",
+        "tool"
+      ],
       "additionalProperties": false
     }
   },
@@ -193,9 +301,15 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "expires_in_seconds": { "type": "integer", "minimum": 1, "maximum": 604800 }
+        "expires_in_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 604800
+        }
       },
-      "required": ["expires_in_seconds"],
+      "required": [
+        "expires_in_seconds"
+      ],
       "additionalProperties": false
     }
   },
@@ -205,8 +319,15 @@
     "description": "Check whether a handoff you allocated is pending, submitted, expired, or unavailable.",
     "inputSchema": {
       "type": "object",
-      "properties": { "id": { "type": "string", "description": "ID returned by allocate_handoff." } },
-      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "ID returned by allocate_handoff."
+        }
+      },
+      "required": [
+        "id"
+      ],
       "additionalProperties": false
     }
   }

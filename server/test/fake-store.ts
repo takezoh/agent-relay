@@ -17,10 +17,13 @@ export class MemoryStore implements StorePort {
   readonly messages: MessageRecord[] = [];
   /** `<device>/<agent>` -> highest acknowledged seq. */
   readonly positions = new Map<string, number>();
+  /** Individual receipts, as relay_message_reads. */
+  readonly receipts = new Set<number>();
   private seq = 0;
 
   private isRead(message: MessageRecord): boolean {
-    return (message.seq ?? 0) <= (this.positions.get(`${message.to_device}/${message.to_agent}`) ?? 0);
+    const seq = message.seq ?? 0;
+    return seq <= (this.positions.get(`${message.to_device}/${message.to_agent}`) ?? 0) || this.receipts.has(seq);
   }
 
   private view(message: MessageRecord): MessageRecord {
@@ -156,6 +159,11 @@ export class MemoryStore implements StorePort {
   acknowledge(record: MessageRecord): MessageRecord {
     const key = `${record.to_device}/${record.to_agent}`;
     this.positions.set(key, Math.max(this.positions.get(key) ?? 0, record.seq ?? 0));
+    return this.getMessage(record.id) ?? { ...record, read: true };
+  }
+
+  markRead(record: MessageRecord): MessageRecord {
+    if (record.seq !== undefined) this.receipts.add(record.seq);
     return this.getMessage(record.id) ?? { ...record, read: true };
   }
 

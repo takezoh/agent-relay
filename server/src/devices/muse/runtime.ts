@@ -40,44 +40,51 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
             typeof message.body !== "string" || typeof message.from !== "string") continue;
         if (message.from !== ctx.env.MUSE_UNREAD_SENDER) continue;
         const number = unreadRequestNumber(message.body);
-        if (number) await notifyStored(message.message_id, message.created_at, number);
+        if (number && await notifyStored(message.message_id, message.created_at, number)) {
+          // The device delivered the request (email); it marks this message read
+          // as the daemon does after handing a message to its bot. The individual
+          // receipt leaves earlier unrelated messages unread.
+          await ctx.call("muse", "mark_read", { message_id: message.message_id });
+        }
       }
       cursor = typeof result.structured.next_cursor === "string" ? result.structured.next_cursor : null;
     } while (cursor);
   }
 
-  async function notifyStored(id: string, createdAt: string, number: string): Promise<Response> {
+  /** True when the request has been delivered by email (now or earlier). */
+  async function notifyStored(id: string, createdAt: string, number: string): Promise<boolean> {
     const cutoff = new Date(Date.now() - ctx.settings().retentionSeconds * 1000).toISOString();
     if (!/^msg_[0-9a-f]{12}$/.test(id) || !Number.isFinite(Date.parse(createdAt)) ||
         typeof number !== "string" || number.length !== 16 || !/^[0-9a-f]+$/.test(number)) {
-      return new Response(null, { status: 400 });
+      return false;
     }
     const mail = museMail(ctx.env);
-    if (createdAt >= cutoff && mail && ctx.env.MUSE_UNREAD_SENDER) {
-      ctx.sql.exec("DELETE FROM muse_requests WHERE occurred < ?", cutoff);
-      const claim = ctx.sql.exec(
-        "INSERT OR IGNORE INTO muse_requests (id, number, occurred) VALUES (?, ?, ?)",
-        id,
-        number,
-        createdAt,
-      );
-      if (claim.rowsWritten) {
-        try {
-          const from = ctx.env.MUSE_NOTICE_FROM;
-          const to = ctx.env.MUSE_NOTICE_TO;
-          if (!from || !to) throw new Error("MUSE_NOTICE_FROM/TO missing");
-          const raw = buildMuseNotice(id, from, to);
-          const receipt = await ctx.env.RELAY_ROUTER.get(ctx.env.RELAY_ROUTER.idFromName(ROUTER_NAME))
-            .fetch("https://router.internal/muse-converted/" + id, { method: "POST" });
-          if (!receipt.ok) throw new Error("Muse conversion receipt failed");
-          await mail(raw);
-          ctx.sql.exec("UPDATE muse_requests SET gmail=1 WHERE id=?", id);
-        } catch {
-          return new Response(null, { status: 502 });
-        }
-      }
+    if (createdAt < cutoff || !mail || !ctx.env.MUSE_UNREAD_SENDER) return false;
+    ctx.sql.exec("DELETE FROM muse_requests WHERE occurred < ?", cutoff);
+    const claim = ctx.sql.exec(
+      "INSERT OR IGNORE INTO muse_requests (id, number, occurred) VALUES (?, ?, ?)",
+      id,
+      number,
+      createdAt,
+    );
+    if (!claim.rowsWritten) {
+      const existing = ctx.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_requests WHERE id=?", id).toArray()[0];
+      return existing?.gmail === 1;
     }
-    return new Response(null, { status: 204 });
+    try {
+      const from = ctx.env.MUSE_NOTICE_FROM;
+      const to = ctx.env.MUSE_NOTICE_TO;
+      if (!from || !to) throw new Error("MUSE_NOTICE_FROM/TO missing");
+      const raw = buildMuseNotice(id, from, to);
+      const receipt = await ctx.env.RELAY_ROUTER.get(ctx.env.RELAY_ROUTER.idFromName(ROUTER_NAME))
+        .fetch("https://router.internal/muse-converted/" + id, { method: "POST" });
+      if (!receipt.ok) throw new Error("Muse conversion receipt failed");
+      await mail(raw);
+      ctx.sql.exec("UPDATE muse_requests SET gmail=1 WHERE id=?", id);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   return {

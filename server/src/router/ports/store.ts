@@ -88,6 +88,8 @@ export interface StorePort {
    * as now stored.
    */
   acknowledge(record: MessageRecord): MessageRecord;
+  /** Mark only this message read; the read position does not move. */
+  markRead(record: MessageRecord): MessageRecord;
   /** Delete up to `limit` messages created before `cutoff`; returns how many. */
   deleteExpired(cutoff: string, limit: number): number;
 }
