@@ -90,7 +90,9 @@ func TestToolsListServesProtocolTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names = append(names, tool.Name)
 	}
-	want := slices.DeleteFunc(protocol.ToolNames(), protocol.IsHandoffTool)
+	want := slices.DeleteFunc(protocol.ToolNames(), func(name string) bool {
+		return protocol.IsHandoffTool(name) || name == "list_messages" || name == "get_message"
+	})
 	slices.Sort(names)
 	slices.Sort(want)
 	if !slices.Equal(names, want) {

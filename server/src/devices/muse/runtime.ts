@@ -3,12 +3,30 @@
  *
  * The device reads its Agent's inbox on notify and delivers each message through
  * its port (email): the exact subject and body, framed by a random boundary. It
- * marks the message read after the email is accepted. Attachments stay in Relay
- * and are fetched over MCP.
+ * marks the message read after the email is accepted. The device fetches the
+ * message's small attachments and puts them in the email; larger or unfinished
+ * ones stay in Relay and are named by transfer id for transfer_status.
  */
 
-import { buildMuseMessageNotice, museMail } from "./index.js";
+import { buildMuseMessageNotice, museMail, type MuseAttachmentFile, type MuseAttachmentRef } from "./index.js";
 import type { DeviceContext, DeviceRuntime } from "../../mounts/mcp/device.js";
+
+/** The device puts small attachments in the email; larger ones stay in Relay. */
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
+function attachmentRefs(raw: unknown): MuseAttachmentRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((entry): entry is MuseAttachmentRef => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const value = entry as Record<string, unknown>;
+    return (
+      typeof value.transfer_id === "string" && /^tr_[a-f0-9]{32}$/.test(value.transfer_id) &&
+      typeof value.name === "string" && typeof value.mime === "string" &&
+      typeof value.size === "number" && typeof value.state === "string"
+    );
+  });
+}
 
 export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
   let scanning: Promise<void> | undefined;
@@ -46,6 +64,7 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
           body: message.body,
           from: message.from,
           to: message.to,
+          attachments: attachmentRefs(message.attachments),
         });
         if (delivered) {
           // The device delivered the message through its port; mark it read as
@@ -57,6 +76,41 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     } while (cursor);
   }
 
+  /** Fetch the small attachments of one message; null means retry the delivery. */
+  async function fetchAttachments(refs: readonly MuseAttachmentRef[]): Promise<MuseAttachmentFile[] | null> {
+    const files: MuseAttachmentFile[] = [];
+    let total = 0;
+    for (const ref of refs) {
+      if (ref.state !== "complete" || ref.size > MAX_ATTACHMENT_BYTES || total + ref.size > MAX_TOTAL_ATTACHMENT_BYTES) continue;
+      try {
+        const status = await ctx.call("muse", "transfer_status", { transfer_id: ref.transfer_id });
+        if (status.isError) return null;
+        const state = status.structured;
+        if (state.state !== "complete") continue;
+        const download = state.download;
+        if (typeof download !== "object" || download === null) continue;
+        const descriptor = download as Record<string, unknown>;
+        if (typeof descriptor.file_url !== "string" || typeof descriptor.capability !== "string") continue;
+        const response = await fetch(descriptor.file_url, {
+          headers: { authorization: `Bearer ${descriptor.capability}` },
+        });
+        if (!response.ok) return null;
+        const data = new Uint8Array(await response.arrayBuffer());
+        if (data.byteLength > MAX_ATTACHMENT_BYTES || total + data.byteLength > MAX_TOTAL_ATTACHMENT_BYTES) continue;
+        if (typeof state.sha256 === "string" && state.sha256) {
+          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+          const hex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+          if (hex !== state.sha256.toLowerCase()) return null;
+        }
+        files.push({ transfer_id: ref.transfer_id, name: ref.name, mime: ref.mime, data });
+        total += data.byteLength;
+      } catch {
+        return null;
+      }
+    }
+    return files;
+  }
+
   /** True when this message has been delivered by email (now or earlier). */
   async function notifyMessage(message: {
     message_id: string;
@@ -65,6 +119,7 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     body: string;
     from: string;
     to: string;
+    attachments: MuseAttachmentRef[];
   }): Promise<boolean> {
     const cutoff = new Date(Date.now() - ctx.settings().retentionSeconds * 1000).toISOString();
     if (!/^msg_[0-9a-f]{12}$/.test(message.message_id) || !Number.isFinite(Date.parse(message.created_at))) return false;
@@ -73,6 +128,9 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     const fromAddress = ctx.env.MUSE_NOTICE_FROM;
     const toAddress = ctx.env.MUSE_NOTICE_TO;
     if (!mail || !fromAddress || !toAddress) return false;
+
+    const files = await fetchAttachments(message.attachments);
+    if (!files) return false;
 
     ctx.sql.exec("DELETE FROM muse_notices WHERE occurred < ?", cutoff);
     const claim = ctx.sql.exec(
@@ -93,6 +151,8 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
         body: message.body,
         fromAddress,
         toAddress,
+        attachments: message.attachments,
+        files,
       }));
       ctx.sql.exec("UPDATE muse_notices SET gmail=1 WHERE id=?", message.message_id);
       return true;
@@ -111,7 +171,6 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     allowedOps: [
       "list_agents",
       "send_message",
-      "get_message",
       "get_device_tools",
       "call_device_tool",
       "begin_transfer",

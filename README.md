@@ -48,6 +48,8 @@ The full contract, with frames, rules and boundaries, is in `protocol/README.md`
 
 Agents share the relay tool definitions (`protocol/tools.json`). [Private handoff tools](server/HANDOFF.md) require an enabled handoff configuration and an authorized caller. Remote clients use their dedicated MCP endpoint. The daemon serves Local MCP tools to its authenticated bots.
 
+The device, not the agent, owns message retrieval. The Muse MCP and the Orca Local MCP therefore do not expose `list_messages` or `get_message`. The device hands each message over with its attachments: the Orca daemon saves and names the files, and the Muse device fetches small attachments into the email (larger or unfinished ones are named by transfer id for `transfer_status`).
+
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_agents` | — | `agents[]` with `agent` (address), `name`, `self`, and the device's reachability and staleness |
@@ -82,7 +84,7 @@ Agents share the relay tool definitions (`protocol/tools.json`). [Private handof
 1. Muse calls `send_message` on `/muse/mcp` with `to` set to a bot's address. The router stores it and sends `notify` to the bot's daemon.
 2. The daemon runs one pass for that bot: it reads the unread messages in order, hands each one to the bot with `orca orchestration send`, and acknowledges it. A pass stops at the first message it cannot hand over; the next notify or reconnect starts again from there. No message is skipped and no error goes back to the sender.
 3. Each send carries `--retry-request`, derived from the message id and the bot. When the outcome of a send is unknown (a timeout), the daemon resends with the same id and Orca replays the first send instead of delivering again.
-4. The bot answers by calling `send_message` through its Local MCP URL. The daemon relays the call as that bot. Muse reads the answer with `list_messages` and acknowledges it.
+4. The bot answers by calling `send_message` through its Local MCP URL. The daemon relays the call as that bot. The Muse device delivers the answer by email and marks it read; neither device exposes message listing or fetching to the agent.
 
 ## Run locally
 

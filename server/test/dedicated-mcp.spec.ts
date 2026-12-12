@@ -71,7 +71,7 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     expect(listed).not.toContain("list_messages");
     expect(listed).not.toContain("acknowledge");
     expect(listed).toEqual(expect.arrayContaining([
-      "send_message", "get_message", "begin_transfer", "transfer_status", "complete_transfer", "abort_transfer",
+      "send_message", "begin_transfer", "transfer_status", "complete_transfer", "abort_transfer",
     ]));
 
     const first = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
@@ -91,11 +91,6 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     expect(secondNotice).toContain("plain body");
     expect(firstNotice).toContain("From: owner@example.test");
     expect(firstNotice).toContain("To: muse@example.test");
-
-    expect((await tool("/muse/mcp", "get_message", { message_id: firstId })).message)
-      .toMatchObject({ message_id: firstId, body: "本文 <b>& unicode 🙂", read: true });
-    expect((await tool("/muse/mcp", "get_message", { message_id: secondId })).message)
-      .toMatchObject({ message_id: secondId, read: true });
     expect(gmail).toHaveBeenCalledTimes(4);
 
     // A reconnect must not send the same notice again: the claim is in the device.
@@ -118,7 +113,9 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     const failed = okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "never mailed" }));
     const failedId = (failed.message as { message_id: string }).message_id;
     await vi.waitFor(() => expect(broken.mock.calls.some(([value]) => value.startsWith("From: owner@example.test"))).toBe(true));
-    expect((await tool("/muse/mcp", "get_message", { message_id: failedId })).message.read).toBe(false);
+    expect(await runInDurableObject(muse, (_instance, state) =>
+      state.storage.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", failedId).toArray()[0]?.gmail,
+    )).toBe(0);
     expect(notices).toHaveLength(2);
   } finally {
     laptop.close();

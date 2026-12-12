@@ -8,7 +8,6 @@
 import { env, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import toolsJson from "../../protocol/tools.json";
 import {
   BOT_DEVELOPER,
   ORIGIN,
@@ -73,12 +72,16 @@ async function withLaptop(run: (laptop: OpenedSocket) => Promise<void>): Promise
 }
 
 describe("MCP endpoint", () => {
-  it("serves initialize and the tools of protocol/tools.json on /<device>/mcp", async () => {
+  it("serves the Muse tools on /muse/mcp", async () => {
     const init = await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" });
     expect(init.status).toBe(200);
     expect(init.body.result).toMatchObject({ serverInfo: { name: "agent-relay" } });
     const tools = await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 2, method: "tools/list" });
-    expect((tools.body.result as { tools: unknown }).tools).toEqual(toolsJson.filter(tool => tool.name !== "allocate_handoff" && tool.name !== "get_handoff_status"));
+    const names = (tools.body.result as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name).sort();
+    expect(names).toEqual([
+      "abort_transfer", "begin_transfer", "call_device_tool", "complete_transfer",
+      "get_device_tools", "list_agents", "send_message", "transfer_status",
+    ].sort());
   });
 
   it("returns an agent-scoped upload URL and missing chunk indices through dedicated MCP", async () => {
@@ -109,7 +112,7 @@ describe("Muse as an agent of the Remote MCP device", () => {
     });
   });
 
-  it("sends to a daemon agent, which is notified, reads it and replies; Muse pulls the reply", async () => {
+  it("sends to a daemon agent, which is notified, reads it and replies", async () => {
     await withLaptop(async (laptop) => {
       const sent = await museTool("send_message", { to: `${LAPTOP}/${BOT_DEVELOPER}`, body: "run the tests" });
       expect(sent.isError, JSON.stringify(sent.structured)).toBe(false);
@@ -126,11 +129,6 @@ describe("Muse as an agent of the Remote MCP device", () => {
       okResult(
         await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "all green", reply_to: message.message_id }),
       );
-
-      const read = await museTool("get_message", { message_id: message.message_id });
-      expect(read.structured.message).toMatchObject({ state: "read" });
-      const replies = await museTool("list_messages", { unread_only: true });
-      expect((replies.structured.messages as Frame[]).map((m) => m.body)).toEqual(["all green"]);
     });
   });
 
@@ -158,9 +156,8 @@ describe("the 7-day rule", () => {
       );
 
       expect((await museTool("list_agents")).isError).toBe(false);
-      okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "welcome back" }));
-      const inbox = await museTool("list_messages", { unread_only: true });
-      expect((inbox.structured.messages as Frame[]).map((m) => m.body)).toEqual(["welcome back"]);
+      const welcome = okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "welcome back" }));
+      expect((welcome.message as Frame).body).toBe("welcome back");
     });
   });
 
@@ -172,7 +169,7 @@ describe("the 7-day rule", () => {
         state.storage.sql.exec(`UPDATE mcp_agents SET last_call_at = ? WHERE agent_id = 'muse'`, old);
       });
       // The call refreshes last_call_at before the alarm runs.
-      expect((await museTool("list_messages")).isError).toBe(false);
+      expect((await museTool("list_agents")).isError).toBe(false);
       await runDurableObjectAlarm(remoteMcpStub());
       okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "still here" }));
     });
