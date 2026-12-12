@@ -8,7 +8,6 @@
  */
 
 /** How long a disconnected device stays reachable (10 min). */
-export const DEFAULT_DEVICE_GRACE_SECONDS = 600;
 
 export interface PresenceFacts {
   /** Is one of the device's sockets open right now? */
@@ -65,7 +64,6 @@ export function unreachableDeviceIds(
 export type StaleReason = "never_observed" | "offline" | "ttl_exceeded" | "refresh_failed";
 
 /** How old an Agent list may be before it is reported stale (15 min). */
-export const DEFAULT_AGENTS_STALE_SECONDS = 900;
 
 /**
  * Keep a claim from the future from making a list look fresh forever: a device

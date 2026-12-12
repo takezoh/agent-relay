@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { readSettings, settingsProblems } from "../src/edge/config.js";
+import { readSettings, settingsProblems } from "../src/shared/settings.js";
 import { formatAgentRef, parseAgentRef } from "../src/contract/agent.js";
 import {
   clampObservedAt,

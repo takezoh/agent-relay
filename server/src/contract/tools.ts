@@ -10,7 +10,7 @@
  */
 
 import { isDeviceId } from "./agent.js";
-import { failure, utf8Length, type Failure } from "../router/domain/messaging.js";
+import { failure, utf8Length, type Failure } from "./failure.js";
 import type { CallError } from "./frames.js";
 
 export const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;

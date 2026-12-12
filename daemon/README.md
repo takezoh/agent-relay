@@ -67,7 +67,7 @@ By default, the CLI inherits the parent environment. With `--sanitize-orca-env`,
 
 ### Orca CLI executable
 
-Set `ORCA_BIN` or `--orca` to the Orca CLI executable. The desktop executable, such as `C:\Users\<user>\AppData\Local\Programs\orca\Orca.exe`, launches the GUI and does not return from `Orca.exe bot list`, blocking the daemon and `doctor`. Find the executable that responds to `orca --version`. Use `where orca` on Windows or `Get-Command orca` in PowerShell.
+Set `ORCA_BIN` or `--orca` to the Orca CLI executable. The desktop executable, such as `C:/Users/<user>/AppData/Local/Programs/orca/Orca.exe`, launches the GUI and does not return from `Orca.exe bot list`, blocking the daemon and `doctor`. Find the executable that responds to `orca --version`. Use `where orca` on Windows or `Get-Command orca` in PowerShell.
 
 ### Executors
 
@@ -245,14 +245,14 @@ journalctl --user -u agent-relay -f
 ```powershell
 # Example logon task. HKCU credentials require no admin privileges.
 $action  = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\agent-relay\relayd.exe" `
-  -Argument "run --token-file `"$env:APPDATA\agent-relay\token.json`" --url wss://relay.example.com/device/ws"
+  -Argument "run --token-file `"$env:APPDATA/agent-relay/token.json`" --url wss://relay.example.com/device/ws"
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
   -StartWhenAvailable
 Register-ScheduledTask -TaskName "AgentRelay" -Action $action -Trigger $trigger -Settings $settings
 ```
 
-Put secrets in `%APPDATA%\agent-relay\token.json` with a user-only ACL. A DPAPI-encrypted file would need a wrapper to decrypt it and pass `AGENT_RELAY_CLIENT_ID` and `AGENT_RELAY_CLIENT_SECRET`; the wrapper is not implemented.
+Put secrets in `${APPDATA}/agent-relay\token.json` with a user-only ACL. A DPAPI-encrypted file would need a wrapper to decrypt it and pass `AGENT_RELAY_CLIENT_ID` and `AGENT_RELAY_CLIENT_SECRET`; the wrapper is not implemented.
 
 ## Tests
 

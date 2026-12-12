@@ -56,10 +56,10 @@ async function ageDevice(deviceId: string, seconds: number): Promise<void> {
 
 describe("connection", () => {
   it("derives the device id from the credential and the host, and answers welcome", async () => {
-    const device = await connectDevice({ host: "Desktop-PJNFA6R" });
+    const device = await connectDevice({ host: "Desktop-Example" });
     try {
       const welcome = await sayHello(device, [BOT_A]);
-      expect(welcome).toEqual({ type: "welcome", protocol: 2, device_id: deviceIdFor(TEST_CLIENT_ID, "<host-label>"), agents: 1 });
+      expect(welcome).toEqual({ type: "welcome", protocol: 2, device_id: deviceIdFor(TEST_CLIENT_ID, "desktop-example"), agents: 1 });
     } finally {
       device.close();
       await device.closed;

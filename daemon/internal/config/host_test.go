@@ -17,11 +17,11 @@ func hostEnv(extra map[string]string) func(string) string {
 const testStateDir = "/tmp/relay-state-test"
 
 func TestHostNameComesFromTheEnvironmentLowerCased(t *testing.T) {
-	cfg, err := Load(Flags{URL: "wss://relay.example.com"}, hostEnv(map[string]string{EnvHostName: " DESKTOP-PJNFA6R "}))
+	cfg, err := Load(Flags{URL: "wss://relay.example.com"}, hostEnv(map[string]string{EnvHostName: " DESKTOP-EXAMPLE "}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.HostName != "<host-label>" {
+	if cfg.HostName != "desktop-example" {
 		t.Fatalf("HostName = %q", cfg.HostName)
 	}
 }

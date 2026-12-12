@@ -1,6 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { clearAccessJwksCache } from "../src/edge/auth/access-jwt.js";
+import { clearAccessJwksCache } from "../src/shared/auth/access-jwt.js";
 import { connectDevice, fetchAs, sayHello } from "./helpers.js";
 
 const algorithm = {

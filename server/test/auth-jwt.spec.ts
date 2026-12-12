@@ -5,7 +5,7 @@ import {
   clearAccessJwksCache,
   createAccessJwtVerifier,
   parseAccessJwt,
-} from "../src/edge/auth/access-jwt.js";
+} from "../src/shared/auth/access-jwt.js";
 import { reset } from "cloudflare:test";
 import { fetchAs, openDeviceSocket, sayHello } from "./helpers.js";
 

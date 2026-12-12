@@ -2,7 +2,8 @@
 
 The Worker hosts the relay: the `MessageRouter` Durable Object, which keeps devices, Agents and inboxes, and the `RemoteMcpDevice` Durable Object, which carries MCP clients such as Muse as Agents. The contract between the router and its devices is `protocol/README.md`; this file covers the Worker itself.
 
-**Deployment status.** Protocol v2 is live. Deploy from this directory with the `cf` tool; the hostnames and origins come from the operator's local deploy config (`%LOCALAPPDATA%\AgentRelay\deployelay.json`):
+**Deployment status.** Protocol v2 is live. Deploy from this directory with the `cf` tool; the hostnames and origins come from the operator's local deploy config (`${LOCALAPPDATA}/AgentRelay/deploy
+elay.json`):
 
 ```sh
 npx cf deploy --mode handoffs-toolsmith

@@ -9,11 +9,10 @@
  * so the check runs once, at the entry, and a violation fails closed.
  */
 
-import {
-  DEFAULT_AGENTS_STALE_SECONDS,
-  DEFAULT_DEVICE_GRACE_SECONDS,
-} from "../router/domain/directory.js";
-import { DEFAULT_RETENTION_SECONDS } from "../router/domain/messaging.js";
+/** The router's default grace, staleness and retention. */
+export const DEFAULT_DEVICE_GRACE_SECONDS = 600;
+export const DEFAULT_AGENTS_STALE_SECONDS = 900;
+export const DEFAULT_RETENTION_SECONDS = 7 * 24 * 60 * 60;
 
 /** How long the router waits for a device's Agent re-read before answering stale. */
 export const DEFAULT_AGENTS_REFRESH_TIMEOUT_SECONDS = 5;

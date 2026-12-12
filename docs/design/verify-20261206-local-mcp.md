@@ -91,7 +91,7 @@ orca orchestration send --from orca_session_id:4daadd2d-... \
 
 The body asked Developer to call each tool once and report the exact visible tool name, full result, and full error. It asked Developer to leave both registrations as they were.
 
-Developer's session `orca_session_id:0223783d-9c0a-491b-b075-c9d0944138b1` returned `msg_7ffe2fea4702`.
+Developer's session `orca_session_id:<uuid>` returned `msg_7ffe2fea4702`.
 
 | Item | HTTP | stdio |
 |---|---|---|
@@ -114,7 +114,7 @@ orca bot tools --bot Developer --json
 
 - The original `own: []` state was restored.
 - Immediately after `rm`, `pgrep -af mcp-verify` still showed Orca's stdio child PID 86986. The test explicitly stopped it before finishing. When or whether Orca reaps the child, including on Bot restart, remains unverified.
-- `--chat new` left one new Developer chat (replying session `0223783d-9c0a-491b-b075-c9d0944138b1`). The test used one round trip and made no further registration changes.
+- `--chat new` left one new Developer chat (replying session `<uuid>`). The test used one round trip and made no further registration changes.
 
 ## 7. Observed pitfalls
 

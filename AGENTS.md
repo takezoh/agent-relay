@@ -63,6 +63,9 @@ approvals.
 ## Commands
 
 ```sh
+# boundaries and deployment values (repository root)
+npm run lint
+
 # server (Worker, Vitest on workerd)
 cd server && npm ci && npm test && npm run typecheck
 

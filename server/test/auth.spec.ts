@@ -4,13 +4,13 @@ import {
   accessConfigFromEnv,
   authenticateDevice,
   authInputFromEnv,
-  constantTimeEqual,
   deviceIdFor,
   normaliseHostName,
   normaliseMode,
   readDeviceCredentials,
   readHeader,
-} from "../src/edge/auth/index.js";
+} from "../src/shared/auth/index.js";
+import { constantTimeEqual } from "../src/shared/identity.js";
 
 const headers = (init: Record<string, string>) => new Headers(init);
 
@@ -256,7 +256,7 @@ describe("host name in the device id", () => {
   const stubHeaders = headers({ "cf-access-client-id": "client-1", "cf-access-client-secret": "secret-1" });
 
   it("lower-cases and accepts DNS-style names", () => {
-    expect(normaliseHostName(" DESKTOP-PJNFA6R ")).toEqual({ ok: true, value: "<host-label>" });
+    expect(normaliseHostName(" DESKTOP-EXAMPLE ")).toEqual({ ok: true, value: "desktop-example" });
     expect(normaliseHostName("pc.local")).toEqual({ ok: true, value: "pc.local" });
   });
 
@@ -274,11 +274,11 @@ describe("host name in the device id", () => {
   it("folds a host into the id in stub mode", async () => {
     const decision = await authenticateDevice({
       headers: stubHeaders,
-      host: "Desktop-PJNFA6R",
+      host: "Desktop-Example",
       mode: "stub",
       config: stubConfig,
     });
-    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "ws:client-1:<host-label>" } });
+    expect(decision).toMatchObject({ ok: true, identity: { deviceId: "ws:client-1:desktop-example" } });
   });
 
   it("folds a host into the id for a verified Access identity", async () => {

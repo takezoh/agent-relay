@@ -8,7 +8,7 @@
 
 import type { JsonRpcId, JsonRpcResponse, ToolDefinition, ToolResult } from "../../adapters/mcp/jsonrpc.js";
 import type { DeviceDescriptor } from "../../contract/device.js";
-import type { RelaySettings } from "../../edge/config.js";
+import type { RelaySettings } from "../../shared/settings.js";
 
 export interface DeviceContext {
   readonly env: RelayEnv;

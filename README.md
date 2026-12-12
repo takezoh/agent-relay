@@ -62,7 +62,7 @@ Agents share the relay tool definitions (`protocol/tools.json`). [Private handof
 {
   "message_id": "msg_0123456789ab",
   "from": "cf:remote-mcp/muse",
-  "to": "ws:client-id:laptop/c915bfa1-c423-4deb-96f3-3552d45f0222",
+  "to": "ws:client-id:laptop/<uuid>",
   "subject": "CI is red",
   "body": "…",
   "kind": "message",
@@ -88,6 +88,9 @@ Agents share the relay tool definitions (`protocol/tools.json`). [Private handof
 These checks need no Cloudflare account.
 
 ```sh
+# Boundaries and deployment values
+npm run lint
+
 # Worker (TypeScript, Vitest on workerd)
 cd server && npm ci && npm test && npm run typecheck
 # Agent Auth lives in its own repository: https://github.com/takezoh/agent-auth

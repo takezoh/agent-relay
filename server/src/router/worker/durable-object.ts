@@ -24,7 +24,7 @@ import { Transfers, transferSchema } from "./transfers.js";
 import { TransferError } from "../domain/transfers.js";
 import { DurableObject } from "cloudflare:workers";
 
-import { readSettings, type RelaySettings } from "../../edge/config.js";
+import { readSettings, type RelaySettings } from "../../shared/settings.js";
 import {
   encodeFrame,
   parseDeviceFrame,

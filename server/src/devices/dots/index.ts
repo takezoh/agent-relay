@@ -1,4 +1,4 @@
-import { constantTimeEqual } from "../../edge/auth/index.js";
+import { constantTimeEqual } from "../../shared/identity.js";
 import { rpcError, rpcResult, type JsonRpcId } from "../../adapters/mcp/jsonrpc.js";
 
 const EVENT = "inbox.unread";

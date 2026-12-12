@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { constantTimeEqual } from "../../edge/auth/index.js";
+import { constantTimeEqual } from "../../shared/identity.js";
 import { CAPABILITY, digest, parseBatch } from "./batch.js";
 
 interface AllocationBase {

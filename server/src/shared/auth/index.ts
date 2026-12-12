@@ -25,6 +25,8 @@
  * Remote MCP device; the Agent is the path.
  */
 
+import { constantTimeEqual } from "../identity.js";
+
 /** A verified caller. */
 export interface Principal {
   /** `ws:<client id>[:<host>]`; meaningful for `/device/ws` only. */
@@ -122,17 +124,6 @@ export function readDeviceCredentials(headers: HeaderSource): {
   };
 }
 
-/** Length-independent comparison, so a wrong secret leaks no timing hint. */
-export function constantTimeEqual(a: string, b: string): boolean {
-  const left = typeof a === "string" ? a : "";
-  const right = typeof b === "string" ? b : "";
-  const length = Math.max(left.length, right.length);
-  let diff = left.length ^ right.length;
-  for (let i = 0; i < length; i += 1) {
-    diff |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
-  }
-  return diff === 0;
-}
 
 export function normaliseMode(value: unknown): DeviceAuthMode {
   if (value === "stub" || value === "access-jwt") return value;

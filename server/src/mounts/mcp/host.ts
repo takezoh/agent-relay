@@ -23,7 +23,7 @@ import { handoffConfig } from "../../surfaces/handoff/http.js";
 import { runHandoff, MCP_SUBJECT_HEADER } from "../../surfaces/handoff/mcp.js";
 import { SUBJECT } from "../../shared/identity.js";
 import type { DeviceContext, DeviceRuntime } from "./device.js";
-import { readSettings, type RelaySettings } from "../../edge/config.js";
+import { readSettings, type RelaySettings } from "../../shared/settings.js";
 import { DEVICE_HEADER, PRINCIPAL_HEADER, ROUTER_NAME } from "../../router/client.js";
 import { callerWaitSeconds } from "../../contract/tools.js";
 import { encodeFrame, isHandoffOp, parseRouterFrame, PROTOCOL_VERSION, type DeviceFrame, type RouterFrame } from "../../contract/frames.js";

@@ -1,4 +1,4 @@
-import { authenticateHuman, humanAccessConfig } from "../../edge/auth/human.js";
+import { authenticateHuman, humanAccessConfig } from "../../shared/auth/human.js";
 import { ID } from "./batch.js";
 import { handoffPage, READ_SCRIPT, WRITE_SCRIPT } from "./pages.js";
 

@@ -12,6 +12,9 @@
  * This module and the tools see the resulting read state.
  */
 
+import { failure, utf8Length, type Failure } from "../../contract/failure.js";
+export { failure, utf8Length, type Failure };
+
 import { isAgentId, isDeviceId, parseAgentRef, type AgentRef } from "../../contract/agent.js";
 
 export const MESSAGE_KINDS = ["message", "reply", "progress", "error"] as const;
@@ -22,7 +25,6 @@ export function isMessageKind(value: unknown): value is MessageKind {
 }
 
 /** Messages are deleted this long after they were created (7 days). */
-export const DEFAULT_RETENTION_SECONDS = 7 * 24 * 60 * 60;
 
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_SUBJECT_LENGTH = 200;
@@ -58,26 +60,11 @@ export interface SendInput {
   idempotency_key?: string;
 }
 
-export interface Failure {
-  ok: false;
-  code: string;
-  message: string;
-  status: number;
-}
-
-export function failure(code: string, message: string, status: number): Failure {
-  return { ok: false, code, message, status };
-}
-
 const MESSAGE_ID_PATTERN = /^msg_[0-9a-f]{12,}$/i;
 
 /** Message ids the relay mints: `msg_` + at least 12 hex characters. */
 export function isMessageId(value: unknown): value is string {
   return typeof value === "string" && MESSAGE_ID_PATTERN.test(value);
-}
-
-export function utf8Length(text: string): number {
-  return new TextEncoder().encode(text).length;
 }
 
 /**

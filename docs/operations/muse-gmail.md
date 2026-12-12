@@ -6,10 +6,10 @@
 2. From the repo root, run the following command once with the actual downloaded file path. The helper opens Google's consent page in the default browser. Select the owner account and approve permission to send email. This Windows helper requires Node 22.12+.
 
    ```powershell
-   node scripts/muse-gmail-authorize.mjs "C:\path\to\downloaded-web-client.json"
+   node scripts/muse-gmail-authorize.mjs "C:/path/to/downloaded-web-client.json"
    ```
 
-The helper validates the client project and redirect URI, binds only to the loopback address, verifies the callback state, and exchanges the code using PKCE S256. It requires exactly `https://www.googleapis.com/auth/gmail.send` and a refresh token, then uses the refresh token once without sending mail. It stores only the three deployment fields in `%LOCALAPPDATA%\AgentRelay\Muse\gmail-secrets.dpapi`, encrypted for the current Windows user. No credential is printed. An existing bundle is preserved. Keep the downloaded client file in protected storage.
+The helper validates the client project and redirect URI, binds only to the loopback address, verifies the callback state, and exchanges the code using PKCE S256. It requires exactly `https://www.googleapis.com/auth/gmail.send` and a refresh token, then uses the refresh token once without sending mail. It stores only the three deployment fields in `${LOCALAPPDATA}/AgentRelay/Muse\gmail-secrets.dpapi`, encrypted for the current Windows user. No credential is printed. An existing bundle is preserved. Keep the downloaded client file in protected storage.
 
 ### If the browser reports consent but the bundle is absent
 

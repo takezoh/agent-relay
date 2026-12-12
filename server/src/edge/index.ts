@@ -20,9 +20,9 @@ import {
   normaliseMode,
   type AccessConfig,
   type AccessJwtVerifier,
-} from "./auth/index.js";
-import { createAccessJwtVerifier } from "./auth/access-jwt.js";
-import { readSettings, settingsProblems } from "./config.js";
+} from "../shared/auth/index.js";
+import { createAccessJwtVerifier } from "../shared/auth/access-jwt.js";
+import { readSettings, settingsProblems } from "../shared/settings.js";
 import { DEVICE_HEADER, PRINCIPAL_HEADER, ROUTER_NAME } from "../router/client.js";
 import { MAX_MCP_BODY_BYTES, MCP_AGENT_HEADER, MCP_DEVICE_HEADER, MCP_OWNER_HEADER, REMOTE_MCP_NAME } from "../mounts/mcp/host.js";
 import { dotsOwnerAllowed, sha256 } from "../devices/dots/index.js";

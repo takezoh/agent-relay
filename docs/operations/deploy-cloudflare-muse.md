@@ -8,7 +8,7 @@ configuration.
 ## Operator configuration
 
 `server/cloudflare.config.ts` reads
-`%LOCALAPPDATA%\AgentRelay\deploy\relay.json`:
+`${LOCALAPPDATA}/AgentRelay/deploy\relay.json`:
 
 ```json
 {
@@ -22,11 +22,11 @@ configuration.
 ```
 
 The ToolSmith identities are read from
-`%LOCALAPPDATA%\AgentRelay\ToolSmith\handoff-transport.json` and
+`${LOCALAPPDATA}/AgentRelay/ToolSmith\handoff-transport.json` and
 `approval-deploy.json`. Never commit either directory.
 
 The `agent-auth` repository reads
-`%LOCALAPPDATA%\AgentRelay\deploy\agent-auth.json`:
+`${LOCALAPPDATA}/AgentRelay/deploy\agent-auth.json`:
 
 ```json
 { "domain": "<approval-host>", "origin": "https://<approval-host>" }

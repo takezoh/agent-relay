@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bindings, defineConfig, exports as workerExports } from "cf/config";
-import { isAgentId } from "./src/contract/agent.ts";
+import { isAgentId } from "./src/contract/agent.js";
 
 const worker = "agent-relay";
 const deploy = loadDeployConfig("relay.json");

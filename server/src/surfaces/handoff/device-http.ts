@@ -1,8 +1,8 @@
-import { parseAccessJwt } from "../../edge/auth/access-jwt.js";
-import { accessConfigFromEnv, authenticateDevice, authInputFromEnv, JWT_HEADER } from "../../edge/auth/index.js";
-import type { AccessConfig, AccessJwtVerifier } from "../../edge/auth/index.js";
+import { parseAccessJwt } from "../../shared/auth/access-jwt.js";
+import { accessConfigFromEnv, authenticateDevice, authInputFromEnv, JWT_HEADER } from "../../shared/auth/index.js";
+import type { AccessConfig, AccessJwtVerifier } from "../../shared/auth/index.js";
 import { hasExclusiveAudience } from "../../shared/identity.js";
-import { readBody } from "../../edge/http-body.js";
+import { readBody } from "../../shared/http-body.js";
 import { handleJsonRpc, parseJsonRpcBody } from "../../adapters/mcp/jsonrpc.js";
 import { errorToolResult, HANDOFF_TOOLS, okToolResult } from "../../adapters/mcp/relay.js";
 import { isAgentId } from "../../contract/agent.js";

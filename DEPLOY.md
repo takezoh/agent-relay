@@ -7,7 +7,7 @@ operator's local configuration and are not stored in this repository.
 ## Operator configuration
 
 `server/cloudflare.config.ts` reads
-`%LOCALAPPDATA%\AgentRelay\deploy\relay.json`:
+`${LOCALAPPDATA}/AgentRelay/deploy\relay.json`:
 
 ```json
 {
@@ -21,7 +21,7 @@ operator's local configuration and are not stored in this repository.
 ```
 
 The ToolSmith Handoff and approval identities are read from
-`%LOCALAPPDATA%\AgentRelay\ToolSmith\`.
+`${LOCALAPPDATA}/AgentRelay/ToolSmith\`.
 
 ## Deploy
 
