@@ -129,7 +129,7 @@ Durable Object was retired with a tombstone when approvals moved to Agent Auth.
 
 Hostnames, audiences, service-token client ids, account ids and version ids are
 kept in the operator's local deploy configuration, not in this repository. See
-`docs/operations/deploy-cloudflare-muse.md`.
+[`DEPLOY.md`](DEPLOY.md) and `docs/operations/deploy-cloudflare-muse.md`.
 
 Deploy from `server/` with the `cf` deployment tool:
 
