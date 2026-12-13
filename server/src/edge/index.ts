@@ -96,7 +96,7 @@ export default {
       dots: env.ACCESS_AUD_DOTS?.trim(),
     };
     const audience = route.kind === "dedicated-mcp" ? dedicated[route.device]
-      : route.kind === "device-ws" || route.kind === "device-frames" ? accessConfig?.device : undefined;
+      : route.kind === "device-ws" || route.kind === "device-frames" || route.kind === "device-tools-declaration" ? accessConfig?.device : undefined;
     const audiences = [accessConfig?.device, env.ACCESS_AUD_MCP?.trim(), ...Object.values(dedicated)].filter(Boolean);
     const dedicatedMisconfigured = route.kind === "dedicated-mcp" &&
       (!audience || audiences.filter((value) => value === audience).length !== 1);
@@ -117,6 +117,27 @@ export default {
       return json({ ok: false, error: { code: decision.code, message: decision.message } }, decision.status, {
         "www-authenticate": `Bearer realm="agent-relay", error="${decision.code}"`,
       });
+    }
+
+    if (route.kind === "device-tools-declaration") {
+      const raw = await request.text();
+      if (new TextEncoder().encode(raw).length > MAX_DEVICE_FRAME_BYTES) {
+        return json({ ok: false, error: { code: "body_too_large", message: "Max 64 KiB." } }, 413);
+      }
+      const namespace = env.RELAY_ROUTER;
+      if (!namespace || typeof namespace.idFromName !== "function") return unbound("RELAY_ROUTER");
+      const stub = namespace.get(namespace.idFromName(ROUTER_NAME));
+      return stub.fetch(
+        new Request(new URL("/tools", url.origin), {
+          method: request.method,
+          headers: {
+            [DEVICE_HEADER]: decision.identity.deviceId,
+            [PRINCIPAL_HEADER]: "machine",
+            "content-type": "application/json",
+          },
+          ...(request.method === "PUT" ? { body: raw } : {}),
+        }),
+      );
     }
 
     if (route.kind === "device-frames") {

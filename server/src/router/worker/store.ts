@@ -63,6 +63,11 @@ export const SCHEMA: readonly string[] = [
      updated_at TEXT NOT NULL,
      skipped INTEGER NOT NULL DEFAULT 0
    )`,
+  `CREATE TABLE IF NOT EXISTS relay_device_targets (
+     device_id TEXT PRIMARY KEY,
+     url TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
   `CREATE TABLE IF NOT EXISTS relay_agents (
      device_id TEXT NOT NULL,
      agent_id TEXT NOT NULL,
@@ -200,6 +205,7 @@ export function createSqlStore(sql: SqlStorage): StorePort {
     deleteDevice(deviceId) {
       sql.exec(`DELETE FROM relay_agents WHERE device_id = ?`, deviceId);
       sql.exec(`DELETE FROM relay_device_tools WHERE device_id = ?`, deviceId);
+      sql.exec(`DELETE FROM relay_device_targets WHERE device_id = ?`, deviceId);
       sql.exec(`DELETE FROM relay_devices WHERE device_id = ?`, deviceId);
     },
 
@@ -267,6 +273,27 @@ export function createSqlStore(sql: SqlStorage): StorePort {
         now,
         skipped,
       );
+    },
+
+    setDeviceTarget(deviceId, url, now) {
+      sql.exec(
+        `INSERT INTO relay_device_targets (device_id, url, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET url = excluded.url, updated_at = excluded.updated_at`,
+        deviceId,
+        url,
+        now,
+      );
+    },
+
+    clearDeviceTarget(deviceId) {
+      sql.exec(`DELETE FROM relay_device_targets WHERE device_id = ?`, deviceId);
+    },
+
+    deviceTarget(deviceId) {
+      const row = sql
+        .exec<SqlRow>(`SELECT url FROM relay_device_targets WHERE device_id = ?`, deviceId)
+        .toArray()[0];
+      return row ? String(row.url) : undefined;
     },
 
     insertMessage(record) {

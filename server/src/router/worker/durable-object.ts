@@ -105,6 +105,9 @@ export class MessageRouter extends DurableObject<Env> {
     }
     if (url.pathname === "/ws") return this.openSocket(request);
     if (url.pathname === "/inbound") return this.deliver(request);
+    if (url.pathname === "/tools" && (request.method === "PUT" || request.method === "DELETE")) {
+      return this.declareTools(request);
+    }
     return json({ error: { code: "not_found", message: `No op ${url.pathname}.` } }, 404);
   }
 
@@ -112,6 +115,79 @@ export class MessageRouter extends DurableObject<Env> {
    * One frame handed in over HTTP instead of a socket. The transport decided the
    * shape; this decides what it means, with the same handler as a socket frame.
    */
+  /**
+   * Where a tool call goes when this device holds no socket, and which tools it
+   * has. The transport declared the URL; this stores it and answers nothing else.
+   */
+  private async declareTools(request: Request): Promise<Response> {
+    const deviceId = request.headers.get(DEVICE_HEADER) ?? "";
+    if (!isDeviceId(deviceId)) {
+      return json({ error: { code: "missing_device", message: "No verified device." } }, 400);
+    }
+    const now = new Date().toISOString();
+    if (request.method === "DELETE") {
+      this.store.clearDeviceTarget(deviceId);
+      return json({ ok: true }, 200);
+    }
+    const body = (await request.json().catch(() => null)) as
+      | { url?: unknown; tools?: unknown }
+      | null;
+    const url = typeof body?.url === "string" ? body.url.trim() : "";
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return json({ error: { code: "invalid_url", message: "url must be an absolute https URL." } }, 400);
+    }
+    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "" || url.length > 512) {
+      return json({ error: { code: "invalid_url", message: "url must be an absolute https URL." } }, 400);
+    }
+    // A device reached only over HTTP still exists: register it so directory
+    // entries, reachability and tool lists have a row to hang from.
+    this.store.upsertDevice({ device_id: deviceId, connected_at: now, last_seen: now });
+    this.store.setDeviceTarget(deviceId, url, now);
+    if (Array.isArray(body?.tools)) {
+      this.store.replaceDeviceTools(deviceId, body.tools as never, 0, now);
+    }
+    return json({ ok: true }, 200);
+  }
+
+  /** One tool call over HTTP: the device answers in the response, or it is unknown. */
+  private async callToolOverHttp(target: string, request: ToolCallRequest): Promise<ToolCallOutcome> {
+    const response = await fetch(target, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "tool_call",
+        call_id: newToolCallId(),
+        tool: request.tool,
+        arguments: request.arguments,
+        caller: request.caller,
+        timeout_ms: request.timeoutMs,
+        ...(request.requestId !== undefined ? { request_id: request.requestId } : {}),
+      }),
+      signal: AbortSignal.timeout(request.timeoutMs),
+    }).catch(() => undefined);
+    if (response === undefined) return { kind: "offline" };
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: "offline" };
+    }
+    const body = (await response.json().catch(() => undefined)) as
+      | { ok?: unknown; result?: unknown; error?: { code?: unknown; message?: unknown } }
+      | undefined;
+    if (body?.ok === true && typeof body.result === "object" && body.result !== null) {
+      return { kind: "result", result: body.result as Record<string, unknown> };
+    }
+    if (body?.ok === false && body.error !== undefined) {
+      const code = typeof body.error.code === "string" ? body.error.code : "refused";
+      const message = typeof body.error.message === "string" ? body.error.message : "The device refused.";
+      return { kind: "refused", error: { code, message } };
+    }
+    return { kind: "offline" };
+  }
+
   private async deliver(request: Request): Promise<Response> {
     const deviceId = request.headers.get(DEVICE_HEADER) ?? "";
     if (!isDeviceId(deviceId)) {
@@ -249,8 +325,15 @@ export class MessageRouter extends DurableObject<Env> {
 
   // ------------------------------------------------------------- directory
 
+  /**
+   * The device's open sockets. `getWebSockets(tag)` matches tags by prefix, so a
+   * device `ws:c` would also receive the frames of `ws:c:host`; the attachment
+   * names the device exactly and is what decides here.
+   */
   private openSockets(deviceId: string): WebSocket[] {
-    return this.ctx.getWebSockets(deviceId).filter((socket) => socket.readyState === 1 /* OPEN */);
+    return this.ctx
+      .getWebSockets()
+      .filter((socket) => socket.readyState === 1 && readAttachment(socket)?.deviceId === deviceId);
   }
 
   /** Fire-and-forget: a lost notify is made good by the resync on hello. */
@@ -316,7 +399,14 @@ export class MessageRouter extends DurableObject<Env> {
    */
   private callTool(deviceId: string, request: ToolCallRequest): Promise<ToolCallOutcome> {
     const socket = newestSocket(this.openSockets(deviceId));
-    if (!socket) return Promise.resolve({ kind: "offline" });
+    // A device that declared a delivery target answers without holding a socket;
+    // a device that declared none is offline exactly as before.
+    if (!socket) {
+      const target = this.store.deviceTarget(deviceId);
+      console.log('callTool probe', deviceId, target === undefined ? 'no-target' : 'target');
+      if (target === undefined) return Promise.resolve({ kind: "offline" });
+      return this.callToolOverHttp(target, request);
+    }
     let waiting = 0;
     for (const pending of this.pendingTools.values()) if (pending.deviceId === deviceId) waiting += 1;
     if (waiting >= MAX_TOOL_CALLS_PER_DEVICE) return Promise.resolve({ kind: "busy" });

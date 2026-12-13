@@ -1,8 +1,17 @@
 import { reset, SELF } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { carriesOverHttp } from "../src/router/domain/policy.js";
-import { authHeaders, connectDevice, ORIGIN, sayHello } from "./helpers.js";
+import {
+  authHeaders,
+  BOT_DEVELOPER,
+  connectDevice,
+  deviceIdFor,
+  okResult,
+  ORIGIN,
+  sayHello,
+  TEST_CLIENT_ID,
+} from "./helpers.js";
 
 beforeEach(async () => {
   await reset();
@@ -60,6 +69,46 @@ describe("what a delivery over HTTP may carry", () => {
     expect(carriesOverHttp("call")).toBe(true);
     for (const type of ["hello", "ping", "agents_snapshot", "tools_snapshot", "tool_result"]) {
       expect(carriesOverHttp(type)).toBe(false);
+    }
+  });
+});
+
+describe("a device that declares where its tool calls go", () => {
+  it("answers a tool call over HTTP when it holds no socket", async () => {
+    const laptop = await connectDevice({ host: "laptop" });
+    await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
+
+    const declared = await SELF.fetch(`${ORIGIN}/device/tools`, {
+      method: "PUT",
+      headers: { ...authHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({
+        url: "https://tools.example.com/call",
+        tools: [{ name: "ping", description: "answers", inputSchema: { type: "object" } }],
+      }),
+    });
+    expect(declared.status).toBe(200);
+
+    const seen: { tool?: string; caller?: string } = {};
+    const stub = vi.spyOn(globalThis, "fetch").mockImplementation(async (_target, init) => {
+      const frame = JSON.parse(String(init?.body));
+      seen.tool = frame.tool;
+      seen.caller = frame.caller;
+      return Response.json({ ok: true, result: { answered: true } });
+    });
+    try {
+      const answer = okResult(
+        await laptop.call(BOT_DEVELOPER, "call_device_tool", {
+          device: deviceIdFor(TEST_CLIENT_ID),
+          tool: "ping",
+          arguments: {},
+        }),
+      );
+      expect(answer.result).toEqual({ answered: true });
+      expect(seen.tool).toBe("ping");
+      expect(seen.caller).toBe(`${deviceIdFor(TEST_CLIENT_ID, "laptop")}/${BOT_DEVELOPER}`);
+    } finally {
+      stub.mockRestore();
+      laptop.close();
     }
   });
 });

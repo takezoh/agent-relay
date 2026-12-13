@@ -5,6 +5,7 @@
  *   GET  /healthz           health, no authentication
  *   GET  /device/ws         a device's WebSocket to the router (Service Token)
  *   POST /device/frames     one frame from a device, over HTTP (same Service Token)
+ *   PUT  /device/tools      where its tool calls go, and which tools it has (same token)
  *   POST /<device>/mcp      an MCP client of that device (owner login)
  */
 
@@ -12,6 +13,7 @@ export type RouteMatch =
   | { kind: "health" }
   | { kind: "device-ws" }
   | { kind: "device-frames" }
+  | { kind: "device-tools-declaration" }
   | { kind: "dedicated-mcp"; device: McpDevice }
   | { kind: "error"; status: number; code: string; message: string };
 
@@ -20,6 +22,8 @@ export const MAX_PATH_LENGTH = 512;
 export const DEVICE_WS_PATH = "/device/ws";
 /** One frame per request: a webhook configures nothing and keeps nothing. */
 export const DEVICE_FRAMES_PATH = "/device/frames";
+/** The tool surface and the address a call goes to when no socket is held. */
+export const DEVICE_TOOLS_PATH = "/device/tools";
 export type McpDevice = "muse" | "duet" | "dots";
 
 export function normalisePath(rawPath: string): string {
@@ -48,6 +52,10 @@ export function matchRoute(request: { method: string; path: string }): RouteMatc
   }
   if (path === DEVICE_FRAMES_PATH) {
     return method === "POST" ? { kind: "device-frames" } : methodNotAllowed("POST", path);
+  }
+  if (path === DEVICE_TOOLS_PATH) {
+    if (method === "PUT" || method === "DELETE") return { kind: "device-tools-declaration" };
+    return methodNotAllowed("PUT, DELETE", path);
   }
   for (const device of ["muse", "duet", "dots"] satisfies McpDevice[]) {
     if (path === `/${device}/mcp`) {

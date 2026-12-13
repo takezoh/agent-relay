@@ -81,8 +81,22 @@ export class MemoryStore implements StorePort {
     return row ? { ...row, tools: [...row.tools] } : null;
   }
 
+  private readonly targets = new Map<string, string>();
+
   replaceDeviceTools(deviceId: string, tools: readonly ToolDefinition[], skipped: number, now: string): void {
     this.tools.set(deviceId, { tools: [...tools], updated_at: now, skipped });
+  }
+
+  setDeviceTarget(deviceId: string, url: string): void {
+    this.targets.set(deviceId, url);
+  }
+
+  clearDeviceTarget(deviceId: string): void {
+    this.targets.delete(deviceId);
+  }
+
+  deviceTarget(deviceId: string): string | undefined {
+    return this.targets.get(deviceId);
   }
 
   setAgentsRefreshError(deviceId: string, error: string): void {

@@ -74,6 +74,14 @@ export interface StorePort {
   /** Replace the device's tool list (hello, tools_snapshot). */
   replaceDeviceTools(deviceId: string, tools: readonly ToolDefinition[], skipped: number, now: string): void;
 
+  /**
+   * Where the router delivers a tool call when this device has no socket.
+   * Absent means the device is only reachable over its socket.
+   */
+  setDeviceTarget(deviceId: string, url: string, now: string): void;
+  clearDeviceTarget(deviceId: string): void;
+  deviceTarget(deviceId: string): string | undefined;
+
   /** Store a message; `duplicate` when its idempotency key is already used. */
   insertMessage(record: MessageRecord): { inserted: true; record: MessageRecord } | { inserted: false };
   getMessage(messageId: string): MessageRecord | null;

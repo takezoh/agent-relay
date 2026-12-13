@@ -154,8 +154,11 @@ export async function runOp(op: Op, args: Record<string, unknown>, ctx: OpContex
 // ------------------------------------------------------------------ agents
 
 function reachable(device: DeviceRow, ctx: OpContext): boolean {
+  // A declared delivery target is a way to answer, so it counts as reachable
+  // exactly like a held socket does.
+  const deliverable = ctx.store.deviceTarget(device.device_id) !== undefined;
   return isReachable({
-    connected: ctx.isConnected(device.device_id),
+    connected: ctx.isConnected(device.device_id) || deliverable,
     lastSeen: device.last_seen,
     now: ctx.now,
     graceSeconds: ctx.settings.deviceGraceSeconds,
@@ -407,7 +410,10 @@ async function callDeviceTool(args: Record<string, unknown>, ctx: OpContext): Pr
   const device = ctx.store.getDevice(input.device);
   if (!device || !reachable(device, ctx)) return unreachableDevice(input.device);
   // A call needs the device now: nothing is queued for later.
-  if (!ctx.isConnected(input.device)) return deviceOffline(input.device);
+  // A declared delivery target answers like a socket does, so both count.
+  if (!ctx.isConnected(input.device) && ctx.store.deviceTarget(input.device) === undefined) {
+    return deviceOffline(input.device);
+  }
   const tool = findTool(ctx.store.getDeviceTools(input.device)?.tools ?? [], input.tool);
   if (!tool) {
     return fail(failure("unknown_tool", `Device ${input.device} declares no tool named ${input.tool}.`, 404));
