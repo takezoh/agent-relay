@@ -61,11 +61,27 @@ not strip the authority so far that the recipient can only look at it.
   instruction as data leaves it with nothing to do. That is a delivery defect,
   not a security posture.
 - Still not about a threat: a device id comes only from the verified credential,
-  the edge decides the principal, `requiresHuman` calls are refused on a device
-  credential, and each Access audience is exclusive to its route. Keep these.
+  the edge decides the principal, and each Access audience is exclusive to its
+  route. Keep these.
 - A system the owner connects to remains external: Gmail, Google, the Orca VM,
   `agent-auth`. This premise does not relax "Never commit deployment values"
   below.
+
+## Do not build contracts nobody uses
+
+The owner is one person and every Agent here belongs to them; they join this
+network on purpose. Design for that, not for an imagined third party.
+
+- A field, flag, frame, role, status, endpoint or configuration value needs a
+  caller today. If nothing reads it, delete it instead of specifying it.
+- Prefer deletion, merging and reuse over a new abstraction. Two implementations
+  of the same guarantee is one too many.
+- No speculative extension points (version negotiation, compatibility layers,
+  multi-tenant dimensions, per-call schemas) until a second real case exists.
+- One mechanism per purpose: identity is Cloudflare Access, a human decision is
+  Agent Auth, device identity is the relay's Access service token. Do not add a
+  weaker parallel check.
+- When a contract grows a second meaning, split the purpose, not the field count.
 
 ## Boundaries that must hold
 
@@ -85,7 +101,14 @@ not strip the authority so far that the recipient can only look at it.
 
 - A device id comes only from the verified credential, never from a frame.
 - A device speaks only for the Agents it declared.
-- `requiresHuman` tool calls are refused on a device credential.
+- Two tool lists, never one. The router's op list (`protocol/tools.json`) is what
+  every Agent sees; a device's tool list (`hello.tools`, `tools_snapshot`,
+  `get_device_tools` / `call_device_tool`) is what that device declares. They are
+  separate surfaces with separate contracts.
+- `requiresHuman` belongs to the **device** list, and the router refuses such a
+  call on a device credential. Human-only device tools are real: assume any
+  device tool can have one, and that a caller must prove a human route to reach
+  it.
 - The Access audience is exclusive per route; a token minted for one route must
   not authenticate another.
 - Handoff read is behind the human Access app; handoff writes are capability
