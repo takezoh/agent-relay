@@ -9,7 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
 
 const root = process.cwd();
-const skip = new Set([".git", "node_modules", ".cloudflare", ".wrangler", "dist", "build"]);
+const skip = new Set([".git", "node_modules", ".cloudflare", ".wrangler", "dist", "build", ".deploy"]);
 const text = new Set([".md", ".ts", ".tsx", ".js", ".mjs", ".go", ".toml", ".json", ".yaml", ".yml", ".ps1", ".sh", ""]);
 
 function walk(dir) {

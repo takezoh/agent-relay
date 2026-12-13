@@ -1,13 +1,14 @@
 # Deploy
 
-The relay is deployed with the `cf` tool from `server/`. Hostnames, origins,
-audiences, service-token client ids, account ids and version ids stay in the
-operator's local configuration and are not stored in this repository.
+The relay is deployed with the `cf` tool from `server/`. Hostnames and origins
+stay in `.deploy/` at the repository root (gitignored); audiences, service-token
+ids and version ids are Cloudflare's. Neither reaches git, and nothing is kept
+outside the project.
 
 ## Operator configuration
 
 `server/cloudflare.config.ts` reads
-`${LOCALAPPDATA}/AgentRelay/deploy\relay.json`:
+`.deploy/relay.json`:
 
 ```json
 {
@@ -19,8 +20,10 @@ operator's local configuration and are not stored in this repository.
 }
 ```
 
-The ToolSmith Handoff and approval identities are read from
-`${LOCALAPPDATA}/AgentRelay/ToolSmith\`.
+The ToolSmith handoff and approval identities are read from
+`.deploy/approval-deploy.json` and `.deploy/handoff-transport.json`. The DPAPI
+protected tokens under `%LOCALAPPDATA%/AgentRelay/ToolSmith` belong to the
+operator's local scripts, not to a deploy.
 
 ## Deploy
 

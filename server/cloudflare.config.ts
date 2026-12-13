@@ -95,14 +95,17 @@ interface DeployConfig {
 }
 
 /** Deployment values stay out of the repository; this file is local to the operator. */
+/**
+ * Deployment values stay out of git: the operator keeps them in `.deploy/` at
+ * the repository root, which is gitignored. Credentials are Cloudflare's.
+ */
 function loadDeployConfig(file: string): DeployConfig {
-  const localAppData = process.env.LOCALAPPDATA;
-  if (!localAppData) throw new Error("Deployment requires LOCALAPPDATA (the local deploy config)");
-  return JSON.parse(readFileSync(join(localAppData, "AgentRelay", "deploy", file), "utf8")) as DeployConfig;
+  return JSON.parse(
+    readFileSync(join(import.meta.dirname, "..", ".deploy", file), "utf8"),
+  ) as DeployConfig;
 }
 
+/** The handoff identities are deployment values too: `.deploy/`, gitignored. */
 function loadToolSmithConfig(file: string) {
-  const localAppData = process.env.LOCALAPPDATA;
-  if (!localAppData) throw new Error("The deployment mode requires the Windows ToolSmith configuration");
-  return JSON.parse(readFileSync(join(localAppData, "AgentRelay", "ToolSmith", file), "utf8"));
+  return JSON.parse(readFileSync(join(import.meta.dirname, "..", ".deploy", file), "utf8"));
 }
