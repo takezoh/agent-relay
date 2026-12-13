@@ -104,7 +104,41 @@ export class MessageRouter extends DurableObject<Env> {
       }
     }
     if (url.pathname === "/ws") return this.openSocket(request);
+    if (url.pathname === "/inbound") return this.deliver(request);
     return json({ error: { code: "not_found", message: `No op ${url.pathname}.` } }, 404);
+  }
+
+  /**
+   * One frame handed in over HTTP instead of a socket. The transport decided the
+   * shape; this decides what it means, with the same handler as a socket frame.
+   */
+  private async deliver(request: Request): Promise<Response> {
+    const deviceId = request.headers.get(DEVICE_HEADER) ?? "";
+    if (!isDeviceId(deviceId)) {
+      return json({ error: { code: "missing_device", message: "No verified device." } }, 400);
+    }
+    const parsed = parseDeviceFrame(await request.text());
+    if (!parsed.ok) {
+      return json({ error: { code: parsed.code, message: parsed.message } }, 400);
+    }
+    const now = new Date().toISOString();
+    const settings = this.settings();
+    this.store.touchDevice(deviceId, now);
+    this.maintain(now, settings);
+    const frames: RouterFrame[] = [];
+    await handleFrame(
+      this.frameHost(),
+      { id: deviceId, principal: principalFrom(request.headers), connectedAt: now },
+      parsed.frame,
+      now,
+      settings,
+      {
+        send: (frame) => frames.push(frame),
+        close: () => undefined,
+        greeted: () => undefined,
+      },
+    );
+    return json({ frames }, 200);
   }
 
   private settings(): RelaySettings {

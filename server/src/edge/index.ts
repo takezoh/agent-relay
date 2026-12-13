@@ -28,6 +28,11 @@ import { MAX_MCP_BODY_BYTES, MCP_AGENT_HEADER, MCP_DEVICE_HEADER, MCP_OWNER_HEAD
 import { dotsOwnerAllowed, sha256 } from "../devices/dots/index.js";
 import { transferHttp } from "../surfaces/transfers/http.js";
 import { healthBody, matchRoute } from "./routing.js";
+import { parseDeviceFrame } from "../contract/frames.js";
+import { carriesOverHttp } from "../router/domain/policy.js";
+
+/** A delivery is one frame; it carries no attachments. */
+const MAX_DEVICE_FRAME_BYTES = 64 * 1024;
 import "../surfaces/handoff/extension.js";
 import { handoffHttp } from "../surfaces/handoff/http.js";
 import { handoffDeviceHttp } from "../surfaces/handoff/device-http.js";
@@ -91,7 +96,7 @@ export default {
       dots: env.ACCESS_AUD_DOTS?.trim(),
     };
     const audience = route.kind === "dedicated-mcp" ? dedicated[route.device]
-      : route.kind === "device-ws" ? accessConfig?.device : undefined;
+      : route.kind === "device-ws" || route.kind === "device-webhook" ? accessConfig?.device : undefined;
     const audiences = [accessConfig?.device, env.ACCESS_AUD_MCP?.trim(), ...Object.values(dedicated)].filter(Boolean);
     const dedicatedMisconfigured = route.kind === "dedicated-mcp" &&
       (!audience || audiences.filter((value) => value === audience).length !== 1);
@@ -112,6 +117,32 @@ export default {
       return json({ ok: false, error: { code: decision.code, message: decision.message } }, decision.status, {
         "www-authenticate": `Bearer realm="agent-relay", error="${decision.code}"`,
       });
+    }
+
+    if (route.kind === "device-webhook") {
+      // One frame, no connection: the edge decides the shape, the router decides
+      // what it means. The device id comes from the credential, never the body.
+      const raw = await request.text();
+      if (new TextEncoder().encode(raw).length > MAX_DEVICE_FRAME_BYTES) {
+        return json({ ok: false, error: { code: "body_too_large", message: "Max 64 KiB." } }, 413);
+      }
+      const parsed = parseDeviceFrame(raw);
+      if (!parsed.ok) {
+        return json({ ok: false, error: { code: parsed.code, message: parsed.message } }, 400);
+      }
+      if (!carriesOverHttp(parsed.frame.type)) {
+        return json({ ok: false, error: { code: "frame_not_delivered_over_http", message: "Only a call may be delivered over HTTP." } }, 400);
+      }
+      const namespace = env.RELAY_ROUTER;
+      if (!namespace || typeof namespace.idFromName !== "function") return unbound("RELAY_ROUTER");
+      const stub = namespace.get(namespace.idFromName(ROUTER_NAME));
+      return stub.fetch(
+        new Request(new URL("/inbound", url.origin), {
+          method: "POST",
+          headers: { [DEVICE_HEADER]: decision.identity.deviceId, [PRINCIPAL_HEADER]: "machine", "content-type": "application/json" },
+          body: raw,
+        }),
+      );
     }
 
     if (route.kind === "device-ws") {

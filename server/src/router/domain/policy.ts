@@ -23,6 +23,17 @@ export function checkCaller(
   );
 }
 
+/**
+ * What a delivery over HTTP may carry. It has no connection to greet (`hello`),
+ * no keep-alive (`ping`), and nothing that would push device state the socket
+ * owns (`agents_snapshot`, `tools_snapshot`); a delivery is a request to act, so
+ * `call` is the one frame it means. `tool_result` answers a call that was sent on
+ * a socket, and a device answers those on that socket.
+ */
+export function carriesOverHttp(type: string): boolean {
+  return type === "call";
+}
+
 export interface RecipientFacts {
   /** The recipient's device exists and is reachable (core/directory.ts). */
   deviceReachable: boolean;
