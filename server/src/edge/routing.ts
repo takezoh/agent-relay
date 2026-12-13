@@ -4,14 +4,14 @@
  *
  *   GET  /healthz           health, no authentication
  *   GET  /device/ws         a device's WebSocket to the router (Service Token)
- *   POST /device/webhook    one frame from a device, over HTTP (same Service Token)
+ *   POST /device/frames     one frame from a device, over HTTP (same Service Token)
  *   POST /<device>/mcp      an MCP client of that device (owner login)
  */
 
 export type RouteMatch =
   | { kind: "health" }
   | { kind: "device-ws" }
-  | { kind: "device-webhook" }
+  | { kind: "device-frames" }
   | { kind: "dedicated-mcp"; device: McpDevice }
   | { kind: "error"; status: number; code: string; message: string };
 
@@ -19,7 +19,7 @@ export const MAX_PATH_LENGTH = 512;
 /** The device WebSocket. Every device route is under `/device/`. */
 export const DEVICE_WS_PATH = "/device/ws";
 /** One frame per request: a webhook configures nothing and keeps nothing. */
-export const DEVICE_WEBHOOK_PATH = "/device/webhook";
+export const DEVICE_FRAMES_PATH = "/device/frames";
 export type McpDevice = "muse" | "duet" | "dots";
 
 export function normalisePath(rawPath: string): string {
@@ -46,8 +46,8 @@ export function matchRoute(request: { method: string; path: string }): RouteMatc
   if (path === DEVICE_WS_PATH) {
     return method === "GET" ? { kind: "device-ws" } : methodNotAllowed("GET", path);
   }
-  if (path === DEVICE_WEBHOOK_PATH) {
-    return method === "POST" ? { kind: "device-webhook" } : methodNotAllowed("POST", path);
+  if (path === DEVICE_FRAMES_PATH) {
+    return method === "POST" ? { kind: "device-frames" } : methodNotAllowed("POST", path);
   }
   for (const device of ["muse", "duet", "dots"] satisfies McpDevice[]) {
     if (path === `/${device}/mcp`) {

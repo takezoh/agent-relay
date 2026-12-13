@@ -6,8 +6,8 @@ describe("http routing", () => {
   it("matches the health, device and MCP routes", () => {
     expect(matchRoute({ method: "GET", path: "/healthz" })).toEqual({ kind: "health" });
     expect(matchRoute({ method: "GET", path: "/device/ws" })).toEqual({ kind: "device-ws" });
-    expect(matchRoute({ method: "POST", path: "/device/webhook" })).toEqual({ kind: "device-webhook" });
-    expect(matchRoute({ method: "GET", path: "/device/webhook" })).toMatchObject({ kind: "error", status: 405 });
+    expect(matchRoute({ method: "POST", path: "/device/frames" })).toEqual({ kind: "device-frames" });
+    expect(matchRoute({ method: "GET", path: "/device/frames" })).toMatchObject({ kind: "error", status: 405 });
     expect(matchRoute({ method: "POST", path: "/muse/mcp/" })).toEqual({ kind: "dedicated-mcp", device: "muse" });
   });
 

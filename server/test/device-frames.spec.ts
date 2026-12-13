@@ -9,7 +9,7 @@ beforeEach(async () => {
 });
 
 async function deliver(body: unknown, headers: Record<string, string> = authHeaders()) {
-  return SELF.fetch(`${ORIGIN}/device/webhook`, {
+  return SELF.fetch(`${ORIGIN}/device/frames`, {
     method: "POST",
     headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -45,7 +45,7 @@ describe("a device delivering over HTTP", () => {
   });
 
   it("refuses a request with no service token", async () => {
-    const response = await SELF.fetch(`${ORIGIN}/device/webhook`, {
+    const response = await SELF.fetch(`${ORIGIN}/device/frames`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ type: "call", call_id: "c", sender: { kind: "device" }, op: "list_agents", args: {} }),

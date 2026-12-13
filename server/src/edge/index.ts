@@ -96,7 +96,7 @@ export default {
       dots: env.ACCESS_AUD_DOTS?.trim(),
     };
     const audience = route.kind === "dedicated-mcp" ? dedicated[route.device]
-      : route.kind === "device-ws" || route.kind === "device-webhook" ? accessConfig?.device : undefined;
+      : route.kind === "device-ws" || route.kind === "device-frames" ? accessConfig?.device : undefined;
     const audiences = [accessConfig?.device, env.ACCESS_AUD_MCP?.trim(), ...Object.values(dedicated)].filter(Boolean);
     const dedicatedMisconfigured = route.kind === "dedicated-mcp" &&
       (!audience || audiences.filter((value) => value === audience).length !== 1);
@@ -119,7 +119,7 @@ export default {
       });
     }
 
-    if (route.kind === "device-webhook") {
+    if (route.kind === "device-frames") {
       // One frame, no connection: the edge decides the shape, the router decides
       // what it means. The device id comes from the credential, never the body.
       const raw = await request.text();
