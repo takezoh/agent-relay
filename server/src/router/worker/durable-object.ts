@@ -32,7 +32,8 @@ import {
   type DeviceFrame,
   type RouterFrame,
 } from "../../contract/frames.js";
-import { runOp, type ToolCallOutcome, type ToolCallRequest } from "../app/ops.js";
+import type { ToolCallOutcome, ToolCallRequest } from "../app/ops.js";
+import { handleFrame, type FrameHost } from "../app/frames.js";
 import { agentOf, isDeviceId, senderFor } from "../../contract/agent.js";
 import { DEVICE_HEADER, principalFrom, type Principal } from "../client.js";
 import { extensionFor } from "../extensions.js";
@@ -170,98 +171,34 @@ export class MessageRouter extends DurableObject<Env> {
     now: string,
     settings: RelaySettings,
   ): Promise<void> {
-    const deviceId = attachment.deviceId;
-    switch (frame.type) {
-      case "hello": {
-        if (frame.protocol !== PROTOCOL_VERSION) {
-          send(ws, {
-            type: "error",
-            code: "protocol_mismatch",
-            message: `This router speaks protocol ${PROTOCOL_VERSION}; the device sent ${frame.protocol}.`,
-          });
-          closeQuietly(ws, 1002, "protocol mismatch");
-          return;
-        }
-        this.store.upsertDevice({
-          device_id: deviceId,
-          ...(frame.device.name ? { name: frame.device.name } : {}),
-          ...(frame.device.platform ? { platform: frame.device.platform } : {}),
-          ...(frame.device.version ? { version: frame.device.version } : {}),
-          connected_at: attachment.connectedAt,
-          last_seen: now,
-        });
-        // A hello without observed_at claims no observation: keep the list.
-        if (frame.observed_at !== undefined) {
-          this.store.replaceAgents(deviceId, frame.agents, clampObservedAt(frame.observed_at, now));
-        }
-        // The device always knows its tools: a hello without them declares none.
-        this.store.replaceDeviceTools(deviceId, frame.tools ?? [], frame.skipped_tools ?? 0, now);
-        ws.serializeAttachment({ ...attachment, greeted: true } satisfies SocketAttachment);
-        const declared = this.store.listAgents(deviceId).map((agent) => agent.agent_id);
-        send(ws, { type: "welcome", protocol: PROTOCOL_VERSION, device_id: deviceId, agents: declared.length });
-        // Resync: a notify lost while the device was away is made good here.
-        const unread = this.store.agentsWithUnread(deviceId, retentionCutoff(now, settings.retentionSeconds));
-        for (const agentId of resyncTargets(declared, unread)) {
-          send(ws, { type: "notify", agent_id: agentId });
-        }
-        return;
-      }
+    await handleFrame(
+      this.frameHost(),
+      { id: attachment.deviceId, principal: attachment.principal, connectedAt: attachment.connectedAt },
+      frame,
+      now,
+      settings,
+      {
+        send: (reply) => send(ws, reply),
+        close: (code, reason) => closeQuietly(ws, code, reason),
+        greeted: () =>
+          ws.serializeAttachment({ ...attachment, greeted: true } satisfies SocketAttachment),
+      },
+    );
+  }
 
-      case "agents_snapshot":
-        // Stored even when no refresh is pending: a late answer is still a real
-        // observation, and a device may send it whenever its Agents change.
-        this.store.replaceAgents(deviceId, frame.agents, clampObservedAt(frame.observed_at, now));
-        this.resolveRefresh(deviceId, { ok: true });
-        return;
-
-      case "tools_snapshot":
-        this.store.replaceDeviceTools(deviceId, frame.tools, frame.skipped_tools, now);
-        return;
-
-      case "tool_result": {
-        const pending = this.pendingTools.get(frame.call_id);
-        // Only the device the call went to can answer it; a late answer is dropped.
-        if (!pending || pending.deviceId !== deviceId) return;
-        pending.finish(frame.ok ? { kind: "result", result: frame.result } : { kind: "refused", error: frame.error });
-        return;
-      }
-
-      case "agents_refresh_failed":
-        this.store.setAgentsRefreshError(deviceId, `${frame.code}: ${frame.reason}`);
-        this.resolveRefresh(deviceId, { ok: false, code: frame.code, reason: frame.reason });
-        return;
-
-      case "call": {
-        // The device half of the sender is the credential; the frame says only
-        // which caller on it: a declared Agent, or the device itself.
-        const caller = senderFor(frame.sender, deviceId);
-        const agent = agentOf(caller);
-        const extension = agent ? extensionFor(this.env, agent) : undefined;
-        const result = await runOp(frame.op, frame.args, {
-          store: this.store,
-          caller,
-          principal: attachment.principal,
-          handoff: extension ? (op, args) => extension.handle(op, args) : undefined,
-          transfers: this.transfers,
-          now,
-          settings,
-          isConnected: (id) => this.openSockets(id).length > 0,
-          refreshAgents: (id) => this.requestRefresh(id, settings),
-          notify: (id, agentId) => this.notify(id, agentId),
-          newMessageId,
-          callTool: (id, request) => this.callTool(id, request),
-        }).catch(e => {
-          if (!(e instanceof TransferError)) throw e;
-          return {ok:false,error:{code:e.code,message:e.message,status:e.status,missing_chunks:e.details}};
-        });
-        send(ws, { type: "call_result", call_id: frame.call_id, ...result } as RouterFrame);
-        return;
-      }
-
-      case "ping":
-        send(ws, { type: "pong" });
-        return;
-    }
+  /** What the frame handler may touch. Nothing here knows about sockets. */
+  private frameHost(): FrameHost {
+    return {
+      store: this.store,
+      transfers: this.transfers,
+      env: this.env,
+      pendingTools: this.pendingTools,
+      openSockets: (deviceId) => this.openSockets(deviceId),
+      requestRefresh: (deviceId, settings) => this.requestRefresh(deviceId, settings),
+      resolveRefresh: (deviceId, outcome) => this.resolveRefresh(deviceId, outcome),
+      notify: (deviceId, agentId) => this.notify(deviceId, agentId),
+      callTool: (deviceId, request) => this.callTool(deviceId, request),
+    };
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
