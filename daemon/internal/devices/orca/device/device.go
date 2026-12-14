@@ -11,7 +11,6 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/host"
-	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 )
 
 // Options is the Orca device configuration.
@@ -21,8 +20,6 @@ type Options struct {
 	Delivery DeliveryPort
 	// ToolName is the Local MCP server name the mail tells the bot to use.
 	ToolName string
-	// Chats maps relay threads to bot chats.
-	Chats *threadchat.Book
 	// StateDir holds saved attachments.
 	StateDir string
 	// Device labels sent in hello.
@@ -109,8 +106,6 @@ func (d *Device) OnCaller(ctx context.Context, caller *host.Caller) {
 		Resolver: d.opts.Resolver,
 		Delivery: d.opts.Delivery,
 		ToolName: d.opts.ToolName,
-		Chats:    d.opts.Chats,
-		Log:      d.logf,
 	}, d.logf)
 	go d.worker.run(ctx)
 }

@@ -1,6 +1,6 @@
 # relayd, the local Go daemon
 
-Run one `relayd` process per computer. It is the container for the Orca device (protocol v1, `protocol/README.md`): it connects to the Worker over WSS, runs the Orca device that declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and serves the relay's tools to the bots from a loopback MCP server. The daemon uses no LLM and keeps no message state: the inbox and the read positions are the router's. It keeps only which bot chat each relay thread runs in (below).
+Run one `relayd` process per computer. It is the container for the Orca device (protocol v1, `protocol/README.md`): it connects to the Worker over WSS, runs the Orca device that declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and serves the relay's tools to the bots from a loopback MCP server. The daemon uses no LLM and keeps no message state: the inbox and the read positions are the router's. It keeps no message state and no per-thread state.
 
 - `docs/design/design-20261206-muse-bridge.md` records the Orca findings this daemon relies on (F3, F10, the `--on` behaviour).
 - `docs/design/design-20261206-tech-selection.md` records the decision to use Go.
@@ -24,7 +24,6 @@ daemon/
   internal/host/            The generic device host: WSS loop, Agent-call matching, notify dispatch
   internal/devices/orca/    The Orca device: CLI binding, Agent inventory, hand-over rules, delivery
   internal/devices/orca/handoff/    Pure hand-over rules: the in-order pass, the notify queue, the Orca mail format
-  internal/threadchat/      Which bot chat each relay thread runs in: pure table, retention, file store
   internal/localmcp/        Streamable HTTP MCP server on loopback, one token per bot
   internal/mcpbridge/       Pure JSON-RPC relay between two MCP connections (used by mcp-stdio)
   internal/devices/orca/agents/     Bot snapshot with TTL, resolution at hand-over, Agent declaration
@@ -45,16 +44,15 @@ Flags take precedence over environment variables. If both are absent, the defaul
 | `--host-name` | `AGENT_RELAY_HOST_NAME` | Stable name of this computer, lower-cased. Sent as `X-Relay-Host`; the Worker keys the device by `ws:<client id>:<host name>`, so daemons that share one Service Token stay separate. Changing it creates a new device. | OS host name |
 | `--token-file` | `AGENT_RELAY_TOKEN_FILE` | Service Token JSON file with mode 0600 | None |
 | None | `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Service Token supplied through the environment | None |
-| `--state-dir` | `AGENT_RELAY_STATE_DIR` | Holds `agent-tokens.json` and `thread-chats.json` | `os.UserConfigDir()/agent-relay` |
+| `--state-dir` | `AGENT_RELAY_STATE_DIR` | Holds `agent-tokens.json` | `os.UserConfigDir()/agent-relay` |
 | `--orca` | `ORCA_BIN` | Orca CLI executable | `orca` |
 | `--orca-on` | `AGENT_RELAY_ORCA_ON` | Orca server hosting the bots, passed to `orca orchestration send --on`. If empty, resolve it automatically. | None |
 | `--orca-targets` | `AGENT_RELAY_ORCA_TARGETS` | JSON file naming the Orca executors on this computer (see below) | This computer only |
-| `--self-bot-id` | `AGENT_RELAY_SELF_BOT_ID` | UUID of the device's own bot. Adds `--chat new` for a matching recipient (design F3). | None |
 | `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Orca handle passed to `--from` on each send | None |
 | `--sanitize-orca-env` | None | Remove inherited session variables from Orca CLI child processes | off |
 | `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP listen address, limited to loopback | `127.0.0.1:8765` |
 | `--tool-name` | `AGENT_RELAY_MCP_TOOL_NAME` | MCP server name registered with bots. Hyphens are disallowed. | `agent_relay` |
-| `--send-type` | `AGENT_RELAY_SEND_TYPE` | Passed uninterpreted as `orca orchestration send --type`. Orca starts a new chat only for `question` or `handoff`. | `question` |
+| `--send-type` | `AGENT_RELAY_SEND_TYPE` | Passed uninterpreted as `orca orchestration send --type`. | `question` |
 | `--register-tools` | None | Register the Local MCP tool with every bot (`orca bot tools add`). Only bots registered this way are declared. `false` declares every bot and leaves the tool URLs to you. | **on** |
 | `--dry-run` | None | Log the Orca send instead of running it. Nothing is handed over, so nothing is acknowledged. | off |
 | `--heartbeat` | None | WebSocket ping interval | 30s |
@@ -101,7 +99,6 @@ Without executors, a bot on another Orca server, such as `orca.sbx`, may reject 
 
 - Provide the Service Token through environment variables or a `--token-file` containing `{"client_id":"…","client_secret":"…"}`. Unix requires mode 0600. On Windows, put the file in a user-only location because the daemon does not check ACLs.
 - `<state-dir>/agent-tokens.json` (mode 0600) holds one Local MCP token per bot. It survives restarts so each bot keeps its registered URL. Only the bots declared now resolve.
-- `<state-dir>/thread-chats.json` (mode 0600) maps each relay thread to the bot chat it runs in. It holds no secret and no message text. Deleting it makes every thread's next message start a new chat.
 - `config.Secret` returns `[redacted]` from `String`, `GoString` and `MarshalJSON`. Logs, errors and `doctor` show only the source (`environment` or `file:…`).
 
 ## Start the daemon
@@ -148,15 +145,14 @@ The rules are in `internal/devices/orca/handoff`, pure and tested without a sock
 
 One pass runs per bot at a time. A `notify` that arrives during a pass makes exactly one more pass run after it.
 
-### One chat per relay thread
+### Delivery goes to the bot's Home Chat
 
-A relay thread's first message starts a new chat on the bot (`--chat new`, titled from the subject). The rest of the thread goes to that chat (`--chat <id>`). A new chat loads the bot's tools when it starts, so the bot can answer through the Local MCP tool even when the tool was registered after its other chats began. The Home chat is not used.
+The daemon names no chat on `orca orchestration send`, so Orca puts the mail in the bot's Home Chat: one chat per bot, whatever the relay thread is. A thread's later messages land in the same chat as its first, and the bot keeps the conversation in front of it.
 
-- The chat id comes from Orca's full send record (`--full`): `message.to_handle` is `orca_session_id:<chat id>`, and a bot chat's id is that session id (orcad 1.4.286). If Orca does not name the chat, the thread's next message starts another chat.
-- `internal/threadchat` holds the rules: the key is bot and thread (the router's `thread_id`, the thread's first message), and the table is saved to `<state-dir>/thread-chats.json` after every change. A thread quiet for 30 days, or beyond the 2000 most recently used, starts a new chat if it continues.
-- The message that started a chat is handed over again (after a lost acknowledge or an unknown outcome) with `--chat new` under the same `--retry-request` id, so Orca replays it instead of opening a second chat.
-- When Orca refuses `--chat <id>` with `bot_chat_not_found` (the chat was closed or deleted), nothing was sent and Orca keeps no receipt for a refusal. The daemon forgets that chat and sends the same message, with the same request id, to a new chat.
+- No state carries the choice: there is nothing to remember per thread and nothing to recover, so a restart changes nothing about where mail goes.
+- A send is still keyed by `<message id>/<bot id>` as `--retry-request`, so a repeat after an unknown outcome replays the first send instead of delivering twice.
 - Both executors work the same way: the arguments reach the sandbox VM's Orca unchanged through `sbx exec -i`.
+- The mail tells the bot to answer through the Local MCP tool (`mcp__agent_relay__send_message`); that tool is registered on the bot, and a chat that started before the registration may not offer it.
 
 Nothing is skipped and no error goes back to the sender. The causes of single-message failures are cut at the source:
 
@@ -268,15 +264,14 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 
 | Target | Coverage |
 |---|---|
-| `daemon/internal/devices/orca` | Fixed argument array with body and subject absent from argv, `--chat new` for the own bot, `--chat new|<id>` with `--full` for a thread's chat and the chat id read from `message.to_handle`, `bot_chat_not_found` as a gone chat, `--retry-request` derived from the key as a UUID, `messageId` parsing, `toolNameTaken` as success, refusal and unknown outcome classification. |
-| `internal/threadchat` | A thread's first message starts a chat and the rest follow it, per bot; the starting message repeats its send; a gone chat is forgotten only if still current; retention by age and count; the file survives a restart with mode 0600, and a corrupt one is an error. |
+| `daemon/internal/devices/orca` | Fixed argument array with body and subject absent from argv, no `--chat` on a send, `--retry-request` derived from the key as a UUID, `messageId` parsing, `toolNameTaken` as success, refusal and unknown outcome classification. |
 | `internal/devices/orca/handoff` | In-order pass across pages, stop at the first failure and resume there, stop when acknowledge fails, no loop when the position does not move, notify coalescing, the mail format and boundary, the idempotency key. |
 | `internal/devices/orca/host` | `agents_refresh` answers, call matching and failure on link loss, and the Orca failure recoveries above. |
 | `internal/localmcp` | The protocol tools, calls relayed for the bot that made them, router refusals as tool errors, only declared bots' tokens, per-bot URLs, loopback-only binding and clients, token file mode 0600 across restarts. |
 | `internal/transport` | Hello and refresh round trip, reconnect, heartbeat, retry on rejected credentials and dial failures, reason codes, backoff, headers. |
 | `internal/contract`, `protocol` | Frames match the schemas; fixtures round-trip. |
 | `cmd/relayd` (tool registration) | One registration per bot, a bot that cannot be registered is not declared and is retried, a bot that left is withdrawn and keeps its token, per-executor hosts. |
-| `cmd/relayd` (local end to end) | Against the in-memory router (`relay/fake.Router`) and the scripted Orca CLI: hand-over with `--on` learning, a bot answering through its own Local MCP URL, a refused send stopping the pass and resuming in order, an unknown outcome resent and replayed once, messages stored while away handed over after `hello`, a bot that left Orca withdrawn; one chat per thread for the local and the sbx executor, a gone chat started over, the mapping kept across a restart, a resent starting message replayed. |
+| `cmd/relayd` (local end to end) | Against the in-memory router (`relay/fake.Router`) and the scripted Orca CLI: hand-over with `--on` learning, a bot answering through its own Local MCP URL, a refused send stopping the pass and resuming in order, an unknown outcome resent and replayed once, messages stored while away handed over after `hello`, a bot that left Orca withdrawn; no `--chat` on any send, for the local and the sbx executor. |
 
 `scripts/relay-orca-e2e.mjs` runs the real Worker, the real daemon and the real Orca CLI; see `docs/operations/test-relay-orca-e2e.md`.
 

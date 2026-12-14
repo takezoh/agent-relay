@@ -123,16 +123,6 @@ func Format(msg contract.InboxMessage, toolName string) (subject, body string) {
 	return subject, b.String()
 }
 
-// ThreadOf is the relay thread a message belongs to: the router's thread id
-// (the id of the thread's first message), or the message itself when the
-// router named none.
-func ThreadOf(msg contract.InboxMessage) string {
-	if id := strings.TrimSpace(msg.ThreadID); id != "" {
-		return id
-	}
-	return msg.MessageID
-}
-
 // Boundary is the per-message marker that encloses the sender's text in the
 // Orca mail: 16 hex characters of SHA-256 over the message id and the body.
 func Boundary(messageID, body string) string {

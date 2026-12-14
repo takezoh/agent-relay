@@ -101,7 +101,6 @@ func TestLoadRejectsBadSettings(t *testing.T) {
 		{"missing url", map[string]string{}, EnvURL},
 		{"http url", map[string]string{EnvURL: "https://example.com/ws"}, "wss"},
 		{"half token", map[string]string{EnvURL: "wss://x/y", EnvClientID: "id"}, "together"},
-		{"bad self bot", map[string]string{EnvURL: "wss://x/y", EnvSelfBotID: "Developer"}, "UUID"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

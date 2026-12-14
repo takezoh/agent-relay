@@ -16,14 +16,11 @@ type Delivery struct {
 	BotID          string
 	Subject        string
 	Body           string
-	Chat           string
 }
 
-// Receipt is the sending side's id for a delivered message and the chat it
-// landed in, when the sending side said so.
+// Receipt is the sending side's id for a delivered message.
 type Receipt struct {
-	Ref    string
-	ChatID string
+	Ref string
 }
 
 // DeliveryPort sends one message to one bot.
@@ -60,10 +57,9 @@ func (d OrcaDelivery) Deliver(ctx context.Context, in Delivery) (Receipt, error)
 		Subject:        in.Subject,
 		Body:           in.Body,
 		IdempotencyKey: in.IdempotencyKey,
-		Chat:           in.Chat,
 	})
 	if err != nil {
 		return Receipt{}, err
 	}
-	return Receipt{Ref: result.MessageID, ChatID: result.ChatID}, nil
+	return Receipt{Ref: result.MessageID}, nil
 }

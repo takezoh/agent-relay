@@ -56,7 +56,6 @@ const (
 	EnvStateDir     = "AGENT_RELAY_STATE_DIR"
 	EnvOrcaBin      = "ORCA_BIN"
 	EnvOrcaOn       = "AGENT_RELAY_ORCA_ON"
-	EnvSelfBotID    = "AGENT_RELAY_SELF_BOT_ID"
 	EnvOrcaFrom     = "AGENT_RELAY_ORCA_FROM"
 	EnvMCPAddr      = "AGENT_RELAY_MCP_ADDR"
 	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
@@ -135,8 +134,6 @@ type Config struct {
 	// e.g. "orca.sbx"). Empty means discovery from `bot list --json` or the
 	// send error.
 	OrcaOn string
-	// SelfBotID is this device's own bot UUID; only then is --chat new added.
-	SelfBotID string
 	// OrcaFrom is the sender handle passed as `--from`.
 	OrcaFrom string
 	// MCPAddr is the loopback address of the Local MCP server.
@@ -169,7 +166,6 @@ type Flags struct {
 	StateDir      string
 	OrcaBin       string
 	OrcaOn        string
-	SelfBotID     string
 	OrcaFrom      string
 	MCPAddr       string
 	ToolName      string
@@ -202,7 +198,6 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		HostName:        strings.ToLower(pick(flags.HostName, EnvHostName)),
 		OrcaBin:         firstNonEmpty(flags.OrcaBin, getenv(EnvOrcaBin), "orca"),
 		OrcaOn:          pick(flags.OrcaOn, EnvOrcaOn),
-		SelfBotID:       pick(flags.SelfBotID, EnvSelfBotID),
 		OrcaFrom:        pick(flags.OrcaFrom, EnvOrcaFrom),
 		MCPAddr:         firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
 		ToolName:        firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
@@ -365,10 +360,6 @@ func (c Config) Validate() error {
 
 	if !hostNamePattern.MatchString(c.HostName) {
 		add("host name %q must be 1-63 letters, digits, '.', '_' or '-', starting and ending with a letter or digit; set %s", c.HostName, EnvHostName)
-	}
-
-	if c.SelfBotID != "" && !IsUUID(c.SelfBotID) {
-		add("%s must be a bot UUID, not %q", EnvSelfBotID, c.SelfBotID)
 	}
 
 	if c.MCPAddr == "" {

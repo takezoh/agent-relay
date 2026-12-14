@@ -24,7 +24,6 @@ func configureCLI(cli *orca.OrcaCliAdapter, cfg config.Config, sanitize bool) {
 	cli.SendTimeout = cfg.SendTimeout
 	cli.From = cfg.OrcaFrom
 	cli.SanitizeEnvironment = sanitize
-	cli.SelfBotID = cfg.SelfBotID
 	cli.ToolName = cfg.ToolName
 	cli.MessageType = cfg.SendType
 }

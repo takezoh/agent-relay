@@ -2,7 +2,7 @@
 
 Agent Relay carries messages between Agents on different devices. A **Device** is the unit of authentication and connection. An **Agent** is declared by exactly one device and is addressed as `<device_id>/<agent_id>`. The relay defines one operation set in `protocol/tools.json`; each device exposes the subset its Agents need. The inbox is common. A device that delivers messages does so through its own port: it reads its Agent's unread messages and hands them over. The concrete devices in this repository are described in [`docs/devices.md`](docs/devices.md).
 
-The relay runs as one Cloudflare Worker. `MessageRouter` and `RemoteMcpDevice` are Durable Objects; the Handoff surface has its own object; attachment bytes live in R2. A device is hosted by a daemon process or by the server process; the host is an implementation detail, not part of the router contract. A daemon host keeps a state directory: Local MCP tokens, the thread-to-chat mapping, and saved attachments.
+The relay runs as one Cloudflare Worker. `MessageRouter` and `RemoteMcpDevice` are Durable Objects; the Handoff surface has its own object; attachment bytes live in R2. A device is hosted by a daemon process or by the server process; the host is an implementation detail, not part of the router contract. A daemon host keeps a state directory: Local MCP tokens and saved attachments.
 
 [Agent Auth](https://github.com/takezoh/agent-auth) is a separate Worker and repository for human approval. It is not an identity provider; Cloudflare Access does identity. The relay does not call Agent Auth today. It is available to devices and consumers that need one exact human decision over a frozen operation.
 

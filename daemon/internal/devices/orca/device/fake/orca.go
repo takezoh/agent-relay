@@ -27,11 +27,6 @@ type SendAttempt struct {
 	To           string
 	From         string
 	RetryRequest string
-	// Chat is the --chat value ("new" or a chat id), Full whether --full was
-	// passed, and LandedIn the chat a delivered send went to.
-	Chat     string
-	Full     bool
-	LandedIn string
 	// Env is the child environment the adapter handed the fake.
 	Env []string
 }
@@ -86,8 +81,6 @@ type Orca struct {
 	sent        []SendAttempt
 	replays     int
 	receipts    map[string]receipt // retry-request id -> what it delivered
-	chats       map[string]string  // chat id -> bot id (chats that exist)
-	nextChat    int
 	nextID      int
 	tools       map[string]string // bot/name -> URL
 	toolAdds    int
@@ -96,27 +89,12 @@ type Orca struct {
 
 // NewOrca builds an Orca whose bot lives on server ("" = local).
 func NewOrca(server string) *Orca {
-	return &Orca{Server: server, receipts: map[string]receipt{}, chats: map[string]string{}, tools: map[string]string{}}
+	return &Orca{Server: server, receipts: map[string]receipt{}, tools: map[string]string{}}
 }
 
 // receipt is what a delivered send left behind for a replay.
 type receipt struct {
-	messageID, chat string
-}
-
-// CloseChat deletes a chat, as closing or deleting it in Orca does: a later
-// `--chat <id>` is refused with bot_chat_not_found.
-func (o *Orca) CloseChat(chatID string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	delete(o.chats, chatID)
-}
-
-// ChatCount is how many chats the relay's sends have started.
-func (o *Orca) ChatCount() int {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.nextChat
+	messageID string
 }
 
 // CLI is the real adapter wired to this fake process spawn.
@@ -225,13 +203,6 @@ func (o *Orca) send(ctx context.Context, args []string, stdin string, env []stri
 			attempt.Subject = args[i+1]
 		case "--retry-request":
 			attempt.RetryRequest = args[i+1]
-		case "--chat":
-			attempt.Chat = args[i+1]
-		}
-	}
-	for _, a := range args {
-		if a == "--full" {
-			attempt.Full = true
 		}
 	}
 	o.mu.Lock()
@@ -239,14 +210,7 @@ func (o *Orca) send(ctx context.Context, args []string, stdin string, env []stri
 	if r, ok := o.receipts[attempt.RetryRequest]; ok && attempt.RetryRequest != "" {
 		o.replays++
 		o.mu.Unlock()
-		return sendAnswer(attempt.Full, r), nil
-	}
-	if attempt.Chat != "" && attempt.Chat != "new" {
-		if bot, ok := o.chats[attempt.Chat]; !ok || "bot:"+bot != attempt.To {
-			o.mu.Unlock()
-			// orcad 1.4.286 (IHa): a chat the bot does not have.
-			return orca.Result{ExitCode: 1, Stdout: errorJSON(orca.ChatGoneCode, "Developer has no chat "+attempt.Chat+", so pick one that `orca bot chats --bot \"Developer\"` lists.")}, nil
-		}
+		return sendAnswer(r), nil
 	}
 	server, refuse := o.Server, o.RefuseAll
 	fenceOnEnv, fenceAlways, requireFrom, block := o.FenceOnOrcaEnv, o.FenceAlways, o.RequireFrom, o.BlockSend
@@ -274,15 +238,8 @@ func (o *Orca) send(ctx context.Context, args []string, stdin string, env []stri
 	o.mu.Lock()
 	o.nextID++
 	messageID := fmt.Sprintf("orca_msg_%04d", o.nextID)
-	landed := attempt.Chat
-	if landed == "new" {
-		o.nextChat++
-		landed = fmt.Sprintf("00000000-0000-4000-8000-%012d", o.nextChat)
-		o.chats[landed] = strings.TrimPrefix(attempt.To, "bot:")
-	}
-	attempt.LandedIn = landed
 	o.sent = append(o.sent, attempt)
-	r := receipt{messageID: messageID, chat: landed}
+	r := receipt{messageID: messageID}
 	if attempt.RetryRequest != "" {
 		o.receipts[attempt.RetryRequest] = r
 	}
@@ -295,20 +252,12 @@ func (o *Orca) send(ctx context.Context, args []string, stdin string, env []stri
 		<-ctx.Done()
 		return orca.Result{}, ctx.Err()
 	}
-	return sendAnswer(attempt.Full, r), nil
+	return sendAnswer(r), nil
 }
 
-// sendAnswer is the CLI's answer to a delivered send: the concise view, or with
-// --full the record, whose message.to_handle names the chat (orcad 1.4.286).
-func sendAnswer(full bool, r receipt) orca.Result {
-	if !full {
-		return okJSON(map[string]any{"messageId": r.messageID})
-	}
-	message := map[string]any{"id": r.messageID, "type": "question"}
-	if r.chat != "" {
-		message["to_handle"] = "orca_session_id:" + r.chat
-	}
-	return okJSON(map[string]any{"message": message, "next": "the bot answers"})
+// sendAnswer is the CLI's answer to a delivered send.
+func sendAnswer(r receipt) orca.Result {
+	return okJSON(map[string]any{"messageId": r.messageID})
 }
 
 // SbxVM is the `sbx exec -i <VM> <orca>` hop in front of a fake Orca: it

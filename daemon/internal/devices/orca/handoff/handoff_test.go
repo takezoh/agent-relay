@@ -169,12 +169,3 @@ func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
 		t.Fatal("the key is stable per message and bot")
 	}
 }
-
-func TestAMessageWithoutAThreadIsItsOwnThread(t *testing.T) {
-	if got := ThreadOf(contract.InboxMessage{MessageID: "msg_2", ThreadID: "msg_1"}); got != "msg_1" {
-		t.Fatalf("ThreadOf = %q", got)
-	}
-	if got := ThreadOf(contract.InboxMessage{MessageID: "msg_2"}); got != "msg_2" {
-		t.Fatalf("ThreadOf without a thread = %q", got)
-	}
-}

@@ -76,27 +76,6 @@ func TestSendArgsUsesArgvAndStdin(t *testing.T) {
 	}
 }
 
-func TestSendArgsSelfBotGetsChatNew(t *testing.T) {
-	cli := newTestCLI(&fakeRunner{})
-	const self = "c915bfa1-c423-4deb-96f3-3552d45f0222"
-	cli.SelfBotID = strings.ToUpper(self)
-	args, err := cli.SendArgs(SendRequest{BotUUID: self, Subject: "s", Body: "b"})
-	if err != nil {
-		t.Fatalf("SendArgs: %v", err)
-	}
-	if !containsSeq(args, []string{"--chat", "new"}) {
-		t.Fatalf("expected --chat new for the daemon's own bot: %q", args)
-	}
-
-	other, err := cli.SendArgs(SendRequest{BotUUID: "00000000-0000-0000-0000-000000000001", Subject: "s", Body: "b"})
-	if err != nil {
-		t.Fatalf("SendArgs: %v", err)
-	}
-	if containsSeq(other, []string{"--chat", "new"}) {
-		t.Fatalf("did not expect --chat new for another bot: %q", other)
-	}
-}
-
 func TestSendArgsRejectsUnsafeRecipientAndEmptyBody(t *testing.T) {
 	cli := newTestCLI(&fakeRunner{})
 	if _, err := cli.SendArgs(SendRequest{BotUUID: "Developer", Body: "b"}); !errors.Is(err, ErrUnsafeRecipient) {

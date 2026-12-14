@@ -32,7 +32,6 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device/fake"
 	"github.com/takezoh/agent-relay/daemon/internal/host"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
-	"github.com/takezoh/agent-relay/daemon/internal/threadchat"
 )
 
 const sender = "cf:remote-mcp/muse"
@@ -58,11 +57,10 @@ func startLocal(t *testing.T, o *fake.Orca, tune func(*orca.OrcaCliAdapter)) *lo
 }
 
 // localSetup is how a test daemon reaches Orca: the port (one adapter, or a
-// fleet of executors), how it registers the tool, and the thread chats.
+// fleet of executors) and how it registers the tool.
 type localSetup struct {
 	port   device.OrcaPort
 	ensure func(ctx context.Context, bot orca.Bot, urlFor func(string) string) error
-	chats  *threadchat.Book
 }
 
 func startWith(t *testing.T, o *fake.Orca, setup localSetup) *localDaemon {
@@ -93,7 +91,6 @@ func startWith(t *testing.T, o *fake.Orca, setup localSetup) *localDaemon {
 		Declare:       registrar.Declare,
 		Delivery:      device.OrcaDelivery{Orca: setup.port},
 		ToolName:      "agent_relay",
-		Chats:         setup.chats,
 		DeviceName:    "local-test-device",
 		Platform:      "test/test",
 		DaemonVersion: "test",
