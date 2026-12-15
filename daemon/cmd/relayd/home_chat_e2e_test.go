@@ -45,10 +45,12 @@ func sbxExecutor(t *testing.T, vm *fake.SbxVM) localSetup {
 	return localSetup{port: fl, ensure: fl.EnsureTool}
 }
 
-func waitHandedOver(t *testing.T, d *localDaemon) {
+// waitNotice waits for the next notification. The device never acknowledges,
+// so "handed over" is counted by the sends Orca received, not by read state.
+func waitNotice(t *testing.T, d *localDaemon, want int) {
 	t.Helper()
-	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
-		t.Fatalf("not handed over: unread = %+v", d.router.Unread(fake.DeveloperBotID))
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.orca.Sent()) >= want }) {
+		t.Fatalf("not handed over: sent = %+v", d.orca.Sent())
 	}
 }
 
@@ -64,24 +66,24 @@ func TestEveryMessageGoesToTheHomeChat(t *testing.T) {
 			d := startWith(t, o, setup)
 
 			root := d.router.Store(fake.DeveloperBotID, sender, "first")
-			waitHandedOver(t, d)
-			d.router.StoreInThread(fake.DeveloperBotID, sender, "second", root)
-			waitHandedOver(t, d)
-			d.router.Store(fake.DeveloperBotID, sender, "another thread")
-			waitHandedOver(t, d)
+			waitNotice(t, d, 1)
+			second := d.router.StoreInThread(fake.DeveloperBotID, sender, "second", root)
+			waitNotice(t, d, 2)
+			third := d.router.Store(fake.DeveloperBotID, sender, "another thread")
+			waitNotice(t, d, 3)
 
 			sent := o.Sent()
 			if len(sent) != 3 {
 				t.Fatalf("sends = %+v", sent)
 			}
-			for _, s := range sent {
+			for i, s := range sent {
 				for _, a := range s.Args {
 					if a == "--chat" || a == "--full" {
 						t.Fatalf("a send must name no chat: %q", s.Args)
 					}
 				}
-				if !strings.Contains(s.Body, "mcp__agent_relay__send_message") || strings.Contains(s.Body, "orchestration reply --id") {
-					t.Fatalf("the mail must say to answer with the tool only: %q", s.Body)
+				if !strings.Contains(s.Body, []string{root, second, third}[i]) {
+					t.Fatalf("the mail must carry the message id: %q", s.Body)
 				}
 			}
 			if executor == "sbx" && vm.Hopped() == 0 {
@@ -105,7 +107,9 @@ func TestAResentMessageIsReplayedNotDeliveredTwice(t *testing.T) {
 		t.Fatal("no send")
 	}
 	d.router.Notify(fake.DeveloperBotID)
-	waitHandedOver(t, d)
+	if !fake.WaitFor(5*time.Second, func() bool { return o.Replays() >= 1 }) {
+		t.Fatalf("the resend never reached Orca: sent = %+v", o.Sent())
+	}
 
 	if len(o.Sent()) != 1 || o.Replays() < 1 {
 		t.Fatalf("sent = %+v, replays = %d", o.Sent(), o.Replays())

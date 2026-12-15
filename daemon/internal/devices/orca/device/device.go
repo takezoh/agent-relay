@@ -18,10 +18,6 @@ type Options struct {
 	Resolver *agents.Resolver
 	Declare  func(ctx context.Context, bots []orca.Bot) []contract.Agent
 	Delivery DeliveryPort
-	// ToolName is the Local MCP server name the mail tells the bot to use.
-	ToolName string
-	// StateDir holds saved attachments.
-	StateDir string
 	// Device labels sent in hello.
 	DeviceName    string
 	Platform      string
@@ -33,9 +29,7 @@ type Options struct {
 type Device struct {
 	opts   Options
 	logf   func(string, ...any)
-	caller *host.Caller
 	worker *worker
-	files  attachmentStore
 }
 
 // New validates the options.
@@ -93,19 +87,12 @@ func (d *Device) Notify(agentID string) {
 	}
 }
 
-// OnCaller implements host.Device: it starts the hand-over worker and the
-// attachment cleanup once the router caller exists.
+// OnCaller implements host.Device: it starts the hand-over worker once the
+// router caller exists.
 func (d *Device) OnCaller(ctx context.Context, caller *host.Caller) {
-	d.caller = caller
-	d.files = attachmentStore{dir: d.opts.StateDir, caller: caller}
-	if d.opts.StateDir != "" {
-		go d.files.cleanupLoop(ctx, d.logf)
-	}
 	d.worker = newWorker(RouterInbox{Caller: caller}, OrcaHandover{
-		Files:    d.files,
 		Resolver: d.opts.Resolver,
 		Delivery: d.opts.Delivery,
-		ToolName: d.opts.ToolName,
 	}, d.logf)
 	go d.worker.run(ctx)
 }

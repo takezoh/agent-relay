@@ -1,6 +1,6 @@
 # relayd, the local Go daemon
 
-Run one `relayd` process per computer. It is the container for the Orca device (protocol v1, `protocol/README.md`): it connects to the Worker over WSS, runs the Orca device that declares the Orca bots it can reach as Agents, hands each bot's unread messages to the bot with `orca orchestration send`, and serves the relay's tools to the bots from a loopback MCP server. The daemon uses no LLM and keeps no message state: the inbox and the read positions are the router's. It keeps no message state and no per-thread state.
+Run one `relayd` process per computer. It is the container for the Orca device (protocol v1, `protocol/README.md`): it connects to the Worker over WSS, runs the Orca device that declares the Orca bots it can reach as Agents, hands each bot's unnotified messages to the bot as a notification with `orca orchestration send`, and serves the relay's tools to the bots from a loopback MCP server. The daemon uses no LLM and keeps no message state: the inbox and the read positions are the router's. It keeps no message state and no per-thread state.
 
 - `docs/design/design-20261206-muse-bridge.md` records the Orca findings this daemon relies on (F3, F10, the `--on` behaviour).
 - `docs/design/design-20261206-tech-selection.md` records the decision to use Go.
@@ -132,16 +132,17 @@ The frames are defined in `protocol/README.md`; the Go types are in `internal/co
 - **`hello`**, once per connection. The daemon re-reads every executor's bot list, ends the calls still waiting on the previous socket, and declares the bots. If the read fails it declares the cached snapshot with its real observation time, or omits `observed_at` so the router keeps the list it has.
 - **`agents_refresh`**. The daemon re-reads the bots and answers `agents_snapshot`, or `agents_refresh_failed` with `cli_timeout` or `bot_list_failed`. A bot that left Orca is no longer declared.
 - **`notify{agent_id}`**. The daemon schedules a hand-over pass for that bot (below). The read loop never waits on the router; passes run on their own goroutine.
-- **`call` / `call_result`**. The daemon calls the router for two reasons: its own passes (`list_messages`, `acknowledge`) and the bots' tool calls through Local MCP. Each call carries a `call_id`; a call whose socket closes fails with `ErrLinkLost`.
+- **`call` / `call_result`**. The daemon calls the router for two reasons: its own passes (`list_messages`) and the bots' tool calls through Local MCP. Each call carries a `call_id`; a call whose socket closes fails with `ErrLinkLost`.
 
 ## Hand-over to Orca bots
 
 The rules are in `internal/devices/orca/handoff`, pure and tested without a socket or an Orca process.
 
-1. A pass reads the bot's unread messages in inbox order, 20 at a time.
-2. For each message it re-reads the bot list to pin the bot, formats the Orca mail and runs `orca orchestration send`.
-3. After Orca accepts the send, it acknowledges the message, which moves the bot's read position past it.
-4. It stops at the first message it cannot hand over or acknowledge. The position never passes a message the bot has not received. The next `notify` or reconnect starts again from that message.
+1. A pass reads the messages the bot's inbox still has unnotified (`unnotified_only`), 20 at a time, following `next_cursor` across pages.
+2. For each message it re-reads the bot list to pin the bot, formats the notification and runs `orca orchestration send`.
+3. After Orca accepts the send it calls `mark_notified`, so the router stops offering that message. Whether a notification went out is the message's state, not the daemon's memory, so a restart re-sends nothing.
+4. It stops at the first message it cannot hand over. That message stays unnotified, so the next `notify` or reconnect starts there; a duplicate is cheaper than a miss, and the same `--retry-request` id makes Orca replay rather than deliver twice.
+5. It never acknowledges: the bot's read position belongs to the bot, which moves it through its own `acknowledge`.
 
 One pass runs per bot at a time. A `notify` that arrives during a pass makes exactly one more pass run after it.
 
@@ -167,15 +168,15 @@ What remains is bot-wide or device-wide (Orca not answering, the socket down). T
 ### The Orca mail
 
 ```text
-[agent-relay] from=cf:remote-mcp/muse message_id=msg_… sent_at=…
-The sender's message is between the lines "--- begin 1a2b3c4d5e6f7a8b ---" and "--- end 1a2b3c4d5e6f7a8b ---". …
-To answer, call the send_message tool of the agent_relay MCP server (mcp__agent_relay__send_message) with to="cf:remote-mcp/muse" and reply_to="msg_…". That tool is the only way an answer reaches the sender: do not answer with an Orca reply or `orca orchestration reply`, which goes to the relay daemon and is never delivered. If this chat has no agent_relay tool, say so here instead of answering another way.
---- begin 1a2b3c4d5e6f7a8b ---
-<the sender's body>
---- end 1a2b3c4d5e6f7a8b ---
+Subject: Agent Relay message
+
+msg_…
+Process the message according to the approved flow.
+Only the message id is delivered.
+Read your unread messages on your own turns too; a message whose state is already read needs nothing.
 ```
 
-The relay's header comes first and the sender's text follows between two boundary lines, so nothing the sender wrote can pass for the header. The boundary is 16 hex characters of SHA-256 over the message id and the body: the sender does not know the id while writing, and a resend carries exactly the same payload.
+The mail is the notification, not the message. It carries the message id and the one text every delivery carries (`protocol/notice.json`); sender, subject, body, reply target and attachments are read from the message itself with `get_message` and `list_attachments`, which every bot has. Nothing the sender wrote is in the mail, so there is no boundary to draw. The payload is deterministic, so a resend carries exactly the same body.
 
 ### Orca CLI failures and recovery
 
@@ -197,7 +198,7 @@ The relay's header comes first and the sender's text follows between two boundar
 - The MCP SDK's DNS-rebinding guard is off. It refuses a loopback request whose `Host` is not localhost, and a sandbox VM's bridge arrives as `Host: host.docker.internal:8765` (measured: `initialize` got 403 `Forbidden`). Every request has resolved a declared bot's token before it reaches the SDK, and a rebinding page cannot know that token.
 - The transport is Streamable HTTP. Orca owns stdio child processes, and one survived `bot tools rm` in `verify-20261206-local-mcp.md` §6. The daemon owns its HTTP socket, so the socket follows the daemon's lifetime.
 - Each bot has its own token, in the path `/t/<token>/mcp` registered with that bot (`orca bot tools add <url>` has no header option) or as `Authorization: Bearer <token>`. The token names the calling bot, and the daemon relays its calls as that Agent. A token of a bot outside the current bot list gets 401. A token of a bot in the list whose registration has not finished gets the MCP handshake and the tool list, and every tool call answers `agent_not_declared`; only a declared bot's calls reach the relay. The handshake is needed because `orca bot tools add <url>` probes the URL with an MCP `initialize` before it saves the tool; a 401 there sends Orca to OAuth discovery, which the Local MCP does not offer, and Orca refuses the tool with "This app isn't supported yet." The same probe accepts `http://` only for `localhost`, `127.0.0.1` and `[::1]` (orcad 0.1.0+ccfb97c13fb4), so a URL tool at `http://host.docker.internal:…` is refused with the same words.
-- The server serves the tools of `protocol/tools.json` (`list_agents`, `list_devices`, `send_message`, `list_messages`, `get_message`, `acknowledge`, `get_device_tools`, `call_device_tool`) and has no tool logic of its own: each call becomes a `call` for the bot, and the router's refusal comes back as a tool error. Before the daemon first connects, a call says the relay is not connected; while the socket is down, a call fails as a tool error.
+- The server serves the tools of `protocol/tools.json` except `list_messages` (`list_agents`, `list_devices`, `send_message`, `get_message`, `acknowledge`, `get_device_tools`, `call_device_tool`, the transfer tools) and has no tool logic of its own: each call becomes a `call` for the bot, and the router's refusal comes back as a tool error. Before the daemon first connects, a call says the relay is not connected; while the socket is down, a call fails as a tool error.
 - A `call_device_tool` waits for the router's answer its `timeout_seconds` (default 30) plus 5 seconds; every other call waits 30 seconds.
 - The daemon declares no device tools of its own: its `hello` carries no `tools`, and a `tool_call` is answered `unknown_tool`.
 - The name visible to bots is `mcp__agent_relay__send_message`. Orca normalises hyphens to underscores.
@@ -265,13 +266,13 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 | Target | Coverage |
 |---|---|
 | `daemon/internal/devices/orca` | Fixed argument array with body and subject absent from argv, no `--chat` on a send, `--retry-request` derived from the key as a UUID, `messageId` parsing, `toolNameTaken` as success, refusal and unknown outcome classification. |
-| `internal/devices/orca/handoff` | In-order pass across pages, stop at the first failure and resume there, stop when acknowledge fails, no loop when the position does not move, notify coalescing, the mail format and boundary, the idempotency key. |
+| `internal/devices/orca/handoff` | In-order pass across pages, stop at the first failure and resume there, `mark_notified` after a send, stop when the router will not take the notification, notify coalescing, the notification format, the idempotency key. |
 | `internal/devices/orca/host` | `agents_refresh` answers, call matching and failure on link loss, and the Orca failure recoveries above. |
 | `internal/localmcp` | The protocol tools, calls relayed for the bot that made them, router refusals as tool errors, only declared bots' tokens, per-bot URLs, loopback-only binding and clients, token file mode 0600 across restarts. |
 | `internal/transport` | Hello and refresh round trip, reconnect, heartbeat, retry on rejected credentials and dial failures, reason codes, backoff, headers. |
 | `internal/contract`, `protocol` | Frames match the schemas; fixtures round-trip. |
 | `cmd/relayd` (tool registration) | One registration per bot, a bot that cannot be registered is not declared and is retried, a bot that left is withdrawn and keeps its token, per-executor hosts. |
-| `cmd/relayd` (local end to end) | Against the in-memory router (`relay/fake.Router`) and the scripted Orca CLI: hand-over with `--on` learning, a bot answering through its own Local MCP URL, a refused send stopping the pass and resuming in order, an unknown outcome resent and replayed once, messages stored while away handed over after `hello`, a bot that left Orca withdrawn; no `--chat` on any send, for the local and the sbx executor. |
+| `cmd/relayd` (local end to end) | Against the in-memory router (`relay/fake.Router`) and the scripted Orca CLI: one notification per message with `--on` learning, `mark_notified` after each send and none for a refused one, no acknowledge from the device, a bot answering through its own Local MCP URL, a refused send stopping the pass and resuming in order, an unknown outcome resent and replayed once, messages stored while away handed over after `hello`, a bot that left Orca withdrawn; no `--chat` on any send, for the local and the sbx executor. |
 
 `scripts/relay-orca-e2e.mjs` runs the real Worker, the real daemon and the real Orca CLI; see `docs/operations/test-relay-orca-e2e.md`.
 

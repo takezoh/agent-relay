@@ -77,6 +77,15 @@ func endpointFor(t *testing.T, ts *httptest.Server, tokens *Tokens, agentID stri
 	return ts.URL + "/t/" + token + "/mcp"
 }
 
+func mustTools(t *testing.T) []protocol.Tool {
+	t.Helper()
+	tools, err := protocol.Tools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tools
+}
+
 func TestToolsListServesProtocolTools(t *testing.T) {
 	_, tokens, ts := newTestServer(t, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
 		return json.RawMessage(`{}`), nil
@@ -90,8 +99,18 @@ func TestToolsListServesProtocolTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names = append(names, tool.Name)
 	}
+	// The bot never lists its own inbox (the device reads it) and never sees an
+	// op the device calls for itself.
 	want := slices.DeleteFunc(protocol.ToolNames(), func(name string) bool {
-		return protocol.IsHandoffTool(name) || name == "list_messages" || name == "get_message"
+		if protocol.IsHandoffTool(name) || name == "list_messages" {
+			return true
+		}
+		for _, tool := range mustTools(t) {
+			if tool.Name == name {
+				return tool.DeviceOnly
+			}
+		}
+		return false
 	})
 	slices.Sort(names)
 	slices.Sort(want)

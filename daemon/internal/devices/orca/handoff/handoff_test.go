@@ -3,42 +3,55 @@ package handoff
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
+	"github.com/takezoh/agent-relay/protocol"
 )
 
-// inbox is a fake router inbox with one read position, as the router keeps it.
+// inbox is a fake router inbox as the router keeps it: the messages the device
+// has not notified, with cursors, and the notification receipts it records.
 type inbox struct {
-	messages []contract.InboxMessage
-	position int // index of the first unread message
-	acked    []string
-	ackErr   error
-	stuck    bool // acknowledge does not move the position
+	messages    []contract.InboxMessage
+	notified    []string
+	err         error
+	notifiedErr error
 }
 
-func (f *inbox) Unread(_ context.Context, _ string, limit int) ([]contract.InboxMessage, error) {
-	rest := f.messages[f.position:]
-	if len(rest) > limit {
-		rest = rest[:limit]
+func (f *inbox) Unread(_ context.Context, _ string, limit int, cursor string) (contract.MessagePage, error) {
+	if f.err != nil {
+		return contract.MessagePage{}, f.err
 	}
-	return append([]contract.InboxMessage(nil), rest...), nil
-}
-
-func (f *inbox) Acknowledge(_ context.Context, _ string, messageID string) error {
-	if f.ackErr != nil {
-		return f.ackErr
+	// The cursor is the index of the last message the list returned, as a seq
+	// would be: the list moves forward even while entries leave it.
+	start := 0
+	if cursor != "" {
+		last, _ := strconv.Atoi(cursor)
+		start = last + 1
 	}
-	f.acked = append(f.acked, messageID)
-	if f.stuck {
-		return nil
-	}
-	for i, msg := range f.messages {
-		if msg.MessageID == messageID && i+1 > f.position {
-			f.position = i + 1
+	page := contract.MessagePage{Messages: []contract.InboxMessage{}}
+	for i := start; i < len(f.messages); i++ {
+		if slices.Contains(f.notified, f.messages[i].MessageID) {
+			continue
 		}
+		if len(page.Messages) == limit {
+			next := strconv.Itoa(i - 1)
+			page.NextCursor = &next
+			break
+		}
+		page.Messages = append(page.Messages, f.messages[i])
 	}
+	return page, nil
+}
+
+func (f *inbox) Notified(_ context.Context, _, messageID string) error {
+	if f.notifiedErr != nil {
+		return f.notifiedErr
+	}
+	f.notified = append(f.notified, messageID)
 	return nil
 }
 
@@ -58,7 +71,7 @@ func (h *hand) Hand(_ context.Context, _ string, msg contract.InboxMessage) erro
 func messages(n int) []contract.InboxMessage {
 	out := make([]contract.InboxMessage, n)
 	for i := range out {
-		out[i] = contract.InboxMessage{MessageID: "msg_" + strings.Repeat("0", 11) + string(rune('a'+i)), Body: "b"}
+		out[i] = contract.InboxMessage{MessageID: "msg_" + strings.Repeat("0", 11) + string(rune('a'+i))}
 	}
 	return out
 }
@@ -70,8 +83,10 @@ func TestPassHandsOverEveryUnreadMessageInOrderAcrossPages(t *testing.T) {
 	if err != nil || handed != PageSize+5 {
 		t.Fatalf("handed=%d err=%v", handed, err)
 	}
-	if len(in.acked) != PageSize+5 || in.acked[0] != h.got[0] || in.acked[len(in.acked)-1] != h.got[len(h.got)-1] {
-		t.Fatalf("acked=%v got=%v", in.acked, h.got)
+	for i := range h.got {
+		if h.got[i] != in.messages[i].MessageID {
+			t.Fatalf("handed out of order: %v", h.got)
+		}
 	}
 }
 
@@ -82,30 +97,31 @@ func TestPassStopsAtTheFirstMessageItCannotHandOver(t *testing.T) {
 	if err == nil || handed != 2 {
 		t.Fatalf("handed=%d err=%v", handed, err)
 	}
-	// The position stops before the failed message: it is the next one read.
-	if in.position != 2 {
-		t.Fatalf("position = %d, want 2", in.position)
-	}
+	// The delivered messages were marked notified, so the next pass offers only
+	// the two that never went out.
 	h.failAt = ""
 	if handed, err := Pass(context.Background(), "bot", in, h); err != nil || handed != 2 {
 		t.Fatalf("the next pass resumes there: handed=%d err=%v", handed, err)
 	}
+	if len(h.got) != 4 || len(in.notified) != 4 {
+		t.Fatalf("each message is handed over and notified once: got=%v notified=%v", h.got, in.notified)
+	}
 }
 
-func TestPassStopsWhenAcknowledgeFails(t *testing.T) {
-	in := &inbox{messages: messages(2), ackErr: errors.New("socket closed")}
+func TestPassStopsWhenTheRouterWillNotTakeTheNotification(t *testing.T) {
+	in := &inbox{messages: messages(3), notifiedErr: errors.New("socket closed")}
 	h := &hand{}
-	if handed, err := Pass(context.Background(), "bot", in, h); err == nil || handed != 0 || len(h.got) != 1 {
+	handed, err := Pass(context.Background(), "bot", in, h)
+	if err == nil || handed != 0 || len(h.got) != 1 {
 		t.Fatalf("handed=%d err=%v got=%v", handed, err, h.got)
 	}
 }
 
-func TestPassRefusesToLoopWhenThePositionDoesNotMove(t *testing.T) {
-	in := &inbox{messages: messages(1), stuck: true}
+func TestPassStopsOnAnUnreadableInbox(t *testing.T) {
+	in := &inbox{err: errors.New("socket closed")}
 	h := &hand{}
-	_, err := Pass(context.Background(), "bot", in, h)
-	if !errors.Is(err, ErrNoProgress) || len(h.got) != 1 {
-		t.Fatalf("err=%v got=%v", err, h.got)
+	if handed, err := Pass(context.Background(), "bot", in, h); err == nil || handed != 0 {
+		t.Fatalf("handed=%d err=%v", handed, err)
 	}
 }
 
@@ -133,37 +149,22 @@ func TestQueueRunsOnePassAtATimeAndOneMoreAfterANotify(t *testing.T) {
 	}
 }
 
-func TestFormatNamesTheSenderAndHowToAnswer(t *testing.T) {
-	muse := contract.MessageFrom{Kind: contract.SenderAgent, DeviceID: "cf:remote-mcp", AgentID: "muse"}
+func TestFormatCarriesTheMessageIDAndTheDeliveryNotice(t *testing.T) {
 	subject, body := Format(contract.InboxMessage{
 		MessageID: "msg_0123456789ab",
-		From:      muse,
+		From:      contract.MessageFrom{Kind: contract.SenderAgent, DeviceID: "cf:remote-mcp", AgentID: "muse"},
 		Body:      "please review\n",
 		CreatedAt: "2026-12-06T12:00:00.000Z",
-	}, "agent-relay")
-	if subject != "Agent Relay: msg_0123456789ab" {
+	})
+	if subject != "Agent Relay message" {
 		t.Fatalf("subject = %q", subject)
 	}
-	boundary := Boundary("msg_0123456789ab", "please review\n")
-	for _, want := range []string{
-		"[agent-relay] from=cf:remote-mcp/muse message_id=msg_0123456789ab",
-		`send_message tool of the agent_relay MCP server (mcp__agent_relay__send_message) with to="cf:remote-mcp/muse" and reply_to="msg_0123456789ab"`,
-		"do not answer with an Orca reply",
-		"--- begin " + boundary + " ---\nplease review\n--- end " + boundary + " ---",
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("body %q lacks %q", body, want)
-		}
+	if body != "msg_0123456789ab\n"+protocol.Notice() {
+		t.Fatalf("body = %q", body)
 	}
-	if !strings.HasPrefix(body, "[agent-relay] ") {
-		t.Fatalf("the relay's header must come before the sender's text: %q", body)
-	}
-	_, resent := Format(contract.InboxMessage{MessageID: "msg_0123456789ab", From: muse, Body: "please review\n", CreatedAt: "2026-12-06T12:00:00.000Z"}, "agent-relay")
+	_, resent := Format(contract.InboxMessage{MessageID: "msg_0123456789ab", Body: "please review\n"})
 	if resent != body {
 		t.Fatal("a resend must carry exactly the same payload (the --retry-request replay)")
-	}
-	if strings.Contains(body, "orchestration reply --id") {
-		t.Fatalf("the mail must not offer an Orca reply: %q", body)
 	}
 	if IdempotencyKey("msg_1", "C915BFA1") != "msg_1/c915bfa1" {
 		t.Fatal("the key is stable per message and bot")

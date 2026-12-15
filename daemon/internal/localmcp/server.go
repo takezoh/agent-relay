@@ -152,9 +152,10 @@ func (s *Server) serverFor(agentID string) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: s.opts.ServerName, Version: s.opts.Version}, nil)
 	for _, tool := range s.tools {
 		op := tool.Name
-		// The device hands each message over with its attachments; a bot never
-		// lists or fetches messages itself.
-		if op == "list_messages" || op == "get_message" {
+		// The device delivers a notification that carries only the message id;
+		// the bot reads that message by it. It never lists its own inbox (the
+		// device reads it) and never sees the ops the device calls for itself.
+		if op == "list_messages" || tool.DeviceOnly {
 			continue
 		}
 		if protocol.IsHandoffTool(op) && agentID != s.opts.HandoffAgentID {

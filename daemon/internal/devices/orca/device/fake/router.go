@@ -78,18 +78,18 @@ type Router struct {
 	declared  []contract.Agent
 	inbox     []Message
 	positions map[string]int
+	// notified holds the message ids the device said it delivered, as the
+	// router's per-message notify receipts do.
+	notified map[string]bool
 	seq       int
 	sent      []Sent
 	calls     []contract.Call
 	frames    []map[string]any
-
-	// FailAcknowledge makes acknowledge calls fail (the daemon must stop).
-	FailAcknowledge bool
 }
 
 // NewRouter builds a router nobody has connected to yet.
 func NewRouter() *Router {
-	return &Router{toDevice: make(chan []byte, 256), positions: map[string]int{}}
+	return &Router{toDevice: make(chan []byte, 256), positions: map[string]int{}, notified: map[string]bool{}}
 }
 
 // Connect implements host.TransportPort. Each call is one (re)connection; the
@@ -156,6 +156,26 @@ func (r *Router) Unread(agentID string) []Message {
 }
 
 // Position is agentID's read position (the highest acknowledged seq).
+// Notified reports whether the device told the router it delivered messageID.
+func (r *Router) Notified(messageID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.notified[messageID]
+}
+
+// Unnotified lists the messages the device has not said it delivered.
+func (r *Router) Unnotified(agentID string) []Message {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Message, 0, len(r.inbox))
+	for _, msg := range r.unreadLocked(agentID) {
+		if !r.notified[msg.ID] {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
 func (r *Router) Position(agentID string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -307,6 +327,15 @@ func (r *Router) run(call contract.Call) map[string]any {
 			limit = int(n)
 		}
 		unread := r.unreadLocked(caller)
+		if args["unnotified_only"] == true {
+			waiting := make([]Message, 0, len(unread))
+			for _, msg := range unread {
+				if !r.notified[msg.ID] {
+					waiting = append(waiting, msg)
+				}
+			}
+			unread = waiting
+		}
 		if len(unread) > limit {
 			unread = unread[:limit]
 		}
@@ -323,10 +352,16 @@ func (r *Router) run(call contract.Call) map[string]any {
 			})
 		}
 		return ok(map[string]any{"messages": out, "next_cursor": nil})
-	case "acknowledge":
-		if r.FailAcknowledge {
-			return failed("router_error", 500)
+	case "mark_notified":
+		id, _ := args["message_id"].(string)
+		for _, msg := range r.inbox {
+			if msg.ID == id && msg.To == "ws:test/"+caller {
+				r.notified[id] = true
+				return ok(map[string]any{"message_id": id, "state": "notified"})
+			}
 		}
+		return failed("message_not_found", 404)
+	case "acknowledge":
 		id, _ := args["message_id"].(string)
 		for _, msg := range r.inbox {
 			if msg.ID == id && msg.To == "ws:test/"+caller {

@@ -6,8 +6,10 @@ package main
 //
 // Covered here:
 //   - hello declares the bots whose Local MCP tool was registered
-//   - a notify makes the daemon read the inbox, hand the message to the bot
-//     (learning `--on orca.sbx` from the refusal), and acknowledge it
+//   - a notify makes the daemon read the inbox and send the bot one
+//     notification per message (learning `--on orca.sbx` from the refusal)
+//   - the notification is the message id and the delivery notice; the device
+//     never acknowledges, so the bot's read position stays where it is
 //   - a bot answers through its own Local MCP URL, and the router sees the
 //     send as coming from that bot
 //   - a refused send stops the pass at that message; the next notify resumes
@@ -32,6 +34,7 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device/fake"
 	"github.com/takezoh/agent-relay/daemon/internal/host"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
+	"github.com/takezoh/agent-relay/protocol"
 )
 
 const sender = "cf:remote-mcp/muse"
@@ -90,7 +93,6 @@ func startWith(t *testing.T, o *fake.Orca, setup localSetup) *localDaemon {
 		Resolver:      agents.New(setup.port.BotList, time.Minute),
 		Declare:       registrar.Declare,
 		Delivery:      device.OrcaDelivery{Orca: setup.port},
-		ToolName:      "agent_relay",
 		DeviceName:    "local-test-device",
 		Platform:      "test/test",
 		DaemonVersion: "test",
@@ -134,22 +136,30 @@ func TestLocalHandOverCycle(t *testing.T) {
 		t.Fatalf("hello = %+v", hello)
 	}
 	id := d.router.Store(fake.DeveloperBotID, sender, "run the tests")
-	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
-		t.Fatalf("the message was never acknowledged: unread = %+v", d.router.Unread(fake.DeveloperBotID))
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.orca.Sent()) == 1 }) {
+		t.Fatalf("the message was never handed over: unread = %+v", d.router.Unread(fake.DeveloperBotID))
 	}
 
 	sent := d.orca.Sent()
-	if len(sent) != 1 {
-		t.Fatalf("orca sends = %+v", sent)
-	}
 	mail := sent[0]
 	if mail.To != "bot:"+fake.DeveloperBotID || mail.On != "orca.sbx" || mail.RetryRequest == "" {
 		t.Fatalf("send = %+v", mail)
 	}
-	for _, want := range []string{"run the tests", "from=" + sender, "message_id=" + id, `reply_to="` + id + `"`} {
-		if !strings.Contains(mail.Body, want) {
-			t.Fatalf("mail body %q lacks %q", mail.Body, want)
-		}
+	if mail.Subject != "Agent Relay message" || mail.Body != id+"\n"+protocol.Notice() {
+		t.Fatalf("send = %+v", mail)
+	}
+	// The device delivered a notification and said so; it did not read it.
+	if !d.router.Notified(id) {
+		t.Fatal("the message is still unnotified after the send")
+	}
+	if got := d.router.Position(fake.DeveloperBotID); got != 0 {
+		t.Fatalf("the device advanced the bot's read position: %d", got)
+	}
+	// The unread window never shrinks, so a second notify must not send again.
+	d.router.Notify(fake.DeveloperBotID)
+	time.Sleep(100 * time.Millisecond)
+	if got := len(d.orca.Sent()); got != 1 {
+		t.Fatalf("the same message was handed over twice: %d sends", got)
 	}
 	// The `--on` resolution ran for real: one refusal, then one accepted send.
 	if attempts := d.orca.Attempts(); len(attempts) != 2 || attempts[0].On != "" {
@@ -194,28 +204,34 @@ func TestARefusedSendStopsThePassAndTheNextNotifyResumesInOrder(t *testing.T) {
 	d := startLocal(t, o, nil)
 
 	first := d.router.Store(fake.DeveloperBotID, sender, "first")
-	d.router.Store(fake.DeveloperBotID, sender, "second")
+	second := d.router.Store(fake.DeveloperBotID, sender, "second")
 	if !fake.WaitFor(5*time.Second, func() bool { return len(o.Attempts()) >= 1 }) {
 		t.Fatal("the daemon never tried")
 	}
 	time.Sleep(50 * time.Millisecond)
 	if got := d.router.Position(fake.DeveloperBotID); got != 0 {
-		t.Fatalf("a refused message must stay unread: position = %d", got)
+		t.Fatalf("the device must not advance the read position: %d", got)
+	}
+	if d.router.Notified(first) {
+		t.Fatal("a refused send must leave the message unnotified")
 	}
 	for _, attempt := range o.Attempts() {
-		if !strings.Contains(attempt.Body, "first") {
+		if !strings.Contains(attempt.Body, first) {
 			t.Fatalf("the pass must stop at the first message, not skip it: %q", attempt.Body)
 		}
 	}
 
 	o.SetRefuseAll(false)
 	d.router.Notify(fake.DeveloperBotID)
-	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
-		t.Fatalf("unread = %+v", d.router.Unread(fake.DeveloperBotID))
+	if !fake.WaitFor(5*time.Second, func() bool { return len(o.Sent()) == 2 }) {
+		t.Fatalf("sends = %+v", o.Sent())
 	}
 	sent := o.Sent()
-	if len(sent) != 2 || !strings.Contains(sent[0].Body, "message_id="+first) || !strings.Contains(sent[1].Body, "second") {
+	if !strings.Contains(sent[0].Body, first) || !strings.Contains(sent[1].Body, second) {
 		t.Fatalf("sends = %+v", sent)
+	}
+	if !d.router.Notified(first) || !d.router.Notified(second) {
+		t.Fatal("both messages must be notified after the resumed pass")
 	}
 }
 
@@ -230,12 +246,12 @@ func TestAnUnknownOutcomeIsResentAndOrcaReplaysIt(t *testing.T) {
 	}
 	time.Sleep(400 * time.Millisecond)
 	if got := d.router.Position(fake.DeveloperBotID); got != 0 {
-		t.Fatalf("an unknown outcome is not acknowledged: position = %d", got)
+		t.Fatalf("the device must not advance the read position: %d", got)
 	}
 
 	d.router.Notify(fake.DeveloperBotID)
-	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
-		t.Fatal("the resend was never acknowledged")
+	if !fake.WaitFor(5*time.Second, func() bool { return o.Replays() == 1 }) {
+		t.Fatal("the resend never reached Orca")
 	}
 	attempts := o.Attempts()
 	if len(o.Sent()) != 1 || o.Replays() != 1 || len(attempts) != 2 || attempts[0].RetryRequest != attempts[1].RetryRequest {
@@ -247,14 +263,14 @@ func TestMailStoredWhileAwayIsHandedOverAfterHello(t *testing.T) {
 	d := startLocal(t, fake.NewOrca(""), nil)
 	connects := d.router.Connects()
 	d.router.Drop()
-	d.router.Store(fake.DeveloperBotID, sender, "while away")
+	id := d.router.Store(fake.DeveloperBotID, sender, "while away")
 	if !fake.WaitFor(5*time.Second, func() bool { return d.router.Connects() > connects }) {
 		t.Fatal("the daemon never reconnected")
 	}
-	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.Unread(fake.DeveloperBotID)) == 0 }) {
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.orca.Sent()) == 1 }) {
 		t.Fatalf("unread = %+v", d.router.Unread(fake.DeveloperBotID))
 	}
-	if sent := d.orca.Sent(); len(sent) != 1 || !strings.Contains(sent[0].Body, "while away") {
+	if sent := d.orca.Sent(); !strings.Contains(sent[0].Body, id) {
 		t.Fatalf("sends = %+v", sent)
 	}
 }

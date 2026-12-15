@@ -151,8 +151,6 @@ func runCommand(args []string) error {
 		Resolver:      agents.New(port.BotList, cfg.SnapshotTTL),
 		Declare:       registrar.Declare,
 		Delivery:      delivery,
-		ToolName:      normalizedToolName(cfg.ToolName),
-		StateDir:      cfg.StateDir,
 		DeviceName:    cfg.DeviceName,
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 		DaemonVersion: Version,
