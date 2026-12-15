@@ -34,6 +34,6 @@ A downloader that speaks only HTTP asks for the manifest instead of bytes: `GET 
 curl -fS -C - -o received.bin -H "Authorization: Bearer $CAP" "$FILE_URL"
 ```
 
-Fetch attachments before advancing the recipient's read position. relayd downloads and verifies the chunks before Orca delivery and names the saved file. A sandbox agent can call Local MCP `transfer_status` and use the returned `local_download.file_url` with `Authorization: Bearer <local_download.capability>`; this copy expires seven days after the message was created. The Muse device names `list_attachments`, which returns the descriptor for the chunks. A device that does not fetch an attachment delivers the message with its transfer id instead.
+Fetch attachments before advancing the recipient's read position. No device downloads them for the Agent: the delivery carries only the message id, so the Agent calls `list_attachments` for that message and fetches the chunks. A sandbox agent can call Local MCP `transfer_status` and use the returned `local_download.file_url` with `Authorization: Bearer <local_download.capability>`; this copy expires seven days after the message was created.
 
 Object keys include an upload attempt ID. This lets two simultaneous PUTs to one index publish exactly the bytes whose hash is recorded, and prevents a late upload from recreating a readable chunk after deletion. Cleanup removes replaced objects and closed transfers. The lifecycle rule catches interrupted writes with no database reference.

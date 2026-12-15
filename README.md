@@ -2,7 +2,7 @@
 
 Agent Relay carries messages between Agents on different devices. A **Device** is the unit of authentication and connection. An **Agent** is declared by exactly one device and is addressed as `<device_id>/<agent_id>`. The relay defines one operation set in `protocol/tools.json`; each device exposes the subset its Agents need. The inbox is common. A device that delivers messages does so through its own port: it reads its Agent's unread messages and hands them over. The concrete devices in this repository are described in [`docs/devices.md`](docs/devices.md).
 
-The relay runs as one Cloudflare Worker. `MessageRouter` and `RemoteMcpDevice` are Durable Objects; the Handoff surface has its own object; attachment bytes live in R2. A device is hosted by a daemon process or by the server process; the host is an implementation detail, not part of the router contract. A daemon host keeps a state directory: Local MCP tokens and saved attachments.
+The relay runs as one Cloudflare Worker. `MessageRouter` and `RemoteMcpDevice` are Durable Objects; the Handoff surface has its own object; attachment bytes live in R2. A device is hosted by a daemon process or by the server process; the host is an implementation detail, not part of the router contract. A daemon host keeps a state directory: the Local MCP tokens.
 
 [Agent Auth](https://github.com/takezoh/agent-auth) is a separate Worker and repository for human approval. It is not an identity provider; Cloudflare Access does identity. The relay does not call Agent Auth today. It is available to devices and consumers that need one exact human decision over a frozen operation.
 
@@ -58,8 +58,9 @@ protocol/        Frames, JSON Schema, fixtures, tools.json
 - **Sender**: a message comes from an Agent or from the device itself. The sender is tagged (`kind: agent | device`) with the device id always present, so nothing has to be inferred from an address string. A device sends and never receives: it has no inbox, no read position and no reply target.
 - **Delivery port**: the device's own mechanism for handing a message to its Agent, such as a bot chat or an email. The router never sees the port; it only stores messages and notifies the device.
 - **Delivery** is storing the message in the recipient's inbox, inside `send_message`. There is no queue and no retry state on the router. Only an Agent receives.
-- **notify** tells a connected device that one of its Agents has unread messages. It is a hint. The router sends it after each stored message and again after every `hello`.
-- **Read state** is the recipient's cumulative read position plus per-message receipts. `acknowledge(message_id)` advances the position to that message; it and every earlier message are read. `mark_read(message_id)` marks only that message, leaving earlier messages unread. The message field `state` (`delivered` or `read`) is the whole of it. A device chooses which operation it uses; a device that sent a message cannot see its state, because reading is the recipient's.
+- **notify** tells a connected device that one of its Agents has a message the device has not notified yet. It is a hint. The router sends it after each stored message and again after every `hello`.
+- **Notification** is the recipient device's own record: `mark_notified(message_id)` moves a message from `delivered` to `notified`, once per message (a device may deliver out of order, so there is no position). The device scans `list_messages` with `unnotified_only`.
+- **Read state** is the recipient's cumulative read position plus per-message receipts. `acknowledge(message_id)` advances the position to that message; it and every earlier message are read. `mark_read(message_id)` marks only that message, leaving earlier messages unread. The message field `state` (`delivered`, `notified` or `read`) is the whole of it. A device that sent a message cannot see its state, because reading is the recipient's.
 - **Retention**: messages are deleted 7 days after they were created, read or not. An MCP Agent stops being declared 7 days after its last call; the next call declares it again. An upload that never completes is closed at its deadline; attachment bytes are removed when the transfer closes or the message is acknowledged.
 
 The full contract, with frames, rules and boundaries, is in `protocol/README.md`. Concrete devices and their read operations are in [`docs/devices.md`](docs/devices.md).
@@ -114,14 +115,14 @@ A transfer is created before the message:
 4. The recipient's device sees `attachments[]` refs. `transfer_status` returns the completed chunks and a download descriptor; a missing chunk is not downloadable yet.
 5. `acknowledge` removes the attachment bytes up to the acknowledged position. `mark_read` does not remove them.
 
-A device decides how to hand attachments over: it may download and verify them before delivery, include completed files in the delivery, or name the transfer id for the Agent to fetch later. The device-specific policies are in [`docs/devices.md`](docs/devices.md).
+A device delivers a notification that carries only the message id; the Agent lists the attachments of that message and fetches the chunks itself. The device-specific policies are in [`docs/devices.md`](docs/devices.md).
 
 ## Delivery
 
 1. A sender calls `send_message`. The router stores the message and sends `notify` to the recipient's device.
 2. The device reads its Agent's unread messages. This read operation belongs to the device and is not necessarily exposed to the Agent.
-3. The device delivers the message through its port. Its attachment policy decides what is fetched, included, or named.
-4. The device records read state with `acknowledge` or `mark_read`, according to its own semantics.
+3. The device delivers a notification through its port: the message id and the one text every delivery carries (`protocol/notice.json`).
+4. The Agent reads the message with `get_message`, and records read state with `acknowledge` or `mark_read`. The device never moves the read position itself.
 5. The Agent answers with `send_message`. The reply is stored and delivered to the sender's device by the same steps.
 
 Concrete flows, ports and tool surfaces are in [`docs/devices.md`](docs/devices.md).

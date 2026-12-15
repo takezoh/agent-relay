@@ -15,13 +15,17 @@ implements the same contract; it does not add a new router operation.
 
 | Host | Device | Device id | Mount | Agent ids | Delivery port | Read operation |
 |---|---|---|---|---|---|---|
-| daemon (`relayd`) | Orca | `ws:<client id>[:<host>]` | `/device/ws` | Orca bot ids | `orca orchestration send` | `acknowledge` |
-| server (`RemoteMcpDevice`) | Muse | `cf:remote-mcp` | `/muse/mcp` | `muse` | Gmail email | `mark_read` |
+| daemon (`relayd`) | Orca | `ws:<client id>[:<host>]` | `/device/ws` | Orca bot ids | `orca orchestration send` | `list_messages` |
+| server (`RemoteMcpDevice`) | Muse | `cf:remote-mcp` | `/muse/mcp` | `muse` | Gmail email | `list_messages` |
 | server (`RemoteMcpDevice`) | Duet | `cf:duet` | `/duet/mcp` | `duet` | none; shared MCP tools | `acknowledge` / `mark_read` |
-| server (`RemoteMcpDevice`) | Dots | `cf:dots:<subject hash>` | `/dots/mcp` | `dots` | MCP events | `acknowledge` / `mark_read` |
+| server (`RemoteMcpDevice`) | Dots | `cf:dots:<subject hash>` | `/dots/mcp` | `dots` | MCP events | `list_messages` |
 
-`Read operation` is what the device uses. The Agent's own tool surface may be
-smaller; see the next table.
+`Read operation` is what the device uses to find the messages it has not
+notified yet (one receipt per message, `mark_notified`; a device may deliver out
+of order, so there is no position). No device advances the recipient's read
+position: each one delivers a notification that carries only the message id, and
+the Agent acknowledges when it has processed the message. The Agent's own tool
+surface may be smaller; see the next table.
 
 The daemon host is generic (`internal/host`): it owns the WSS loop, Agent-call
 matching and notify dispatch. The current binary composes the Orca device
@@ -52,32 +56,39 @@ to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
 | Relay operation | Orca device | Muse | Duet | Dots |
 |---|---|---|---|---|
 | `list_agents`, `list_devices`, `send_message`, `get_device_tools`, `call_device_tool` | yes | yes | yes | yes |
-| `list_messages`, `get_message` | no; the Orca device reads internally | no | yes | yes |
-| `acknowledge`, `mark_read` | yes | no | yes | yes |
+| `list_messages` | yes | yes | yes | yes |
+| `get_message` | yes | yes | yes | yes |
+| `acknowledge`, `mark_read` | yes | yes | yes | yes |
+| `mark_notified` (device-only) | no | no | no | no |
 | `begin_transfer`, `transfer_status`, `list_attachments`, `complete_transfer`, `abort_transfer` | yes | yes | yes | yes |
 | `allocate_handoff`, `get_handoff_status` | conditional | conditional | conditional | conditional |
 
-The Orca device hides `list_messages` and `get_message` from bots because it
-owns message retrieval and attachment download. Muse hides the message-read
-operations because its device marks delivered messages read itself. Duet and
-Dots have no `allowedOps` filter and expose the shared tools.
+Every Agent can list its own inbox: a notification can be missed, and the
+message state (`delivered`, `notified`, `read`) tells it what it has already
+read. Devices also hide `mark_notified`, which only they call while scanning.
+The MCP handshake of Muse and Dots carries the delivery text
+(`protocol/notice.json`) as `instructions`. Orca bots are not clients of the
+relay's MCP, so their device puts the same text in the mail.
 
 ## Orca device
 
 The Orca device is implemented in `daemon/internal/devices/orca/` and runs on
 the daemon host. It declares the Orca bots it can reach as Agents.
 
-- **Inbox**: the Orca device reads unread messages for a bot with
-  `list_messages` and acknowledges after handing them over. The bot's Local MCP
-  does not expose `list_messages` or `get_message`.
-- **Delivery**: each message is sent with `orca orchestration send`. The send is
-  keyed by `--retry-request` (message id and bot), so an unknown outcome is
-  replayed by Orca instead of delivered twice. A pass stops at the first message
+- **Inbox**: the Orca device reads the messages its bot's inbox still has
+  unnotified (`unnotified_only`). It never acknowledges and never moves a read
+  position; the bot does that itself. `mark_notified` is not offered to the bot.
+- **Delivery**: each message becomes one notification with `orca orchestration
+  send`: the message id and the delivery text, nothing else. After Orca accepts
+  the send, the device records it with `mark_notified` — the router keeps the
+  record, so a pass that re-reads the inbox, and a restart, send nothing twice.
+  The send is keyed by `--retry-request` (message id and bot), so a resend after
+  a failed send is replayed by Orca instead of delivered twice; a failed send
+  stays unnotified and is therefore retried. A pass stops at the first message
   it cannot hand over; the next `notify` or reconnect resumes.
-- **Attachments**: before delivery, the Orca device downloads and verifies the
-  chunks, then saves the file and names it in the Orca mail. The hand-over waits
-  for the upload to complete or close. A transfer that closes without completing
-  is delivered with a note that the attachment is unavailable.
+- **Attachments**: not downloaded by the device. The bot lists them with
+  `list_attachments` for the message id and fetches the chunks itself; they stay
+  until it acknowledges the message or the transfer closes.
 - **Local MCP**: `relayd` serves `http://127.0.0.1:8765/t/<agent token>/mcp` by
   default. The token names the calling bot. The listener is loopback only; a
   sandbox VM reaches it through `host.docker.internal` or `relayd mcp-stdio`.
@@ -87,11 +98,12 @@ the daemon host. It declares the Orca bots it can reach as Agents.
 
 1. A sender calls `send_message` with `to` set to a bot's address. The router
    stores it and sends `notify` to the Orca device's host.
-2. `relayd` runs one pass for that bot: the Orca device reads unread messages
-   in order and downloads their attachments.
-3. The Orca device hands each message to the bot with `orca orchestration send`,
-   then acknowledges it.
-4. The bot answers by calling `send_message` through its Local MCP URL.
+2. `relayd` runs one pass for that bot: the Orca device reads the unread
+   messages in order.
+3. The Orca device sends each one to the bot with `orca orchestration send` as a
+   notification: the message id and the delivery text.
+4. The bot reads the message with `get_message`, acknowledges it when it is
+   done, and answers by calling `send_message` through its Local MCP URL.
    `relayd` relays the call as that bot.
 
 ### Sandbox VMs reaching the Local MCP server
@@ -111,11 +123,10 @@ server stays on `127.0.0.1` and is not exposed to the network.
   HTTP answer. The raw gateway address `172.17.0.0` is not routable (the proxy
   returns 502 "no route to host"), so the name must be used.
 
-### Orca mail boundary
+### Orca mail
 
-The relay's header comes first. The sender's text follows between two boundary
-lines derived from the message id, so a sender cannot write a line that passes
-for the relay's header.
+The mail is the notification, not the message, so there is no boundary: nothing
+the sender wrote is in it. It carries the message id and the delivery text.
 
 ## Muse
 
@@ -123,23 +134,25 @@ Muse is a `RemoteMcpDevice` Durable Object. A client reaches it at `/muse/mcp`
 behind its own Access application (owner login). Its Agent is `muse`, addressed
 as `cf:remote-mcp/muse`.
 
-- **Inbox**: the device scans unread messages on `notify`. The Agent's MCP does
-  not expose `list_messages` or `get_message`.
+- **Inbox**: the device scans the messages it has not notified on `notify`
+  (`unnotified_only`). The Agent can also list its own inbox.
 - **Delivery**: one email per message through the device's mail port. The body
-  is the mail body, then one line naming the reply target — only when an Agent
-  sent the message — and, when there are attachments, one line naming
-  `list_attachments` for the message. Nothing else is added: a message a device
-  sent carries no reply line and no sender line, because the device cannot
-  receive. The device calls `mark_read` after the mail is accepted.
-- **No relay copy**: the delivered mail in the mailbox is the record; the claim
-  row only prevents a second send.
-- **Attachments**: the mail names `list_attachments` for the message; the Agent
-  lists its attachments there and fetches the chunks it needs, in parallel, with
-  the returned descriptor. The files stay in Relay until the transfer closes or
-  the message is acknowledged.
-- **Tool surface**: no `list_messages`, `get_message`, `acknowledge`, or
-  `mark_read`; `list_attachments`, transfers and the shared directory/device
-  tools remain.
+  is the message id and the delivery text; nothing else — no body, no sender, no
+  reply line, no attachment line. The Agent reads the message with
+  `get_message` by that id. After the mail is accepted the device records it with
+  `mark_notified`; a failed send stays unnotified and is retried. The device
+  never marks the message read: the Agent acknowledges it, and it also reads its
+  unread inbox on its own turns, so a lost mail does not lose the message.
+- **No relay copy**: the delivered mail is a notification, not a record; the
+  message itself stays in the relay for the retention period, and its `notified`
+  state prevents a second send.
+- **Attachments**: the Agent lists them with `list_attachments` for the message
+  id and fetches the chunks it needs, in parallel, with the returned descriptor.
+  The files stay in Relay until the transfer closes or the message is
+  acknowledged.
+- **Tool surface**: `list_messages`, `get_message`, `acknowledge`, `mark_read`,
+  `list_attachments`, transfers and the shared directory/device tools are served;
+  `mark_notified` is the device's own.
 
 ## Senders that are not Agents
 
@@ -155,20 +168,21 @@ read a box, acknowledge a message, or see whether what it sent was read. A
 message a device sent has no reply target: `reply_to` naming it is
 `message_not_replyable`.
 
-| Port | What a device-sent message looks like |
+| Port | What a delivery looks like |
 |---|---|
-| Orca mail | `from=<device_id>` in the relay header, and no "how to answer" paragraph. |
-| Muse email | The body and, with attachments, the `list_attachments` line; no reply line and no sender line. |
+| Orca mail | The message id and the delivery text; nothing about the sender. |
+| Muse email | The message id and the delivery text. |
+| Dots event | `data.message_id`, signed with the subscription secret. |
 
 ### How a message reaches Muse
 
 1. A sender calls `send_message` with `to` set to `cf:remote-mcp/muse`. The
    router stores it and notifies the `RemoteMcpDevice`.
-2. The device scans its unread inbox on notify and builds one email per message.
+2. The device scans the messages it has not notified on notify and builds one email per message.
 3. The device sends the email through its mail port.
-4. After the mail is accepted, the device calls `mark_read` for that message. An
-   attachment stays fetchable by its `transfer_id` until the transfer closes or
-   the message is acknowledged.
+4. The Agent reads the message with `get_message` and acknowledges it when it is
+   done. An attachment stays fetchable by its `transfer_id` until the transfer
+   closes or the message is acknowledged.
 
 ## Duet
 
@@ -180,8 +194,14 @@ scan, no device-specific tools. It exposes the shared MCP tools.
 
 Dots is a `RemoteMcpDevice` Durable Object at `/dots/mcp`. Its device id is
 `cf:dots:<subject hash>` and its Agent is `dots`. It has an event stream and an
-unread scan: `onNotify` reads unread messages into the event queue, and its alarm
+notification scan: `onNotify` reads unnotified messages into the event queue, and its alarm
 keeps the scan and delivery moving. It exposes the shared MCP tools.
+
+Each `inbox.unread` event is the delivery and carries `data.message_id` only
+(the outbox is keyed by subscription and message id, so one message is one
+event). The signature is what says the event came from the relay; the Agent
+reads the message by that id. A message is marked notified once its events are
+in the outbox; their delivery and retries are the outbox's own.
 
 Each subscription watches the authenticated owner's inbox. The Worker sends
 signed verification challenges and unread events through the HTTPS egress
@@ -195,8 +215,7 @@ for the Access settings, callback allowlist, and subscription check.
 - Each MCP device route has its own Access application and audience. The
   `RemoteMcpDevice` trusts the Agent named in the path; the policy must admit
   only the owner.
-- The Orca mail separates relay metadata from sender text: a sender cannot
-  write a line that passes for the relay's own header. The Muse email adds no
-  framing of its own; it is the message body plus the reply and attachment lines.
+- The Orca mail and the Muse email carry no sender text, so there is nothing to
+  frame: they are the message id and the delivery text.
 - Agent Auth is not called by the relay today. The human-decision guarantee is
   described in [`../README.md`](../README.md).

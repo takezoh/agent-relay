@@ -148,7 +148,8 @@ a 2xx status and a JSON object that echoes the signed verification request's
 `events/subscribe` result for an `id` and a `refreshBefore` time.
 If you use a ChatGPT task, also confirm the task is
 enabled. To check delivery, send a new relay message to Dots and confirm
-that the task runs and reads the message. Repeat with a reply. Keep the
+that the event carries its `message_id` and the task reads the message by it.
+Repeat with a reply. Keep the
 callback URL, signing secret, and bearer token out of logs.
 
 A `destination_rejected` error means the Worker rejected the callback URL.

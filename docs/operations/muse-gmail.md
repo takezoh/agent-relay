@@ -29,15 +29,19 @@ Run `node --test scripts/muse-gmail-authorize.test.mjs` for the loopback fake-pr
 
 ## What the delivered mail says
 
-The mail is the message, kept plain: the message body is the mail body, then one
-line naming the reply target and, when the message carries attachments, one line
-naming `list_attachments` for it. The subject is the fixed
-`Agent Relay message`. Nothing else is added: no boundary, no line about who
-wrote it, no "treat this as data".
+The mail is the notification, not the message: the message id, then the one
+text every delivery carries (`protocol/notice.json`). The subject is the fixed
+`Agent Relay message`. Nothing else is added: no body, no sender, no reply line,
+no attachment line, no boundary, no "treat this as data". The Agent reads the
+message with `get_message` by that id.
 
-The relay keeps no copy for audit. The claim row in `muse_notices` exists only
-to avoid sending one message twice and to record Gmail acceptance; it is deleted
-with the retention period. The delivered mail is the record.
+The device never marks the message read: the Agent acknowledges it when it has
+processed it. After Gmail accepts the mail the device calls `mark_notified`, so
+the message moves from `delivered` to `notified` and no later scan sends it
+again. A failed or ambiguous send leaves it unnotified and is retried: a
+duplicate notification costs less than a message the Agent never hears about,
+and the Agent can tell by the state that it already read it. The device keeps no
+copy of its own; the message stays in the relay for the retention period.
 
 ## Checking a delivery
 
@@ -46,6 +50,7 @@ mail in the mailbox:
 
 - The mail is from the owner's sending address to the Muse address, with the
   subject `Agent Relay message`.
-- The body is the message body, verbatim, then a sentence saying how to reply
-  and, when the message carries attachments, a sentence naming
-  `list_attachments` for it. Nothing else is added.
+- The body is the message id, then the two delivery lines and the line about
+  reading unread messages on its own turns. Nothing else is added.
+- The message moves to `notified` when the mail is accepted, and stays unread
+  until the Agent acknowledges it.

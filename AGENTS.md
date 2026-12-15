@@ -47,15 +47,17 @@ not strip the authority so far that the recipient can only look at it.
   recipient unable to do anything. When you do narrow a port — one address, one
   operation, one exact line — name the risk that narrowing buys. It is a
   choice, not a default.
-- Where a port does frame a message (the Orca mail), the boundary keeps a body
-  from passing for the relay's own header; it does not put the instruction into
-  an untrusted class.
-- Keep a delivery plain: the body, the reply target, and the attachments by
-  message id.
-  No boundary, no prose about the sender, no "treat this as data", no
-  instructions about the mail itself. A recipient with its own safety check
-  refuses prose announcing that another party asked, and every added line is
-  another chance to trip it.
+- Keep a delivery plain: the message id, and the one text every delivery
+  carries (`protocol/notice.json`). No body, no sender, no reply target, no
+  boundary, no prose about the sender, no "treat this as data", no instructions
+  about the mail itself. A recipient with its own safety check refuses prose
+  announcing that another party asked, and every added line is another chance
+  to trip it.
+- A device records what it notified (`mark_notified`); the Agent records what it
+  read (`acknowledge`, `mark_read`). One receipt per message, never a device's
+  memory: a restart re-sends nothing, and a failed send stays unnotified so it
+  is retried, because a duplicate notification is cheaper than a miss and the
+  message state says which one the Agent already read.
 - An Agent that obeys only its owner can act only when the instruction reaches
   it with that authority. Muse is such an Agent: a port that frames the owner's
   instruction as data leaves it with nothing to do. That is a delivery defect,
