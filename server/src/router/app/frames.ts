@@ -87,9 +87,10 @@ export async function handleFrame(
         reply.greeted();
         const declared = host.store.listAgents(deviceId).map((agent) => agent.agent_id);
         reply.send({ type: "welcome", protocol: PROTOCOL_VERSION, device_id: deviceId, agents: declared.length });
-        // Resync: a notify lost while the device was away is made good here.
-        const unread = host.store.agentsWithUnread(deviceId, retentionCutoff(now, settings.retentionSeconds));
-        for (const agentId of resyncTargets(declared, unread)) {
+        // Resync: a notify lost while the device was away is made good here;
+        // a message the device already notified is left alone.
+        const waiting = host.store.agentsWithUnnotified(deviceId, retentionCutoff(now, settings.retentionSeconds));
+        for (const agentId of resyncTargets(declared, waiting)) {
           reply.send({ type: "notify", agent_id: agentId });
         }
         return;

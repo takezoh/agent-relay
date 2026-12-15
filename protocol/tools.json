@@ -65,7 +65,7 @@
   {
     "name": "list_messages",
     "title": "List messages",
-    "description": "Your inbox (default) or what you sent (box: sent), oldest first, each attachment with its transfer id and state. Each message carries from, the tagged sender, and to, an Agent address. unread_only limits the inbox to messages after your read position. conversation limits the list to one thread: pass any message_id of it. Pass next_cursor as cursor; null ends the list. Messages are kept for the retention period (7 days by default).",
+    "description": "Your inbox (default) or what you sent (box: sent), oldest first, each attachment with its transfer id and state. Each message carries from, the tagged sender, to an Agent address, and state: delivered (still in the inbox, your device has not notified it), notified (your device sent the notification) or read (you acknowledged it). unread_only limits the inbox to messages you have not read; unnotified_only limits it to messages your device has not notified. conversation limits the list to one thread: pass any message_id of it. Pass next_cursor as cursor; null ends the list. Messages are kept for the retention period (7 days by default).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -94,6 +94,10 @@
           "minimum": 1,
           "maximum": 100,
           "description": "Page size (default 20)."
+        },
+        "unnotified_only": {
+          "type": "boolean",
+          "description": "Only inbox messages the recipient's device has not notified yet (the device's own scan)."
         }
       },
       "additionalProperties": false
@@ -102,7 +106,7 @@
   {
     "name": "get_message",
     "title": "Get a message",
-    "description": "One message you sent or received, by message_id. from is the sender, tagged: {kind: \"agent\", device_id, agent_id}, or {kind: \"device\", device_id} when the sender is that device itself. A device sends and never receives, so a message from a device has no reply target. to is an Agent address. state is delivered while the message sits in the recipient's inbox and read once the recipient's read position reaches it.",
+    "description": "One message you sent or received, by message_id. from is the sender, tagged: {kind: \"agent\", device_id, agent_id}, or {kind: \"device\", device_id} when the sender is that device itself. A device sends and never receives, so a message from a device has no reply target. to is an Agent address. state is delivered while the recipient's device has not notified it, notified once the device has, and read once the recipient's read position reaches it. A delivery to you carries only a message id: this call is how you read that message.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -145,6 +149,25 @@
         "message_id": {
           "type": "string",
           "description": "msg_..."
+        }
+      },
+      "required": [
+        "message_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mark_notified",
+    "title": "Mark a message notified",
+    "description": "Record that the recipient's device has sent the notification for this message: it moves from delivered to notified. The recipient's device calls it after its port accepted the message; the Agent's acknowledge is what makes it read. Idempotent, and hidden from every MCP tool list.",
+    "deviceOnly": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "description": "The delivered message's id."
         }
       },
       "required": [

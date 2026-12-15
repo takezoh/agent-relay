@@ -30,9 +30,13 @@ const READ_POSITION = {
        PRIMARY KEY (device_id, agent_id)
      )`,
     `CREATE TABLE IF NOT EXISTS relay_message_reads (seq INTEGER PRIMARY KEY REFERENCES relay_messages(seq) ON DELETE CASCADE)`,
+    `CREATE TABLE IF NOT EXISTS relay_message_notified (seq INTEGER PRIMARY KEY REFERENCES relay_messages(seq) ON DELETE CASCADE)`,
   ],
   readExpr: `(m.seq <= COALESCE((SELECT p.position FROM relay_read_positions p
      WHERE p.device_id = m.to_device AND p.agent_id = m.to_agent), 0) OR EXISTS (SELECT 1 FROM relay_message_reads r WHERE r.seq=m.seq))`,
+  // Per message, not a position: a device may notify out of order (a failed
+  // send stops one message while later ones go), so there is nothing to move.
+  notifiedExpr: `EXISTS (SELECT 1 FROM relay_message_notified n WHERE n.seq=m.seq)`,
   advance(sql: SqlStorage, record: MessageRecord): void {
     sql.exec(
       `INSERT INTO relay_read_positions (device_id, agent_id, position) VALUES (?, ?, ?)
@@ -110,7 +114,7 @@ export const SCHEMA: readonly string[] = [
 
 const MESSAGE_COLUMNS = `m.seq, m.id, m.from_kind, m.from_device, m.from_agent, m.to_device, m.to_agent, m.subject,
   m.body, m.reply_to, m.thread_id, m.idempotency_key, m.created_at,
-  ${READ_MODEL.readExpr} AS is_read`;
+  ${READ_MODEL.readExpr} AS is_read, ${READ_MODEL.notifiedExpr} AS is_notified`;
 
 /** The key that stands for a sender in a unique index (see relay_messages_idem). */
 function idempotencyAgent(sender: Sender): string {
@@ -140,6 +144,7 @@ function rowToMessage(row: SqlRow): MessageRecord {
     thread_id: String(row.thread_id),
     ...(key !== undefined ? { idempotency_key: key } : {}),
     read: Number(row.is_read) === 1,
+    notified: Number(row.is_notified) === 1,
     created_at: String(row.created_at),
   };
 }
@@ -353,6 +358,7 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       const clauses = [...own, "m.created_at >= ?"];
       const params: SqlStorageValue[] = [query.caller.device_id, idempotencyAgent(query.caller), query.cutoff];
       if (query.unreadOnly) clauses.push(`NOT ${READ_MODEL.readExpr}`);
+      if (query.unnotifiedOnly) clauses.push(`NOT ${READ_MODEL.notifiedExpr}`);
       if (query.threadId !== undefined) {
         clauses.push("m.thread_id = ?");
         params.push(query.threadId);
@@ -376,16 +382,24 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       return { records, nextSeq: rows.length > limit && last?.seq !== undefined ? last.seq : null };
     },
 
-    agentsWithUnread(deviceId, cutoff) {
+    agentsWithUnnotified(deviceId, cutoff) {
       return sql
         .exec<SqlRow>(
           `SELECT DISTINCT m.to_agent AS agent_id FROM relay_messages m
-           WHERE m.to_device = ? AND m.created_at >= ? AND NOT ${READ_MODEL.readExpr}`,
+           WHERE m.to_device = ? AND m.created_at >= ? AND NOT ${READ_MODEL.notifiedExpr}`,
           deviceId,
           cutoff,
         )
         .toArray()
         .map((row) => String(row.agent_id));
+    },
+
+    markNotified(record) {
+      // One receipt per message, like mark_read. A device that notified a message
+      // and failed on an earlier one leaves the window out of order, so there is
+      // no position to advance.
+      if (record.seq !== undefined) sql.exec("INSERT OR IGNORE INTO relay_message_notified (seq) VALUES (?)", record.seq);
+      return getMessage(record.id) ?? { ...record, notified: true };
     },
 
     acknowledge(record) {

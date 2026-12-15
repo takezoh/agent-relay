@@ -48,6 +48,8 @@ export interface MessageRecord {
   idempotency_key?: string;
   /** Has the recipient acknowledged it? Computed by the store's read model. */
   read: boolean;
+  /** Has the recipient's device notified it? Computed by the store's notify model. */
+  notified: boolean;
   created_at: string;
 }
 
@@ -138,6 +140,7 @@ export function createMessage(input: {
     thread_id: input.parentThreadId ?? input.id,
     ...(input.send.idempotency_key ? { idempotency_key: input.send.idempotency_key } : {}),
     read: false,
+    notified: false,
     created_at: input.now,
   };
 }
@@ -217,6 +220,14 @@ export function decideIdempotency(
 // ------------------------------------------------------------------- views
 
 /**
+ * The message's state: delivered (in the inbox, the device has not notified it
+ * yet), notified (the device told its Agent), read (the Agent acknowledged it).
+ */
+export function publicState(record: MessageRecord): "delivered" | "notified" | "read" {
+  return record.read ? "read" : record.notified ? "notified" : "delivered";
+}
+
+/**
  * One message as the tools return it. `from` is the tagged sender, so a reader
  * never has to guess from a string whether an Agent or its device wrote it; `to`
  * is an Agent address. `state` is `delivered` once it is in the inbox (always,
@@ -234,7 +245,7 @@ export function publicMessage(record: MessageRecord): Record<string, unknown> {
     body: record.body,
     reply_to: record.reply_to ?? null,
     thread_id: record.thread_id,
-    state: record.read ? "read" : "delivered",
+    state: publicState(record),
     created_at: record.created_at,
   };
 }

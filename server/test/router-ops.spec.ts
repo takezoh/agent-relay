@@ -256,6 +256,31 @@ describe("inbox, read state and retention", () => {
     expect(sent.message).toMatchObject({ state: "read" });
   });
 
+  it("moves one message from delivered to notified to read, and only the recipient's device notifies it", async () => {
+    const id = await sendToBot("one");
+    const other = await sendToBot("two");
+    expect(result(await h.call(DEV_BOT, "get_message", { message_id: id })).message).toMatchObject({ state: "delivered" });
+    // The device reads what it has not notified; the Agent reads what it has not
+    // read. Before a notification, both see the same message.
+    expect((result(await h.call(DEV_BOT, "list_messages", { unnotified_only: true })).messages as unknown[]).length).toBe(2);
+    expect((result(await h.call(DEV_BOT, "list_messages", { unread_only: true })).messages as unknown[]).length).toBe(2);
+
+    expect(errorCode(await h.call(MUSE, "mark_notified", { message_id: id }))).toBe("message_not_notifiable");
+    expect(result(await h.call(DEV_BOT, "mark_notified", { message_id: id }))).toEqual({ message_id: id, state: "notified" });
+    // Idempotent, and it moves no read position: the message is still unread.
+    expect(result(await h.call(DEV_BOT, "mark_notified", { message_id: id }))).toEqual({ message_id: id, state: "notified" });
+    expect((result(await h.call(DEV_BOT, "list_messages", { unnotified_only: true })).messages as Record<string, unknown>[])
+      .map((message) => message.message_id)).toEqual([other]);
+    expect((result(await h.call(DEV_BOT, "list_messages", { unread_only: true })).messages as unknown[]).length).toBe(2);
+
+    // The Agent's acknowledge is what makes it read, and read implies notified.
+    expect(result(await h.call(DEV_BOT, "mark_read", { message_id: other }))).toEqual({ message_id: other, state: "read" });
+    expect((result(await h.call(DEV_BOT, "list_messages", { unnotified_only: true })).messages as unknown[]).length).toBe(0);
+    expect(errorCode(await h.call(DEV_BOT, "list_messages", { box: "sent", unnotified_only: true }))).toBe(
+      "invalid_unnotified_only",
+    );
+  });
+
   it("keeps one read position per recipient: acknowledging a message reads everything up to it", async () => {
     const first = await sendToBot("one");
     await sendToBot("two");

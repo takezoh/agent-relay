@@ -24,13 +24,14 @@ import {
   failure,
   isMessageId,
   publicMessage,
+  publicState,
   retentionCutoff,
   validateSendInput,
   type Failure,
 } from "../domain/messaging.js";
 import { notifyOnStore } from "../domain/notify.js";
 import { deviceFailure, findTool, resultTooLarge, validateCallInput } from "../../contract/tools.js";
-import { checkAcknowledge, checkCaller, checkReplyTo, resolveTo, visibleMessage } from "../domain/policy.js";
+import { checkAcknowledge, checkCaller, checkReplyTo, isRecipient, resolveTo, visibleMessage } from "../domain/policy.js";
 import type { Principal } from "../client.js";
 import { isDeviceOp, type CallError, type HandoffOp, type Op } from "../../contract/frames.js";
 import type { DeviceRow, StorePort } from "../ports/store.js";
@@ -142,6 +143,8 @@ export async function runOp(op: Op, args: Record<string, unknown>, ctx: OpContex
       return getMessage(args, ctx);
     case "acknowledge":
       return acknowledge(args, ctx);
+    case "mark_notified":
+      return markNotified(args, ctx);
     case "mark_read":
       return markRead(args, ctx);
     case "get_device_tools":
@@ -308,6 +311,12 @@ function listMessages(args: Record<string, unknown>, ctx: OpContext): OpResult {
   if (unreadOnly && box === "sent") {
     return fail(failure("invalid_unread_only", "unread_only applies to the inbox.", 400));
   }
+  // A device reads what it has not notified yet; an Agent reads what it has not
+  // read. Both are inbox-only, like unread_only.
+  const unnotifiedOnly = args.unnotified_only === true;
+  if (unnotifiedOnly && box === "sent") {
+    return fail(failure("invalid_unnotified_only", "unnotified_only applies to the inbox.", 400));
+  }
   let threadId: string | undefined;
   if (args.conversation !== undefined) {
     if (!isMessageId(args.conversation)) {
@@ -332,6 +341,7 @@ function listMessages(args: Record<string, unknown>, ctx: OpContext): OpResult {
     caller: ctx.caller,
     box,
     unreadOnly,
+    unnotifiedOnly,
     ...(threadId ? { threadId } : {}),
     ...(afterSeq !== undefined ? { afterSeq } : {}),
     limit: clampLimit(args.limit),
@@ -354,6 +364,20 @@ function getMessage(args: Record<string, unknown>, ctx: OpContext): OpResult {
   const found = loadVisible(args, ctx);
   if (!found.ok) return fail(found);
   return ok({ message: {...publicMessage(found.record), attachments:ctx.transfers?.refs(found.record.id) ?? []} });
+}
+
+/**
+ * The recipient's device says it notified this message. It moves nothing else:
+ * whether the Agent read it is the Agent's own acknowledge.
+ */
+function markNotified(args: Record<string, unknown>, ctx: OpContext): OpResult {
+  const found = loadVisible(args, ctx);
+  if (!found.ok) return fail(found);
+  if (!isRecipient(found.record, ctx.caller)) {
+    return fail(failure("message_not_notifiable", "Only the recipient's device notifies a message.", 409));
+  }
+  const record = ctx.store.markNotified(found.record);
+  return ok({ message_id: record.id, state: publicState(record) });
 }
 
 function acknowledge(args: Record<string, unknown>, ctx: OpContext): OpResult {

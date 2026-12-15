@@ -41,6 +41,8 @@ export interface MessageQuery {
   caller: Sender;
   box: "inbox" | "sent";
   unreadOnly: boolean;
+  /** Only messages the recipient's device has not notified yet. */
+  unnotifiedOnly: boolean;
   threadId?: string;
   /** Only messages after this seq (the cursor). */
   afterSeq?: number;
@@ -89,8 +91,8 @@ export interface StorePort {
   /** Free an idempotency key whose message is past retention (`created_at < cutoff`). */
   deleteExpiredByKey(from: Sender, key: string, cutoff: string): void;
   listMessages(query: MessageQuery): MessagePage;
-  /** Agents of one device that have unread, retained messages. */
-  agentsWithUnread(deviceId: string, cutoff: string): string[];
+  /** Agents of one device that have messages the device has not notified yet. */
+  agentsWithUnnotified(deviceId: string, cutoff: string): string[];
   /**
    * Move the recipient's read position up to this message (never down), which
    * marks it and every earlier message of that inbox read. Returns the message
@@ -99,6 +101,12 @@ export interface StorePort {
   acknowledge(record: MessageRecord): MessageRecord;
   /** Mark only this message read; the read position does not move. */
   markRead(record: MessageRecord): MessageRecord;
+  /**
+   * Record that the recipient's device notified this message. Idempotent; no
+   * position moves (a device may notify out of order). Returns the message as
+   * now stored.
+   */
+  markNotified(record: MessageRecord): MessageRecord;
   /** Delete up to `limit` messages created before `cutoff`; returns how many. */
   deleteExpired(cutoff: string, limit: number): number;
 }

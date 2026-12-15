@@ -9,8 +9,9 @@ import tools from "../../../../protocol/tools.json";
 import { isHandoffOp, isOp, type CallError, type Op } from "../../contract/frames.js";
 import type { ToolDefinition, ToolResult } from "./jsonrpc.js";
 
-const definitions: readonly ToolDefinition[] = tools;
-export const TOOLS = definitions.filter(tool => !isHandoffOp(tool.name));
+const definitions: readonly (ToolDefinition & { deviceOnly?: boolean })[] = tools;
+/** The ops an MCP client is offered: device-only ops are the device's own scan. */
+export const TOOLS = definitions.filter(tool => !isHandoffOp(tool.name) && !tool.deviceOnly);
 export const HANDOFF_TOOLS = definitions.filter(tool => isHandoffOp(tool.name));
 
 export function toolOp(name: string): Op | null {

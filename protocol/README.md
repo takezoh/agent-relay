@@ -7,15 +7,15 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 | Router (TypeScript) | `server/src/contract/frames.ts`, `server/src/router/` |
 | MCP devices (TypeScript) | `server/src/contract/frames.ts`, `server/src/devices/`, `server/src/mounts/mcp/` |
 | Daemon (Go) | `daemon/internal/contract/` |
-| Embedded contract for Go | `protocol/protocol.go` (`version`, `tools.json`) |
+| Embedded contract for Go | `protocol/protocol.go` (`version`, `tools.json`, `notice.json`) |
 
 ## Model
 
 - **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and calls with `call`.
 - **Agent**: a sender and a recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
 - **Sender**: a message comes from an Agent or from the device itself. The sender is tagged: `{"kind":"agent","device_id","agent_id"}` or `{"kind":"device","device_id"}`. The tag decides; the presence of `agent_id` never does. A device sends and cannot receive, so a message from a device has no reply target.
-- **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. Only an Agent receives: a device has no inbox. A stored message is `delivered`, and `read` once the recipient's read position reaches it. That `state` is the only read signal the tools return.
-- **notify** tells a connected device that one of its Agents has unread messages. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads the inbox and hands each message to the Orca bot; an MCP device leaves the inbox to its client or delivers it (the Muse profile emails every unread message (subject and body) and marks it read).
+- **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. Only an Agent receives: a device has no inbox. A stored message is `delivered`; it becomes `notified` when the recipient's device says it sent the notification, and `read` once the recipient's read position reaches it. That `state` is the whole of it.
+- **notify** tells a connected device that one of its Agents has a message the device has not notified yet. It is a hint, not a delivery. What the device does next is up to the device: the daemon reads those messages and hands each one to the Orca bot as a notification; an MCP device leaves the inbox to its client or delivers it (the Muse profile emails one notification per message and records it with `mark_notified`).
 
 ## Version
 
@@ -35,6 +35,7 @@ Version 1 is the only revision: there is no compatibility layer and no additive-
 protocol/
   version                  Protocol revision as a single integer
   tools.json               The tools every Agent sees; the tool names are the call ops
+  notice.json              The text every delivery carries besides the message id
   schema/*.json            JSON Schema draft 2020-12, one file per frame type
   fixtures/device-*.json   Device -> router examples
   fixtures/router-*.json   Router -> device examples
@@ -63,7 +64,7 @@ A fixture is named `<sender>-<frame>[-<variant>].json` and must match `schema/<f
 | `tools_snapshot` | device | `tools[]` | Replaces the device's tool list, whenever it changes after `hello`. |
 | `tool_call` | router | `call_id`, `tool`, `arguments`, `caller`, `timeout_ms`, optional `request_id` | One call of a declared tool, made by the Agent `caller` with `call_device_tool`. |
 | `tool_result` | device | `call_id`, `ok`, `result` or `error{code,message}` | The answer to one `tool_call`, once. |
-| `notify` | router | `agent_id` | That Agent has unread messages. |
+| `notify` | router | `agent_id` | That Agent has messages its device has not notified yet. The device delivers a notification that carries only the message id and then records it; it never advances the recipient's read position. |
 | `ping` / `pong` | device / router | — | Application-level liveness. WebSocket control pings work as well. |
 | `error` | router | `code`, `message` | The last frame could not be used. A failed operation is a `call_result` with `ok: false`, not an `error`. |
 
@@ -80,10 +81,11 @@ Agents: `{agent_id, name, description?, paused?}`, at most 500 per list. A malfo
 | `get_message` | `message_id` | `message` |
 | `acknowledge` | `message_id` | `message_id`, `state: "read"`; moves the read position up to that message |
 | `mark_read` | `message_id` | `message_id`, `state: "read"`; marks only this message read, without moving the read position |
+| `mark_notified` | `message_id` | `message_id`, `state: "notified"`; the recipient's device records that it sent the notification. Device-only: no MCP tool list offers it. |
 | `get_device_tools` | `device` | `device{device_id,name,platform,version,connected,last_seen,reachable_until,stale,stale_reasons}`, `tools[]`, `updated_at`, `skipped_tools` |
 | `call_device_tool` | `device`, `tool`, optional `arguments`, `timeout_seconds`, `request_id` | `device_id`, `tool`, `result` (what the device returned) |
 
-A message is `{message_id, from, to, subject, body, reply_to, thread_id, state, created_at}` (plus `attachments` on the tool results). `from` is the tagged sender, `to` an Agent address, `state` `delivered` or `read`. `thread_id` is the first message of the conversation; `conversation` lists one thread. A message carries no category or severity: the sender and `reply_to` are the whole shape.
+A message is `{message_id, from, to, subject, body, reply_to, thread_id, state, created_at}` (plus `attachments` on the tool results). `from` is the tagged sender, `to` an Agent address, `state` `delivered`, `notified` or `read`. `thread_id` is the first message of the conversation; `conversation` lists one thread. A message carries no category or severity: the sender and `reply_to` are the whole shape.
 
 ### Rules
 
@@ -123,7 +125,9 @@ The Remote MCP device stops declaring an MCP Agent `RELAY_MCP_AGENT_IDLE_SECONDS
 
 ## Read state
 
-Each recipient Agent has one read position: the highest `seq` it acknowledged. A message is read when its position in the inbox is at or below that, so `acknowledge(message_id)` marks that message and every earlier one read; the position never moves back. There is no per-message read flag. `unread_only` and the resync after `hello` use the same rule, and a sender sees `state: read` once the recipient's position reaches its message. A device that hands messages over in inbox order (the daemon) acknowledges each one after handing it over and stops at the first one it cannot hand over, so the position never passes a message the Agent has not received.
+Each recipient Agent has one read position: the highest `seq` it acknowledged. A message is read when its position in the inbox is at or below that, so `acknowledge(message_id)` marks that message and every earlier one read; the position never moves back. There is no per-message read flag. `unread_only` uses the same rule, and a sender sees `state: read` once the recipient's position reaches its message. A read message counts as notified.
+
+Notification is the device's side: one receipt per message (`mark_notified`), never a position, because a device may deliver out of order. `list_messages` with `unnotified_only` is the device's scan, and the resync after `hello` notifies only Agents with an unnotified message. The device never advances the read position: the Agent does that.
 
 ## Cross-implementation checks
 

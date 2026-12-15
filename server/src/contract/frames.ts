@@ -27,6 +27,7 @@ export const OPS = [
   "get_message",
   "acknowledge",
   "mark_read",
+  "mark_notified",
   "get_device_tools",
   "call_device_tool",
   "begin_transfer",

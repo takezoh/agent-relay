@@ -19,7 +19,13 @@ export class MemoryStore implements StorePort {
   readonly positions = new Map<string, number>();
   /** Individual receipts, as relay_message_reads. */
   readonly receipts = new Set<number>();
+  /** Per-message notify receipts, as relay_message_notified. */
+  readonly notified = new Set<number>();
   private seq = 0;
+
+  private isNotified(message: MessageRecord): boolean {
+    return this.notified.has(message.seq ?? 0);
+  }
 
   private isRead(message: MessageRecord): boolean {
     const seq = message.seq ?? 0;
@@ -30,7 +36,8 @@ export class MemoryStore implements StorePort {
   }
 
   private view(message: MessageRecord): MessageRecord {
-    return { ...message, read: this.isRead(message) };
+    const read = this.isRead(message);
+    return { ...message, read, notified: read || this.isNotified(message) };
   }
 
   getDevice(deviceId: string): DeviceRow | null {
@@ -149,6 +156,7 @@ export class MemoryStore implements StorePort {
         own &&
         message.created_at >= query.cutoff &&
         (!query.unreadOnly || !this.isRead(message)) &&
+        (!query.unnotifiedOnly || !(this.isRead(message) || this.isNotified(message))) &&
         (query.threadId === undefined || message.thread_id === query.threadId) &&
         (query.afterSeq === undefined || (message.seq ?? 0) > query.afterSeq)
       );
@@ -158,13 +166,15 @@ export class MemoryStore implements StorePort {
     return { records, nextSeq: matches.length > query.limit && last?.seq !== undefined ? last.seq : null };
   }
 
-  agentsWithUnread(deviceId: string, cutoff: string): string[] {
+  agentsWithUnnotified(deviceId: string, cutoff: string): string[] {
     return [
       ...new Set(
         this.messages
           .filter(
             (message) =>
-              message.to.device_id === deviceId && message.created_at >= cutoff && !this.isRead(message),
+              message.to.device_id === deviceId &&
+              message.created_at >= cutoff &&
+              !(this.isRead(message) || this.isNotified(message)),
           )
           .map((message) => message.to.agent_id),
       ),
@@ -175,6 +185,11 @@ export class MemoryStore implements StorePort {
     const key = `${record.to.device_id}/${record.to.agent_id}`;
     this.positions.set(key, Math.max(this.positions.get(key) ?? 0, record.seq ?? 0));
     return this.getMessage(record.id) ?? { ...record, read: true };
+  }
+
+  markNotified(record: MessageRecord): MessageRecord {
+    if (record.seq !== undefined) this.notified.add(record.seq);
+    return this.getMessage(record.id) ?? { ...record, notified: true };
   }
 
   markRead(record: MessageRecord): MessageRecord {
