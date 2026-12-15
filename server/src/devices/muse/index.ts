@@ -1,4 +1,4 @@
-import { formatSender, type Sender } from "../../contract/agent.js";
+import { RELAY_NOTICE } from "../../contract/notice.js";
 
 export function museMail(env: RelayEnv) {
   const { MUSE_GMAIL_CLIENT_ID: clientId, MUSE_GMAIL_CLIENT_SECRET: clientSecret,
@@ -34,46 +34,22 @@ function base64UrlUtf8(text: string): string {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-/** One attachment reference as list_messages returns it. */
-export interface MuseAttachmentRef {
-  transfer_id: string;
-  name: string;
-  mime: string;
-  size: number;
-  state: string;
-}
-
 /**
- * The Muse email port. The message is the email: the body is the mail body, and
- * the relay calls it takes follow it — how to reply (a message an Agent sent) and
- * the attachments by message id (when there are any).
+ * The Muse email port: the new-arrival notification.
+ *
+ * The mail is not the message. It carries the message id and the one text every
+ * delivery carries; the Agent reads the message itself by that id.
  */
 export function buildMuseMessageNotice(input: {
   id: string;
-  from: Sender;
-  to: string;
-  body: string;
   fromAddress: string;
   toAddress: string;
-  attachments?: readonly MuseAttachmentRef[];
 }): string {
   const headers = [
     `From: ${input.fromAddress}`,
     `To: ${input.toAddress}`,
     "Subject: Agent Relay message",
   ];
-  // The body carries only the message. At its end, the relay calls it takes: the
-  // reply (an Agent's message: a device cannot receive one), then the attachments
-  // by message id when there are any.
-  const calls = [
-    ...(input.from.kind === "agent"
-      ? [`To reply, call send_message addressed to ${formatSender(input.from)} with reply_to ${input.id}.`]
-      : []),
-    ...(input.attachments?.length
-      ? [`This message has attachments; call list_attachments with message_id ${input.id}.`]
-      : []),
-  ];
-  const body = [input.body, ...(calls.length ? ["", ...calls] : [])].join("\r\n");
-
+  const body = [input.id, ...RELAY_NOTICE.split("\n")].join("\r\n");
   return base64UrlUtf8([...headers, "", body].join("\r\n"));
 }

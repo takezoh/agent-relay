@@ -42,7 +42,7 @@ src/
       store.ts          The SQL implementation of StorePort (relay_* tables)
       transfers.ts      Attachment transfer implementation
   devices/              Device implementations (what the router sees as a device)
-    muse/               Muse device: descriptor, reply scope, Gmail delivery of each message body, runtime
+    muse/               Muse device: descriptor, the Gmail notification port, runtime
     duet/               Duet device: descriptor and empty runtime
     dots/               Dots device: events, unread scan, alarm, runtime
     registry.ts         Device descriptors, runtimeFor(name, owner, ctx)
@@ -89,7 +89,7 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 | `relay_device_tools` | Each device's declared tool list, as JSON |
 
 - `send_message` stores the message and sends `notify` to the recipient's device if it is connected. That is delivery; nothing is queued or retried, and there is no alarm.
-- After every `hello`, the router sends `notify` for each of the device's Agents that has unread messages.
+- After every `hello`, the router sends `notify` for each of the device's Agents that has a message the device has not notified yet.
 - Before a send, the router asks a connected recipient device to re-read its Agents (`agents_refresh`) and waits up to `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`. `list_agents` does the same for every connected device.
 - Maintenance runs lazily on incoming frames: devices past the grace period are removed, and up to 200 messages past the retention period are deleted per frame. Every read path applies the retention rule itself, so when deletion runs does not change what anyone sees.
 - A `hello` with another protocol revision gets `error` (`protocol_mismatch`) and the socket is closed with 1002.
@@ -110,9 +110,9 @@ Each device runs as its own `RemoteMcpDevice` host instance. Muse uses the objec
 
 The generic `/mcp/<agent>` route is retired: create one owner-only Access application and unique audience per `/<device>/mcp` URL. `ACCESS_AUD_MCP` is kept only as an optional exclusion audience. Point the Muse connector at `/muse/mcp`. The connector uses the existing agent address and inbox. `list_agents` returns the address to use when sending to any client.
 
-- **Muse** delivers every unread message as one email from the owner's sending address to the fixed Muse mailbox: the body as the mail body, one line naming the reply target and, when the message carries attachments, one line naming `list_attachments`. Nothing else is added. Each message is durably claimed before sending, including when the provider response is lost; the claim row is not an archive. The inbox stays available through the relay tools. See [Muse Gmail setup and acceptance](../docs/operations/muse-gmail.md).
+- **Muse** delivers one email per unread message from the owner's sending address to the fixed Muse mailbox: the message id and the delivery text (`protocol/notice.json`). Nothing else is added, and the device never marks the message read. After Gmail accepts the mail the device calls `mark_notified`; a failed or ambiguous send stays unnotified and is retried, so a duplicate is possible and a lost notification is not. The message stays available through `get_message` until the Agent acknowledges it or the retention period ends, and the Agent can list its own unread inbox. See [Muse Gmail setup and acceptance](../docs/operations/muse-gmail.md).
 - **Duet** supports all relay tools and has no outbound notification configuration.
-- **Dots** uses Streamable HTTP and advertises `inbox.unread` through `events/list`. Each subscription watches the authenticated subject's own Dots inbox. Configure `DOTS_ACCESS_SUBJECTS` with the allowed verified JWT subjects. Remove a subject there to revoke its event delivery as well as access to the MCP route. The subscription grants up to 24 hours and supports refresh, signing-key rotation, and idempotent unsubscribe. Events carry only `{ "unread": true }`, with no replay cursor. Pending events persist and retry on transport failures, 408, 429, and 5xx, up to five total attempts. HTTP 410 also removes the subscription.
+- **Dots** uses Streamable HTTP and advertises `inbox.unread` through `events/list`. Each subscription watches the authenticated subject's own Dots inbox. Configure `DOTS_ACCESS_SUBJECTS` with the allowed verified JWT subjects. Remove a subject there to revoke its event delivery as well as access to the MCP route. The subscription grants up to 24 hours and supports refresh, signing-key rotation, and idempotent unsubscribe. Events carry only `{ "message_id": "msg_…" }`, with no replay cursor; the signature says the event came from the relay. Pending events persist and retry on transport failures, 408, 429, and 5xx, up to five total attempts. HTTP 410 also removes the subscription.
 
 Dots requires a trusted HTTPS egress endpoint at `DOTS_EGRESS_URL` (the `/deliver` path). Build it with `go build ./server/dots-egress` from the repository root. Run it behind a trusted TLS terminator with a shared `DOTS_EGRESS_TOKEN` of at least 32 characters, the same exact `DOTS_CALLBACK_HOSTS` comma-separated list on both processes, and `DOTS_EGRESS_LISTEN` if the default loopback listener `127.0.0.1:8788` is unsuitable. Configure only callback hosts operated by the receiving service. The egress service resolves and checks public addresses for every request, connects to a checked address, verifies TLS using the callback hostname, and returns the callback status without following redirects. The Worker signs the callback body before passing it to egress. See the [OpenAI MCP Events reference](https://developers.openai.com/plugins/build/mcp-events).
 

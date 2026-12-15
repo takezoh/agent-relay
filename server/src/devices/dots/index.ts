@@ -23,13 +23,13 @@ export const DOTS_SCHEMA = [
 
 const eventDefinition = {
   name: EVENT,
-  description: "A new unread message reached the connected Dots inbox. Use relay tools to read it.",
+  description: "A new message reached this inbox. Only the message id is delivered; process the message according to the approved flow.",
   delivery: ["webhook"],
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   payloadSchema: {
     type: "object",
-    properties: { unread: { type: "boolean", const: true } },
-    required: ["unread"],
+    properties: { message_id: { type: "string" } },
+    required: ["message_id"],
     additionalProperties: false,
   },
 };
@@ -257,7 +257,7 @@ export class DotsEvents {
     let retry = true;
     try {
       const { response, status } = await this.post(url, subscription.id, secrets, job.event_id, {
-        eventId: job.event_id, name: EVENT, timestamp: job.occurred, data: { unread: true }, cursor: null,
+        eventId: job.event_id, name: EVENT, timestamp: job.occurred, data: { message_id: job.message_id }, cursor: null,
       }, AbortSignal.timeout(TIMEOUT_MS), () => {
         const current = this.get(subscription.id);
         return current !== undefined && current.secret === subscription.secret && current.expires > Date.now() &&

@@ -1,5 +1,6 @@
 import { env, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RELAY_NOTICE } from "../src/contract/notice.js";
 import { sha256 } from "../src/devices/dots/index.js";
 import { authHeaders, BOT_DEVELOPER, connectDevice, fetchAs, okResult, ORIGIN, routerStub, sayHello, TEST_CLIENT_ID } from "./helpers.js";
 
@@ -35,7 +36,7 @@ function stub(name: string) {
   return env.REMOTE_MCP.get(env.REMOTE_MCP.idFromName(name));
 }
 
-it("delivers every message to Muse by email, marks it read, and hides the inbox list", async () => {
+it("delivers one notification per message to Muse and never moves its read position", async () => {
   const muse = stub("remote-mcp");
   const notices: string[] = [];
   const gmail = vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
@@ -67,12 +68,16 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     expect((await original.json<Record<string, any>>()).result.structuredContent.agents
       .find((agent: { self: boolean }) => agent.self).agent).toBe(MUSE);
 
+    const handshake = await rpc("/muse/mcp", "initialize");
+    expect(handshake.result.instructions).toBe(RELAY_NOTICE);
     const listed = (await rpc("/muse/mcp", "tools/list")).result.tools.map((tool: { name: string }) => tool.name);
-    expect(listed).not.toContain("list_messages");
-    expect(listed).not.toContain("acknowledge");
+    // The Agent reads its unread inbox on its own turns too, so a notification
+    // that never went out is still seen. mark_notified is the device's own op.
     expect(listed).toEqual(expect.arrayContaining([
-      "send_message", "begin_transfer", "transfer_status", "list_attachments", "complete_transfer", "abort_transfer",
+      "list_messages", "get_message", "acknowledge", "mark_read", "send_message", "begin_transfer",
+      "transfer_status", "list_attachments", "complete_transfer", "abort_transfer",
     ]));
+    expect(listed).not.toContain("mark_notified");
 
     const first = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
       to: MUSE, subject: "Report", body: "本文 <b>& unicode 🙂",
@@ -85,15 +90,23 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     const secondNotice = notices.find(notice => notice.includes(secondId));
     expect(firstNotice).toBeDefined();
     expect(secondNotice).toBeDefined();
-    expect(firstNotice).toContain("本文 <b>& unicode 🙂");
-    expect(firstNotice).toContain("To reply, call send_message addressed to");
-    expect(firstNotice).toContain("reply_to " + firstId + ".");
-    expect(secondNotice).toContain("plain body");
+    // The mail is the notification: the id and the delivery notice, nothing
+    // of the message itself.
+    const notice = [firstId, ...RELAY_NOTICE.split("\n")].join("\r\n");
+    expect(firstNotice).toContain("Subject: Agent Relay message");
+    expect(firstNotice).toContain(notice);
+    expect(firstNotice).not.toContain("本文 <b>& unicode 🙂");
     expect(firstNotice).toContain("From: owner@example.test");
     expect(firstNotice).toContain("To: muse@example.test");
+    expect(secondNotice).toContain([secondId, ...RELAY_NOTICE.split("\n")].join("\r\n"));
+    // Notified, not read: the device said it sent the notification, and the
+    // Agent's own read position has not moved.
+    expect((await tool("/muse/mcp", "get_message", { message_id: firstId })).message.state).toBe("notified");
+    expect((await tool("/muse/mcp", "list_messages", { unnotified_only: true })).messages).toEqual([]);
     expect(gmail).toHaveBeenCalledTimes(4);
 
-    // A reconnect must not send the same notice again: the claim is in the device.
+    // A reconnect must not send the same notice again: the router holds the
+    // notified state.
     await runInDurableObject(routerStub(), (_instance, state) => {
       for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "reconnect");
     });
@@ -104,7 +117,7 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     expect(notices).toHaveLength(2);
     expect(gmail).toHaveBeenCalledTimes(4);
 
-    // A failed email leaves the message unread.
+    // A failed email leaves the message unnotified, so a later scan retries it.
     const encode = globalThis.btoa.bind(globalThis);
     const broken = vi.spyOn(globalThis, "btoa").mockImplementation(value => {
       if (value.startsWith("From: owner@example.test")) throw new Error("fixture MIME conversion failed");
@@ -113,9 +126,9 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
     const failed = okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "never mailed" }));
     const failedId = (failed.message as { message_id: string }).message_id;
     await vi.waitFor(() => expect(broken.mock.calls.some(([value]) => value.startsWith("From: owner@example.test"))).toBe(true));
-    expect(await runInDurableObject(muse, (_instance, state) =>
-      state.storage.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", failedId).toArray()[0]?.gmail,
-    )).toBe(0);
+    expect((await tool("/muse/mcp", "get_message", { message_id: failedId })).message.state).toBe("delivered");
+    expect((await tool("/muse/mcp", "list_messages", { unnotified_only: true })).messages
+      .map((message: { message_id: string }) => message.message_id)).toEqual([failedId]);
     expect(notices).toHaveLength(2);
   } finally {
     laptop.close();
@@ -123,7 +136,7 @@ it("delivers every message to Muse by email, marks it read, and hides the inbox 
   }
 });
 
-it("delivers a message that carries a file by naming list_attachments, and marks it read", async () => {
+it("delivers the same notification for a message that carries a file", async () => {
   const muse = stub("remote-mcp");
   const notices: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
@@ -163,15 +176,16 @@ it("delivers a message that carries a file by naming list_attachments, and marks
     const id = (sent.message as { message_id: string }).message_id;
     await vi.waitFor(() => expect(notices).toHaveLength(1));
     const notice = notices[0]!;
-    expect(notice).toContain("see file");
-    expect(notice).toContain(`call list_attachments with message_id ${id}.`);
-    // The mail names one call; it lists every attachment of the message.
+    // Attachments are not named in the mail either: the message id reaches
+    // them through list_attachments.
+    expect(notice).toContain([id, ...RELAY_NOTICE.split("\n")].join("\r\n"));
+    expect(notice).not.toContain("see file");
+    expect(notice).not.toContain("list_attachments");
     const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_attachments", { message_id: id }));
     expect((listed.attachments as { transfer_id: string; state: string }[]).map((a) => [a.transfer_id, a.state]))
       .toEqual([[begin.transfer_id, "complete"]]);
-    await vi.waitFor(async () => expect(await runInDurableObject(muse, (_instance, state) =>
-      state.storage.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", id).toArray()[0]?.gmail,
-    )).toBe(1));
+    await vi.waitFor(async () => expect((await tool("/muse/mcp", "get_message", { message_id: id })).message.state)
+      .toBe("notified"));
   } finally {
     laptop.close();
     await laptop.closed;
@@ -249,7 +263,10 @@ it("verifies and signs Dots deliveries, retries with the same ID, and isolates s
   try {
     await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
     await tool(path, "list_agents");
-    okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: `cf:${dotsName}/dots`, body: "Private Dots body" }));
+    const dotsSent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", {
+      to: `cf:${dotsName}/dots`, body: "Private Dots body",
+    }));
+    const dotsId = (dotsSent.message as { message_id: string }).message_id;
     await vi.waitFor(() => expect(deliveries).toHaveLength(1), { timeout: 4000 });
     const first = deliveries[0];
     if (!first) throw new Error("Missing event delivery");
@@ -257,9 +274,11 @@ it("verifies and signs Dots deliveries, retries with the same ID, and isolates s
     expect(first.headers["webhook-signature"]).toBe(
       `${await expectedSignature(first, rotatedSecret)} ${await expectedSignature(first, secret)}`,
     );
+    // The event is the delivery: the message id, and nothing of the message.
     expect(JSON.parse(first.body)).toMatchObject({
-      eventId: first.headers["webhook-id"], name: "inbox.unread", data: { unread: true }, cursor: null,
+      eventId: first.headers["webhook-id"], name: "inbox.unread", cursor: null, data: { message_id: dotsId },
     });
+    expect(Object.keys(JSON.parse(first.body).data)).toEqual(["message_id"]);
     expect(first.body).not.toContain("Private Dots body");
     expect((await tool(path, "list_messages", { unread_only: true }, "dots-other")).messages).toEqual([]);
     expect((await tool(path, "list_messages", { unread_only: true })).messages[0].body).toBe("Private Dots body");

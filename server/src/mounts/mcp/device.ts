@@ -30,6 +30,8 @@ export interface DeviceRuntime {
   readonly allowedOps?: readonly string[];
   /** Extra MCP tools this device adds (beyond tools.json and handoff). */
   tools(subject: string | undefined): readonly ToolDefinition[];
+  /** What the MCP handshake tells this device's client (absent: nothing). */
+  readonly instructions?: string;
   /** Return a result to intercept the call before it reaches the router. */
   beforeCall(agentId: string, tool: string, args: Record<string, unknown>): Promise<ToolResult | undefined>;
   afterCall(agentId: string, tool: string, args: Record<string, unknown>, result: ToolResult): void;

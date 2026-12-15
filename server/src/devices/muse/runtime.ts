@@ -1,27 +1,20 @@
 /**
  * The Muse device runtime: the email port.
  *
- * The device reads its Agent's inbox on notify and delivers each message through
- * its port (email): the message body as the mail body, with the reply target. It
- * marks the message read after the email is accepted.
+ * The device reads the messages its Agent's inbox still has unnotified, on
+ * notify and on every request, and delivers one notification per message
+ * through its port (email): the message id and the text every delivery
+ * carries. It then marks the message notified, which is what stops a second
+ * send.
+ *
+ * It never advances the Agent's read position: whether a message is read
+ * belongs to the Agent, which acknowledges it — and which also reads its unread
+ * inbox on its own turns, so a notification that never went out is still seen.
  */
 
-import { buildMuseMessageNotice, museMail, type MuseAttachmentRef } from "./index.js";
-import { parseSender, type Sender } from "../../contract/agent.js";
+import { buildMuseMessageNotice, museMail } from "./index.js";
+import { RELAY_NOTICE } from "../../contract/notice.js";
 import type { DeviceContext, DeviceRuntime } from "../../mounts/mcp/device.js";
-
-function attachmentRefs(raw: unknown): MuseAttachmentRef[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((entry): entry is MuseAttachmentRef => {
-    if (typeof entry !== "object" || entry === null) return false;
-    const value = entry as Record<string, unknown>;
-    return (
-      typeof value.transfer_id === "string" && /^tr_[a-f0-9]{32}$/.test(value.transfer_id) &&
-      typeof value.name === "string" && typeof value.mime === "string" &&
-      typeof value.size === "number" && typeof value.state === "string"
-    );
-  });
-}
 
 export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
   let scanning: Promise<void> | undefined;
@@ -33,7 +26,7 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       scanning = (async () => {
         while (rescan) {
           rescan = false;
-          await scanUnread();
+          await scanUnnotified();
         }
       })().catch(() => {
         // The next notify or hello resync can scan again.
@@ -44,75 +37,43 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
     return scanning;
   }
 
-  async function scanUnread(): Promise<void> {
+  async function scanUnnotified(): Promise<void> {
     let cursor: string | null = null;
     do {
-      const result = await ctx.call("muse", "list_messages", { unread_only: true, limit: 100, cursor });
+      const result = await ctx.call("muse", "list_messages", { unnotified_only: true, limit: 100, cursor });
       if (result.isError || !Array.isArray(result.structured.messages)) return;
       for (const message of result.structured.messages) {
-        const from = parseSender(message?.from);
-        if (typeof message?.message_id !== "string" || typeof message.created_at !== "string" ||
-            typeof message.body !== "string" || !from || typeof message.to !== "string") continue;
-        const delivered = await notifyMessage({
-          message_id: message.message_id,
-          created_at: message.created_at,
-          body: message.body,
-          from,
-          to: message.to,
-          attachments: attachmentRefs(message.attachments),
-        });
-        if (delivered) {
-          // The device delivered the message through its port; mark it read as
-          // the daemon does after handing a message to its bot.
-          await ctx.call("muse", "mark_read", { message_id: message.message_id });
-        }
+        if (typeof message?.message_id !== "string" || typeof message.created_at !== "string") continue;
+        // A failed send stops the scan and leaves the message unnotified, so the
+        // next scan offers it again. A duplicate is cheaper than a miss: the
+        // Agent sees the same message id and its state says whether it is read.
+        if (!await notifyMessage({ message_id: message.message_id, created_at: message.created_at })) return;
       }
       cursor = typeof result.structured.next_cursor === "string" ? result.structured.next_cursor : null;
     } while (cursor);
   }
 
-  /** True when this message has been delivered by email (now or earlier). */
-  async function notifyMessage(message: {
-    message_id: string;
-    created_at: string;
-    body: string;
-    from: Sender;
-    to: string;
-    attachments: MuseAttachmentRef[];
-  }): Promise<boolean> {
+  /** True once the mail was accepted and the message marked notified. */
+  async function notifyMessage(message: { message_id: string; created_at: string }): Promise<boolean> {
     const cutoff = new Date(Date.now() - ctx.settings().retentionSeconds * 1000).toISOString();
-    if (!/^msg_[0-9a-f]{12}$/.test(message.message_id) || !Number.isFinite(Date.parse(message.created_at))) return false;
-    if (message.created_at < cutoff) return false;
+    if (!/^msg_[0-9a-f]{12}$/.test(message.message_id) || !Number.isFinite(Date.parse(message.created_at))) return true;
+    if (message.created_at < cutoff) return true;
     const mail = museMail(ctx.env);
     const fromAddress = ctx.env.MUSE_NOTICE_FROM;
     const toAddress = ctx.env.MUSE_NOTICE_TO;
     if (!mail || !fromAddress || !toAddress) return false;
 
-    ctx.sql.exec("DELETE FROM muse_notices WHERE occurred < ?", cutoff);
-    const claim = ctx.sql.exec(
-      "INSERT OR IGNORE INTO muse_notices (id, occurred) VALUES (?, ?)",
-      message.message_id,
-      message.created_at,
-    );
-    if (!claim.rowsWritten) {
-      const existing = ctx.sql.exec<{ gmail: number }>("SELECT gmail FROM muse_notices WHERE id=?", message.message_id).toArray()[0];
-      return existing?.gmail === 1;
-    }
     try {
       await mail(buildMuseMessageNotice({
         id: message.message_id,
-        from: message.from,
-        to: message.to,
-        body: message.body,
         fromAddress,
         toAddress,
-        attachments: message.attachments,
       }));
-      ctx.sql.exec("UPDATE muse_notices SET gmail=1 WHERE id=?", message.message_id);
-      return true;
     } catch {
       return false;
     }
+    await ctx.call("muse", "mark_notified", { message_id: message.message_id });
+    return true;
   }
 
   return {
@@ -126,6 +87,10 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       "list_agents",
       "list_devices",
       "send_message",
+      "list_messages",
+      "get_message",
+      "acknowledge",
+      "mark_read",
       "get_device_tools",
       "call_device_tool",
       "begin_transfer",
@@ -136,6 +101,7 @@ export function museRuntime(name: string, ctx: DeviceContext): DeviceRuntime {
       "allocate_handoff",
       "get_handoff_status",
     ],
+    instructions: RELAY_NOTICE,
     tools: () => [],
     async beforeCall() {
       return;

@@ -80,11 +80,6 @@ export function agentOf(sender: Sender): AgentRef | null {
   return { device_id: sender.device_id, agent_id: sender.agent_id };
 }
 
-/** `"<device_id>/<agent_id>"` or `"<device_id>"`. For display; never parsed. */
-export function formatSender(sender: Sender): string {
-  return sender.kind === "agent" ? formatAgentRef(sender) : sender.device_id;
-}
-
 export function sameSender(a: Sender, b: Sender): boolean {
   if (a.kind === "device" || b.kind === "device") return a.kind === b.kind && a.device_id === b.device_id;
   return a.device_id === b.device_id && a.agent_id === b.agent_id;
@@ -100,14 +95,4 @@ export function parseCallSender(value: unknown): CallSender | null {
   if (value.kind === "device") return value.agent_id === undefined ? { kind: "device" } : null;
   if (value.kind !== "agent") return null;
   return isAgentId(value.agent_id) ? { kind: "agent", agent_id: value.agent_id } : null;
-}
-
-/** Parse a message's `from`: a tagged sender with its device id. */
-export function parseSender(value: unknown): Sender | null {
-  if (!isObject(value) || !isDeviceId(value.device_id)) return null;
-  if (value.kind === "device") {
-    return value.agent_id === undefined ? { kind: "device", device_id: value.device_id } : null;
-  }
-  if (value.kind !== "agent" || !isAgentId(value.agent_id)) return null;
-  return { kind: "agent", device_id: value.device_id, agent_id: value.agent_id };
 }

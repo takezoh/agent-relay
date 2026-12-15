@@ -58,9 +58,6 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS mcp_device (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, owner TEXT NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS muse_notices (
-    id TEXT PRIMARY KEY, occurred TEXT NOT NULL, gmail INTEGER DEFAULT 0
-  )`,
   ...DOTS_SCHEMA,
 ];
 
@@ -152,6 +149,7 @@ export class RemoteMcpDevice extends DurableObject<Env> {
         return result.ok ? okToolResult(result.result) : errorToolResult(result.error);
       },
       ...(this.runtime?.events ? { events: this.runtime.events } : {}),
+      ...(this.runtime?.instructions ? { instructions: this.runtime.instructions } : {}),
     });
     await this.runtime?.onRequest?.();
     if (response === null) return new Response(null, { status: 202, headers: mcpHeaders() });

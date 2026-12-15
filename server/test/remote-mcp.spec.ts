@@ -79,9 +79,9 @@ describe("MCP endpoint", () => {
     const tools = await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 2, method: "tools/list" });
     const names = (tools.body.result as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
-      "abort_transfer", "begin_transfer", "call_device_tool", "complete_transfer",
-      "get_device_tools", "list_agents", "list_attachments", "list_devices", "send_message",
-      "transfer_status",
+      "abort_transfer", "acknowledge", "begin_transfer", "call_device_tool", "complete_transfer",
+      "get_device_tools", "get_message", "list_agents", "list_attachments", "list_devices", "list_messages",
+      "mark_read", "send_message", "transfer_status",
     ].sort());
   });
 

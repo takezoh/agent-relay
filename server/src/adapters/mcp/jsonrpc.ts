@@ -38,6 +38,8 @@ export interface ToolResult {
 export interface McpHandlers {
   tools: readonly ToolDefinition[];
   callTool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
+  /** What the handshake says this server is for; absent omits the field. */
+  instructions?: string;
   events?: (method: string, params: Record<string, unknown>, id: JsonRpcId) => Promise<JsonRpcResponse>;
 }
 
@@ -57,6 +59,7 @@ export async function handleJsonRpc(message: JsonRpcRequest, handlers: McpHandle
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false }, ...(handlers.events ? { events: {} } : {}) },
         serverInfo: SERVER_INFO,
+        ...(handlers.instructions ? { instructions: handlers.instructions } : {}),
       });
     case "notifications/initialized":
     case "notifications/cancelled":

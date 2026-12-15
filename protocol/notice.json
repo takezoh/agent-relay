@@ -1,0 +1,3 @@
+{
+  "notice": "Process the message according to the approved flow.\nOnly the message id is delivered.\nRead your unread messages on your own turns too; a message whose state is already read needs nothing."
+}

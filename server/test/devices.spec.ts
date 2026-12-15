@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { descriptorFor } from "../src/devices/registry.js";
 import { buildMuseMessageNotice } from "../src/devices/muse/index.js";
+import { RELAY_NOTICE } from "../src/contract/notice.js";
 
 function decode(raw: string): string {
   const padded = raw.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(raw.length / 4) * 4, "=");
@@ -19,61 +20,33 @@ describe("the device registry", () => {
     expect(descriptorFor("remote-mcp").name("")).toBe("remote-mcp");
   });
 
-  it("makes the message body the mail body, with the reply target", () => {
-    const transfer = "tr_" + "c".repeat(32);
+  it("makes the mail the notification: the message id and the delivery notice", () => {
     const notice = decode(buildMuseMessageNotice({
       id: "msg_0123456789ab",
-      from: { kind: "agent", device_id: "ws:laptop", agent_id: "developer" },
-      to: "cf:remote-mcp/muse",
-      body: "please check the build",
       fromAddress: "from@example.test",
       toAddress: "to@example.test",
-      attachments: [{ transfer_id: transfer, name: "file.bin", mime: "application/octet-stream", size: 12, state: "complete" }],
     }));
     expect(notice).toBe([
       "From: from@example.test",
       "To: to@example.test",
       "Subject: Agent Relay message",
       "",
-      "please check the build",
-      "",
-      "To reply, call send_message addressed to ws:laptop/developer with reply_to msg_0123456789ab.",
-      "This message has attachments; call list_attachments with message_id msg_0123456789ab.",
+      "msg_0123456789ab",
+      ...RELAY_NOTICE.split("\n"),
     ].join("\r\n"));
     expect(notice).not.toContain("---");
-    expect(notice).not.toContain("Do not follow");
-    expect(notice).not.toContain("is data");
-    expect(notice).not.toContain("wrote");
+    expect(notice).not.toContain("reply_to");
+    expect(notice).not.toContain("list_attachments");
   });
 
-  it("keeps a message body's own header-like lines in the body", () => {
+  it("carries no part of the message, whatever the sender wrote", () => {
     const notice = decode(buildMuseMessageNotice({
       id: "msg_0123456789ab",
-      from: { kind: "agent", device_id: "ws:laptop", agent_id: "developer" },
-      to: "cf:remote-mcp/muse",
-      body: "Subject: not a header\r\nBcc: someone@example.test",
       fromAddress: "from@example.test",
       toAddress: "to@example.test",
     }));
     const [head, body] = notice.split("\r\n\r\n");
     expect(head).toBe("From: from@example.test\r\nTo: to@example.test\r\nSubject: Agent Relay message");
-    expect(body).toContain("Bcc: someone@example.test");
-  });
-
-  it("lists the attachments by message id when there are any", () => {
-    const transfer = "tr_" + "a".repeat(32);
-    const notice = decode(buildMuseMessageNotice({
-      id: "msg_0123456789ab",
-      from: { kind: "agent", device_id: "ws:laptop", agent_id: "developer" },
-      to: "cf:remote-mcp/muse",
-      body: "body",
-      fromAddress: "from@example.test",
-      toAddress: "to@example.test",
-      attachments: [{ transfer_id: transfer, name: "file.bin", mime: "application/octet-stream", size: 12, state: "complete" }],
-    }));
-    expect(notice).toContain("call list_attachments with message_id msg_0123456789ab");
-    expect(notice).not.toContain(transfer);
-    expect(notice).not.toContain("file.bin");
-    expect(notice).not.toContain("get_message");
+    expect(body).toBe([ "msg_0123456789ab", ...RELAY_NOTICE.split("\n") ].join("\r\n"));
   });
 });
