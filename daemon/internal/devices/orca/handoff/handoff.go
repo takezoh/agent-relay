@@ -88,13 +88,9 @@ func Pass(ctx context.Context, agentID string, inbox Inbox, hand Handover) (int,
 // message the previous shape already delivered is notified once more.
 const FormatVersion = 2
 
-// IdempotencyKey identifies one hand-over of one message in one format to one
-// bot. The Orca adapter turns it into the `--retry-request` id, so handing the
-// same message over again in the same format (after a timeout or a lost
-// result) replays the first send. The format version is part of the key
-// because Orca refuses an id it has seen with a different input: a new shape
-// needs a new id, so a message the previous shape already delivered is
-// notified once more instead of being refused.
+// IdempotencyKey identifies one message, in one notification format, to one
+// bot. The Orca adapter turns it into the `--retry-request` id, so a resend in
+// the same format replays the first send.
 func IdempotencyKey(messageID, botID string) string {
 	return fmt.Sprintf("%s/%s/v%d", messageID, strings.ToLower(botID), FormatVersion)
 }
@@ -104,9 +100,8 @@ func IdempotencyKey(messageID, botID string) string {
 // carries, and the bot reads the message itself by that id.
 //
 // It is deterministic, so a resend with the same --retry-request id carries
-// exactly the same payload. Any change to the subject or body changes what
-// Orca receives, so raise FormatVersion with it to get a new idempotency key
-// and a new send for messages the old shape already delivered.
+// exactly the same payload. Raise FormatVersion with any change to the subject
+// or body; TestFormatMatchesThePinnedFormatVersion pins both.
 func Format(msg contract.InboxMessage) (subject, body string) {
 	return "Agent Relay message", msg.MessageID + "\n" + protocol.Notice()
 }

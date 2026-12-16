@@ -190,7 +190,7 @@ The mail is the notification, not the message. It carries the message id and the
 | Timeout | The CLI did not return in time. | Return `timeout` without retrying. The pass stops, and the next pass resends with the same `--retry-request`. |
 | `not_found` | The bot is missing. | Return the reason. The bot is withdrawn from the declaration at the next `agents_refresh` or `hello`. |
 
-`daemon/internal/devices/orca/host/fake.Orca` reproduces these failures, including the `--retry-request` replay, for `orca_failure_test.go` and `cmd/relayd/local_e2e_test.go`.
+`daemon/internal/devices/orca/host/fake.Orca` reproduces these failures, including the `--retry-request` replay and the `request_mismatch` refusal of an id reused with a different input, for `orca_failure_test.go` and `cmd/relayd/local_e2e_test.go`.
 
 ## Local MCP for bots
 

@@ -83,10 +83,11 @@ the daemon host. It declares the Orca bots it can reach as Agents.
   the send, the device records it with `mark_notified` — the router keeps the
   record, so a pass that re-reads the inbox, and a restart, send nothing twice.
   The send is keyed by `--retry-request` (message id, bot and the notification
-  format version, so a changed shape gets a new id instead of reusing one with a
-  different input), so a resend after a failed send is replayed by Orca instead
-  of delivered twice; a failed send stays unnotified and is therefore retried. A pass stops at the first message
-  it cannot hand over; the next `notify` or reconnect resumes.
+  format version, so a changed shape gets a new id instead of reusing one with
+  a different input), so a resend after a failed send is replayed by Orca
+  instead of delivered twice; a failed send stays unnotified and is therefore
+  retried. A pass stops at the first message it cannot hand over; the next
+  `notify` or reconnect resumes.
 - **Attachments**: not downloaded by the device. The bot lists them with
   `list_attachments` for the message id and fetches the chunks itself; they stay
   until it acknowledges the message or the transfer closes.
