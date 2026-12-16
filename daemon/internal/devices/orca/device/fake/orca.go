@@ -36,9 +36,11 @@ type SendAttempt struct {
 // one-time retries) is what runs in the tests.
 //
 // It keeps Orca's request receipts: a send with a `--retry-request` id that
-// already delivered replays the recorded messageId and delivers nothing new,
-// and a send that failed records nothing (Orca 1.4.300 behaviour, checked on a
-// real host: two sends with one id returned the same messageId).
+// already delivered with the same recipient, subject and body replays the
+// recorded messageId and delivers nothing new; the same id with different
+// input is refused with `request_mismatch`, as orcad does; and a send that
+// failed records nothing (Orca 1.4.300 behaviour, checked on a real host: two
+// sends with one id returned the same messageId).
 type Orca struct {
 	mu sync.Mutex
 	// Bots is `bot list --json`. When empty, a single Developer bot is used.
@@ -92,9 +94,13 @@ func NewOrca(server string) *Orca {
 	return &Orca{Server: server, receipts: map[string]receipt{}, tools: map[string]string{}}
 }
 
-// receipt is what a delivered send left behind for a replay.
+// receipt is what a delivered send left behind for a replay: the answer and
+// the input Orca refuses to see reused under the same id.
 type receipt struct {
 	messageID string
+	to        string
+	subject   string
+	body      string
 }
 
 // CLI is the real adapter wired to this fake process spawn.
@@ -208,6 +214,10 @@ func (o *Orca) send(ctx context.Context, args []string, stdin string, env []stri
 	o.mu.Lock()
 	o.attempts = append(o.attempts, attempt)
 	if r, ok := o.receipts[attempt.RetryRequest]; ok && attempt.RetryRequest != "" {
+		if r.to != attempt.To || r.subject != attempt.Subject || r.body != attempt.Body {
+			o.mu.Unlock()
+			return orca.Result{ExitCode: 1, Stdout: requestMismatchJSON(attempt.RetryRequest)}, nil
+		}
 		o.replays++
 		o.mu.Unlock()
 		return sendAnswer(r), nil
@@ -239,7 +249,7 @@ func (o *Orca) send(ctx context.Context, args []string, stdin string, env []stri
 	o.nextID++
 	messageID := fmt.Sprintf("orca_msg_%04d", o.nextID)
 	o.sent = append(o.sent, attempt)
-	r := receipt{messageID: messageID}
+	r := receipt{messageID: messageID, to: attempt.To, subject: attempt.Subject, body: attempt.Body}
 	if attempt.RetryRequest != "" {
 		o.receipts[attempt.RetryRequest] = r
 	}
@@ -433,6 +443,17 @@ func okJSON(result map[string]any) orca.Result {
 
 func errorJSON(code, message string) []byte {
 	raw, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]any{"code": code, "message": message}})
+	return raw
+}
+
+// requestMismatchJSON is orcad's refusal of a retry id reused with another
+// input: the same id, different method or payload hash.
+func requestMismatchJSON(id string) []byte {
+	raw, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]any{
+		"code":    "request_mismatch",
+		"message": "Mutation request " + id + " was already used with different input.",
+		"data":    map[string]any{"effectsApplied": false},
+	}})
 	return raw
 }
 

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
-	"github.com/takezoh/agent-relay/protocol"
 )
 
 // inbox is a fake router inbox as the router keeps it: the messages the device
@@ -149,24 +148,36 @@ func TestQueueRunsOnePassAtATimeAndOneMoreAfterANotify(t *testing.T) {
 	}
 }
 
-func TestFormatCarriesTheMessageIDAndTheDeliveryNotice(t *testing.T) {
-	subject, body := Format(contract.InboxMessage{
+func TestFormatMatchesThePinnedFormatVersion(t *testing.T) {
+	msg := contract.InboxMessage{
 		MessageID: "msg_0123456789ab",
 		From:      contract.MessageFrom{Kind: contract.SenderAgent, DeviceID: "cf:remote-mcp", AgentID: "muse"},
 		Body:      "please review\n",
 		CreatedAt: "2026-12-06T12:00:00.000Z",
-	})
-	if subject != "Agent Relay message" {
-		t.Fatalf("subject = %q", subject)
 	}
-	if body != "msg_0123456789ab\n"+protocol.Notice() {
-		t.Fatalf("body = %q", body)
+	subject, body := Format(msg)
+	type pinnedFormat struct {
+		Version int
+		Subject string
+		Body    string
+	}
+	want := pinnedFormat{
+		Version: 2,
+		Subject: "Agent Relay message",
+		Body: "msg_0123456789ab\n" +
+			"Process the message according to the approved flow.\n" +
+			"Only the message id is delivered.\n" +
+			"Read your unread messages on your own turns too; a message whose state is already read needs nothing.",
+	}
+	got := pinnedFormat{Version: FormatVersion, Subject: subject, Body: body}
+	if got != want {
+		t.Fatalf("Format or FormatVersion changed (got %+v, want %+v): raise FormatVersion and update this expectation so Orca gets a new --retry-request id for the new shape", got, want)
 	}
 	_, resent := Format(contract.InboxMessage{MessageID: "msg_0123456789ab", Body: "please review\n"})
 	if resent != body {
 		t.Fatal("a resend must carry exactly the same payload (the --retry-request replay)")
 	}
-	if IdempotencyKey("msg_1", "C915BFA1") != "msg_1/c915bfa1" {
-		t.Fatal("the key is stable per message and bot")
+	if gotKey := IdempotencyKey("msg_1", "C915BFA1"); gotKey != "msg_1/c915bfa1/v2" {
+		t.Fatalf("IdempotencyKey = %q, want msg_1/c915bfa1/v2", gotKey)
 	}
 }

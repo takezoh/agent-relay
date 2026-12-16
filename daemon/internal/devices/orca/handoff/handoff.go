@@ -12,7 +12,9 @@
 // A pass stops at the first message it cannot hand over: the next notify (or the
 // resync after a reconnect) starts again from there. There is no skipping and no
 // per-message failure state: a resend after a failure is safe (the Orca send is
-// keyed by the message), and a bot that is gone stops being declared.
+// keyed by the message and the notification format version, so the same shape
+// replays and a new shape is a new send), and a bot that is gone stops being
+// declared.
 package handoff
 
 import (
@@ -80,11 +82,17 @@ func Pass(ctx context.Context, agentID string, inbox Inbox, hand Handover) (int,
 	}
 }
 
-// IdempotencyKey identifies one hand-over of one message to one bot. The Orca
-// adapter turns it into the `--retry-request` id, so handing the same message
-// over again (after a timeout or a lost result) replays the first send.
+// FormatVersion names the notification shape Format produces. It is part of
+// the idempotency key: Orca refuses an id it has seen with a different input,
+// so a change to what Format sends needs a new version and a new id, and a
+// message the previous shape already delivered is notified once more.
+const FormatVersion = 2
+
+// IdempotencyKey identifies one message, in one notification format, to one
+// bot. The Orca adapter turns it into the `--retry-request` id, so a resend in
+// the same format replays the first send.
 func IdempotencyKey(messageID, botID string) string {
-	return messageID + "/" + strings.ToLower(botID)
+	return fmt.Sprintf("%s/%s/v%d", messageID, strings.ToLower(botID), FormatVersion)
 }
 
 // Format is the Orca mail for one message: the notification. The mail is not
@@ -92,7 +100,8 @@ func IdempotencyKey(messageID, botID string) string {
 // carries, and the bot reads the message itself by that id.
 //
 // It is deterministic, so a resend with the same --retry-request id carries
-// exactly the same payload.
+// exactly the same payload. Raise FormatVersion with any change to the subject
+// or body; TestFormatMatchesThePinnedFormatVersion pins both.
 func Format(msg contract.InboxMessage) (subject, body string) {
 	return "Agent Relay message", msg.MessageID + "\n" + protocol.Notice()
 }
