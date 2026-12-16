@@ -151,7 +151,7 @@ One pass runs per bot at a time. A `notify` that arrives during a pass makes exa
 The daemon names no chat on `orca orchestration send`, so Orca puts the mail in the bot's Home Chat: one chat per bot, whatever the relay thread is. A thread's later messages land in the same chat as its first, and the bot keeps the conversation in front of it.
 
 - No state carries the choice: there is nothing to remember per thread and nothing to recover, so a restart changes nothing about where mail goes.
-- A send is still keyed by `<message id>/<bot id>` as `--retry-request`, so a repeat after an unknown outcome replays the first send instead of delivering twice.
+- A send is still keyed by `<message id>/<bot id>/v<format version>` as `--retry-request` (the version makes a changed notification shape a new id instead of reusing an id Orca has seen with a different input), so a repeat after an unknown outcome replays the first send instead of delivering twice.
 - Both executors work the same way: the arguments reach the sandbox VM's Orca unchanged through `sbx exec -i`.
 - The mail tells the bot to answer through the Local MCP tool (`mcp__agent_relay__send_message`); that tool is registered on the bot, and a chat that started before the registration may not offer it.
 
@@ -160,7 +160,7 @@ Nothing is skipped and no error goes back to the sender. The causes of single-me
 | Cause | Where it is handled |
 |---|---|
 | Empty or oversized body | The router refuses it at `send_message`. Its limit (64 KiB) is below Orca's request limit (1 MiB, measured on Orca 1.4.300). |
-| Unknown outcome (the CLI timed out after Orca may have taken the message) | Every send carries `--retry-request`, a UUID derived from `<message id>/<bot id>`. The next pass resends with the same id and the same payload, and Orca replays the first send instead of delivering again (measured on Orca 1.4.300: the second send returned the first `messageId`). |
+| Unknown outcome (the CLI timed out after Orca may have taken the message) | Every send carries `--retry-request`, a UUID derived from `<message id>/<bot id>/v<format version>` (the version gives a changed notification shape a new send instead of reusing an id with a different payload). The next pass resends with the same id and the same payload, and Orca replays the first send instead of delivering again (measured on Orca 1.4.300: the second send returned the first `messageId`). |
 | The bot left Orca | It is withdrawn from the declaration, so new messages to it are refused with `unknown_agent`. |
 
 What remains is bot-wide or device-wide (Orca not answering, the socket down). The position does not move, and the pass runs again on the next notify or reconnect.
