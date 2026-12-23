@@ -88,6 +88,7 @@ RELAY_MCP_AGENT_IDLE_SECONDS = "604800"
 #   ACCESS_AUD_DUET                  AUD of the app in front of /duet/mcp
 #   ACCESS_AUD_DOTS                  AUD of the app in front of /dots/mcp
 #   MUSE_GMAIL_CLIENT_ID, MUSE_GMAIL_CLIENT_SECRET, MUSE_GMAIL_REFRESH_TOKEN
+#   DUET_FIRE_URL, DUET_FIRE_TOKEN   Fire URL and token of the task that notifies Duet
 #   DOTS_ACCESS_SUBJECTS             Comma-separated allowed Access subjects
 #   DOTS_CALLBACK_HOSTS              Comma-separated exact callback hostnames
 #   DOTS_EGRESS_URL, DOTS_EGRESS_TOKEN  Trusted HTTPS egress and shared token

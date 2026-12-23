@@ -46,7 +46,8 @@ The `agent-auth` repository reads
   `ACCESS_AUD_MUSE`, `ACCESS_AUD_DUET`, `ACCESS_AUD_DOTS`, `ACCESS_AUD_HUMAN`.
   `ACCESS_AUD_MCP` is an optional legacy exclusion audience. Dots also reads
   `DOTS_ACCESS_SUBJECTS`: the verified subjects allowed on `/dots/mcp`, which
-  must include the `sub` the OAuth token carries.
+  must include the `sub` the OAuth token carries. Duet reads `DUET_FIRE_URL`
+  and `DUET_FIRE_TOKEN`; see [Duet notifications](duet-fire.md).
 - ToolSmith Service Tokens for the Handoff connector and, when used, the
   approval machine caller.
 - For Dots, configure the Worker and the egress service as described in
@@ -64,6 +65,7 @@ clients, so each `/<device>/mcp` application carries the OAuth configuration:
   `access_token_lifetime` (the refresh token carries the session);
 - `oauth_configuration.dynamic_client_registration.enabled: true` with
   `allowed_uris` holding the exact callback URI of every client that connects.
+  For Claude, that is `https://claude.ai/api/mcp/auth_callback`.
   One entry per client; a client that issues a new identifier (a recreated
   ChatGPT connector, for example) needs a new entry. Leave
   `allow_any_on_localhost` and `allow_any_on_loopback` false unless a loopback

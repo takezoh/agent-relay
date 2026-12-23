@@ -31,6 +31,9 @@ interface RelayEnv {
   readonly ACCESS_AUD_MUSE?: string;
   readonly ACCESS_AUD_DUET?: string;
   readonly ACCESS_AUD_DOTS?: string;
+  /** The scheduled task that tells Duet about new messages: its fire URL and token. */
+  readonly DUET_FIRE_URL?: string;
+  readonly DUET_FIRE_TOKEN?: string;
   readonly DOTS_ACCESS_SUBJECTS?: string;
   readonly DOTS_CALLBACK_HOSTS?: string;
   readonly DOTS_EGRESS_URL?: string;
