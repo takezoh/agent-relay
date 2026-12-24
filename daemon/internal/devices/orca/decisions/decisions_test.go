@@ -107,11 +107,17 @@ func (f *fakeAuth) completion(id string) string {
 
 // fakeOrca holds each bot's items and records sends.
 type fakeOrca struct {
-	mu      sync.Mutex
-	items   map[string][]orca.Item
-	sends   []orca.SendRequest
-	sendErr error
-	hold    chan struct{} // when set, a send waits for it
+	mu       sync.Mutex
+	items    map[string][]orca.Item
+	sends    []orca.SendRequest
+	attempts []orca.SendRequest
+	sendErr  error
+	// errs answer the first sends in order before sendErr or success.
+	errs []error
+	hold chan struct{} // when set, a send waits for it
+	// honorCtx makes a held send give up with the context's error, as a CLI
+	// call killed by a stopping daemon does.
+	honorCtx bool
 }
 
 func (f *fakeOrca) ItemList(_ context.Context, bot orca.Bot, statuses []string, _ int) (orca.ItemPage, error) {
@@ -128,12 +134,26 @@ func (f *fakeOrca) ItemList(_ context.Context, bot orca.Bot, statuses []string, 
 	return page, nil
 }
 
-func (f *fakeOrca) SendDetailed(_ context.Context, req orca.SendRequest) (orca.SendResult, error) {
+func (f *fakeOrca) SendDetailed(ctx context.Context, req orca.SendRequest) (orca.SendResult, error) {
 	if f.hold != nil {
-		<-f.hold
+		if f.honorCtx {
+			select {
+			case <-f.hold:
+			case <-ctx.Done():
+				return orca.SendResult{}, ctx.Err()
+			}
+		} else {
+			<-f.hold
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.attempts = append(f.attempts, req)
+	if len(f.errs) > 0 {
+		err := f.errs[0]
+		f.errs = f.errs[1:]
+		return orca.SendResult{}, err
+	}
 	if f.sendErr != nil {
 		return orca.SendResult{}, f.sendErr
 	}
@@ -577,9 +597,18 @@ func TestAFailedCreateLeavesNoRecord(t *testing.T) {
 	}
 }
 
+func refused() error {
+	return &orca.SendError{Outcome: orca.OutcomeRefused, Reason: orca.ReasonNotFound, Message: "orca refused"}
+}
+
+func unknownOutcome() error {
+	return &orca.SendError{Outcome: orca.OutcomeUnknown, Reason: orca.ReasonTimeout, Message: "orca CLI did not answer"}
+}
+
+// A refused send reached nobody, so the question opens again.
 func TestAFailedSendIsRecordedAndOpensTheQuestion(t *testing.T) {
 	h := newHarness(t)
-	h.orca.sendErr = errors.New("orca refused")
+	h.orca.sendErr = refused()
 	sub, err := h.submit("", decision(botA, 12, "e100", "Yes"))
 	if err != nil {
 		t.Fatal(err)
@@ -618,5 +647,74 @@ func TestFinishedApprovalsArePrunedAfterTheRetention(t *testing.T) {
 	h.restart()
 	if _, ok := h.svc.Status(sub.ApprovalID); ok {
 		t.Fatal("a finished approval past the retention must be pruned")
+	}
+}
+
+// A send whose outcome is unknown is repeated with the same retry key, so
+// Orca replays a send it already took instead of delivering it twice.
+func TestAnUnknownSendIsRepeatedWithTheSameKey(t *testing.T) {
+	h := newHarness(t)
+	h.orca.errs = []error{unknownOutcome(), unknownOutcome()}
+	sub, err := h.submit("", decision(botA, 12, "e100", "Yes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	view := h.waitStatus(sub.ApprovalID, Completed)
+	h.orca.mu.Lock()
+	attempts := append([]orca.SendRequest(nil), h.orca.attempts...)
+	h.orca.mu.Unlock()
+	if len(attempts) != 3 || attempts[0].IdempotencyKey != attempts[2].IdempotencyKey {
+		t.Fatalf("attempts = %+v", attempts)
+	}
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeSent {
+		t.Fatalf("results = %+v", view.Results)
+	}
+}
+
+// A send that stays unknown may have reached the bot: the question stays
+// closed, so it cannot be decided a second time through decide.
+func TestASendThatStaysUnknownKeepsTheQuestionClosed(t *testing.T) {
+	h := newHarness(t)
+	h.orca.sendErr = unknownOutcome()
+	sub, err := h.submit("", decision(botA, 12, "e100", "Yes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	view := h.waitStatus(sub.ApprovalID, Completed)
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeUnknown {
+		t.Fatalf("results = %+v", view.Results)
+	}
+	if q := h.svc.QuestionDecision(botA, 12, "e100"); q == nil || q.Status != OutcomeUnknown || q.Open() {
+		t.Fatalf("question = %+v, want closed", q)
+	}
+	if _, err := h.submit("", decision(botA, 12, "e100", "No")); !isAlreadyDecided(err, sub.ApprovalID) {
+		t.Fatalf("a second decision must be refused: %v", err)
+	}
+}
+
+// A daemon stopping mid-send records nothing for that send: the resumed
+// executor sends again with the same key.
+func TestAStopMidSendRecordsNothing(t *testing.T) {
+	h := newHarness(t)
+	h.orca.hold = make(chan struct{})
+	h.orca.honorCtx = true
+	sub, err := h.submit("", decision(botA, 12, "e100", "Yes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	h.waitStatus(sub.ApprovalID, Sending)
+	h.stop()
+	h.svc.Wait()
+	if view, _ := h.svc.Status(sub.ApprovalID); len(view.Results) != 0 || view.Status != Sending {
+		t.Fatalf("after the stop = %+v, want sending with no result", view)
+	}
+	h.orca.hold, h.orca.honorCtx = nil, false
+	h.restart()
+	view := h.waitStatus(sub.ApprovalID, Completed)
+	if sends := h.orca.sent(); len(sends) != 1 || len(view.Results) != 1 || view.Results[0].Outcome != OutcomeSent {
+		t.Fatalf("sends = %+v results = %+v", sends, view.Results)
 	}
 }

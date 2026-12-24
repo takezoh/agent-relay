@@ -127,11 +127,14 @@ gets it:
   operation Agent Auth returned and sends only that: per item, it skips one that
   left Needs you or asks a new question (`stale`), and otherwise sends one mail
   to the chat that owns the item (`orca orchestration send --item`, the
-  daemon's `--send-type`), keyed by `--retry-request`. It then completes the
-  Agent Auth request with the per-item outcomes. Nobody has to call again.
+  daemon's `--send-type`), keyed by `--retry-request`; a send whose outcome is
+  unknown is repeated with the same key, so Orca replays it rather than
+  delivering twice. It then completes the Agent Auth request with the per-item
+  outcomes. Nobody has to call again.
 - **One decision per question.** `list_items` shows the record as
   `question.decision`, and a question opens again only when its approval was
-  denied or expired, or its send went stale or failed. The record covers only
+  denied or expired, or its send went stale or was refused; a send that stays
+  unknown may have reached the bot and keeps it closed. The record covers only
   decisions made through `decide`.
 - **Restart.** The approvals, their saved operations and the record live in
   `<state-dir>/orca-decisions.json`; a restarted daemon resumes them, and an

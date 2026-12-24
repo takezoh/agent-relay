@@ -161,7 +161,7 @@ func TestDecisionMessageCarriesOnlyTheDecision(t *testing.T) {
 
 func TestQuestionDecisionOpensAgainOnlyWhenNothingWasSent(t *testing.T) {
 	for status, open := range map[string]bool{
-		"pending": false, "sending": false, "sent": false,
+		"pending": false, "sending": false, "sent": false, "unknown": false,
 		"denied": true, "expired": true, "stale": true, "failed": true,
 	} {
 		if got := (QuestionDecision{Status: status}).Open(); got != open {

@@ -330,7 +330,8 @@ func DecisionMessage(approvalID string, d Decision) (subject, body string) {
 }
 
 // QuestionDecision is question.decision in list_items: the device's record of a
-// decision on that question. Status is pending, sending, sent, stale, failed,
+// decision on that question. Status is pending, sending, sent, unknown (the
+// send may have reached the bot), stale, failed (Orca refused the send),
 // denied or expired; the URL and expiry are given while it is pending.
 type QuestionDecision struct {
 	ApprovalID  string   `json:"approval_id"`

@@ -319,7 +319,9 @@ marked `truncated`. A bot that cannot be read (its paired server is offline) has
   absent when there is none), the parts hide the options of a question
   with a pending or sent decision and say so (§5.3, §5.5), and `decide`
   refuses a second decision on it. A question whose approval was denied,
-  expired or went stale opens again. The record covers only decisions made
+  expired or went stale, or whose send Orca refused, opens again; a send whose
+  outcome stays unknown after three tries with the same `--retry-request` may
+  have reached the bot and keeps it closed. The record covers only decisions made
   through `decide`: under outcome B below, the owner can still answer the same
   question in Orca's own screen. Neither path weakens the gate, because every
   send through `decide` needs its own approval.

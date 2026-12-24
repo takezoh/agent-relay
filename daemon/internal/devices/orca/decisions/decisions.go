@@ -61,12 +61,19 @@ const (
 	Expired   Status = "expired"
 )
 
-// Outcomes of one decision once its approval was approved.
+// Outcomes of one decision once its approval was approved. Failed means Orca
+// refused the send, so nothing reached the bot; unknown means the send may
+// have reached it, so the question stays closed.
 const (
-	OutcomeSent   = "sent"
-	OutcomeStale  = "stale"
-	OutcomeFailed = "failed"
+	OutcomeSent    = "sent"
+	OutcomeStale   = "stale"
+	OutcomeFailed  = "failed"
+	OutcomeUnknown = "unknown"
 )
+
+// sendAttempts bounds the sends of one decision whose outcome stays unknown;
+// each repeat carries the same --retry-request, so Orca replays a send it took.
+const sendAttempts = 3
 
 // AuthPort is the Agent Auth machine API (*approval.Client).
 type AuthPort interface {
@@ -626,7 +633,13 @@ func (s *Service) send(ctx context.Context, id string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			s.record(id, s.sendOne(ctx, id, d, live[d.Bot]))
+			result := s.sendOne(ctx, id, d, live[d.Bot])
+			if ctx.Err() != nil && result.Outcome != OutcomeSent {
+				// Stopped mid-send: record nothing, so the resumed executor
+				// sends again with the same retry key.
+				return
+			}
+			s.record(id, result)
 		}(d)
 	}
 	wg.Wait()
@@ -683,15 +696,33 @@ func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live
 		return result
 	}
 	subject, body := tools.DecisionMessage(id, d)
-	sent, err := s.opts.Orca.SendDetailed(ctx, orca.SendRequest{
+	req := orca.SendRequest{
 		BotUUID: d.Bot, Subject: subject, Body: body, Item: d.Item,
 		IdempotencyKey: fmt.Sprintf("%s/%s/%s/%d", tools.DecideOperation, id, d.Bot, d.Item),
-	})
-	if err != nil {
-		result.Outcome, result.Error = OutcomeFailed, err.Error()
-		return result
 	}
-	result.Outcome, result.MessageID = OutcomeSent, sent.MessageID
+	var err error
+	for attempt := 1; attempt <= sendAttempts; attempt++ {
+		var sent orca.SendResult
+		sent, err = s.opts.Orca.SendDetailed(ctx, req)
+		switch {
+		case err == nil:
+			result.Outcome, result.MessageID = OutcomeSent, sent.MessageID
+			return result
+		case orca.OutcomeOf(err) == orca.OutcomeRefused:
+			result.Outcome, result.Error = OutcomeFailed, err.Error()
+			return result
+		}
+		if attempt == sendAttempts {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			result.Outcome, result.Error = OutcomeUnknown, err.Error()
+			return result
+		case <-time.After(time.Duration(attempt) * s.opts.PollInterval):
+		}
+	}
+	result.Outcome, result.Error = OutcomeUnknown, err.Error()
 	return result
 }
 
@@ -706,7 +737,7 @@ func (s *Service) sentByAnother(d tools.Decision, id string) bool {
 		}
 		for _, other := range a.decisions {
 			if other.Key() == d.Key() {
-				if status := questionStatus(a, other); status == OutcomeSent || status == "sending" {
+				if status := questionStatus(a, other); status == OutcomeSent || status == OutcomeUnknown || status == "sending" {
 					return true
 				}
 			}
