@@ -130,6 +130,10 @@ type Approval struct {
 	// the only thing ever sent from.
 	Operation *approval.Operation `json:"operation,omitempty"`
 	Results   []Result            `json:"results,omitempty"`
+	// Attempted lists the decisions ("<bot>/<item>") whose send was started,
+	// written before the first send: a resumed executor that cannot confirm
+	// such a send records it as unknown, never as failed or stale.
+	Attempted []string `json:"attempted,omitempty"`
 	// Reported says Agent Auth accepted the completion.
 	Reported bool `json:"reported,omitempty"`
 
@@ -682,23 +686,34 @@ func (s *Service) liveItems(ctx context.Context, decisions []tools.Decision) map
 
 func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live liveBot) Result {
 	result := Result{Bot: d.Bot, Item: d.Item}
-	if live.err != nil {
-		result.Outcome, result.Error = OutcomeFailed, live.err.Error()
+	// A send started by an earlier run may have reached the bot. Whatever
+	// stops this run from confirming it is then unknown, not failed or stale.
+	maybeSent := s.attempted(id, d)
+	unconfirmed := func(outcome, message string) Result {
+		if maybeSent {
+			outcome = OutcomeUnknown
+		}
+		result.Outcome, result.Error = outcome, message
 		return result
+	}
+	if live.err != nil {
+		return unconfirmed(OutcomeFailed, live.err.Error())
 	}
 	item, ok := live.items[d.Item]
 	if !ok || item.Question == nil || item.Question.EventID != d.QuestionEvent {
-		result.Outcome = OutcomeStale
-		return result
+		return unconfirmed(OutcomeStale, "")
 	}
 	if s.sentByAnother(d, id) {
-		result.Outcome = OutcomeStale
-		return result
+		return unconfirmed(OutcomeStale, "")
 	}
 	subject, body := tools.DecisionMessage(id, d)
 	req := orca.SendRequest{
 		BotUUID: d.Bot, Subject: subject, Body: body, Item: d.Item,
 		IdempotencyKey: fmt.Sprintf("%s/%s/%s/%d", tools.DecideOperation, id, d.Bot, d.Item),
+	}
+	if err := s.markAttempted(id, d); err != nil {
+		// Without the mark a crash could later read this send as failed.
+		return Result{Bot: d.Bot, Item: d.Item, Outcome: OutcomeFailed, Error: "state file not written, so nothing was sent: " + err.Error()}
 	}
 	var err error
 	for attempt := 1; attempt <= sendAttempts; attempt++ {
@@ -709,21 +724,51 @@ func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live
 			result.Outcome, result.MessageID = OutcomeSent, sent.MessageID
 			return result
 		case orca.OutcomeOf(err) == orca.OutcomeRefused:
-			result.Outcome, result.Error = OutcomeFailed, err.Error()
-			return result
+			// A refusal after an unknown attempt does not prove the first
+			// one never arrived.
+			return unconfirmed(OutcomeFailed, err.Error())
 		}
+		maybeSent = true
 		if attempt == sendAttempts {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			result.Outcome, result.Error = OutcomeUnknown, err.Error()
-			return result
+			return unconfirmed(OutcomeUnknown, err.Error())
 		case <-time.After(time.Duration(attempt) * s.opts.PollInterval):
 		}
 	}
-	result.Outcome, result.Error = OutcomeUnknown, err.Error()
-	return result
+	return unconfirmed(OutcomeUnknown, err.Error())
+}
+
+func attemptKey(d tools.Decision) string { return fmt.Sprintf("%s/%d", strings.ToLower(d.Bot), d.Item) }
+
+func (s *Service) attempted(id string, d tools.Decision) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range s.approvals[id].Attempted {
+		if key == attemptKey(d) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) markAttempted(id string, d tools.Decision) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.approvals[id]
+	for _, key := range a.Attempted {
+		if key == attemptKey(d) {
+			return nil
+		}
+	}
+	a.Attempted = append(a.Attempted, attemptKey(d))
+	if err := s.persistLocked(); err != nil {
+		a.Attempted = a.Attempted[:len(a.Attempted)-1]
+		return err
+	}
+	return nil
 }
 
 // sentByAnother reports whether another approval already sent (or is

@@ -718,3 +718,50 @@ func TestAStopMidSendRecordsNothing(t *testing.T) {
 		t.Fatalf("sends = %+v results = %+v", sends, view.Results)
 	}
 }
+
+// A refusal after an unknown attempt does not prove the first one never
+// arrived: the question stays closed.
+func TestARefusalAfterAnUnknownSendStaysUnknown(t *testing.T) {
+	h := newHarness(t)
+	h.orca.errs = []error{unknownOutcome(), refused()}
+	sub, err := h.submit("", decision(botA, 12, "e100", "Yes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	view := h.waitStatus(sub.ApprovalID, Completed)
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeUnknown {
+		t.Fatalf("results = %+v", view.Results)
+	}
+	if q := h.svc.QuestionDecision(botA, 12, "e100"); q == nil || q.Open() {
+		t.Fatalf("question = %+v, want closed", q)
+	}
+}
+
+// A send started before a crash that the resumed run cannot confirm (the
+// item already changed, here because the bot acted on it) is unknown, not
+// stale, so the question does not open again.
+func TestAResumedSendThatCannotBeConfirmedIsUnknown(t *testing.T) {
+	h := newHarness(t)
+	h.orca.hold = make(chan struct{})
+	h.orca.honorCtx = true
+	sub, err := h.submit("", decision(botA, 12, "e100", "Yes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	h.waitStatus(sub.ApprovalID, Sending)
+	h.stop()
+	h.svc.Wait()
+	raw, _ := os.ReadFile(h.path)
+	if !strings.Contains(string(raw), `"attempted"`) {
+		t.Fatalf("the send must be marked as started before it runs:\n%s", raw)
+	}
+	h.orca.setStatus(botA, 12, "in_progress")
+	h.orca.hold, h.orca.honorCtx = nil, false
+	h.restart()
+	view := h.waitStatus(sub.ApprovalID, Completed)
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeUnknown || len(h.orca.sent()) != 0 {
+		t.Fatalf("results = %+v sends = %d", view.Results, len(h.orca.sent()))
+	}
+}

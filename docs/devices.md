@@ -138,7 +138,9 @@ gets it:
   decisions made through `decide`.
 - **Restart.** The approvals, their saved operations and the record live in
   `<state-dir>/orca-decisions.json`; a restarted daemon resumes them, and an
-  approval with no saved operation is never sent.
+  approval with no saved operation is never sent. A send is marked as started
+  before it runs, so one the resumed daemon cannot confirm is recorded as
+  unknown, never as failed or stale.
 
 ### How a message reaches an Orca bot
 
