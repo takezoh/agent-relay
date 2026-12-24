@@ -6,6 +6,7 @@ package device
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
@@ -61,7 +62,7 @@ func (d *Device) Hello(ctx context.Context) (contract.Hello, error) {
 		Name:     d.opts.DeviceName,
 		Platform: d.opts.Platform,
 		Version:  d.opts.DaemonVersion,
-	}, d.declare(ctx, snap.Bots), host.ObservedAt(snap.ObservedAt)), nil
+	}, d.declare(ctx, snap.Bots), host.ObservedAt(snap.ObservedAt), nil), nil
 }
 
 // Refresh implements host.Device.
@@ -97,9 +98,10 @@ func (d *Device) OnCaller(ctx context.Context, caller *host.Caller) {
 	go d.worker.run(ctx)
 }
 
-// ToolCall implements host.Device. The Orca device declares no tools.
-func (d *Device) ToolCall(frame contract.Inbound) contract.ToolResult {
-	return host.ToolCallAnswer(frame)
+// ToolCall implements host.Device. The Orca device declares no tools when it
+// has no Items port.
+func (d *Device) ToolCall(_ context.Context, frame contract.Inbound) contract.ToolResult {
+	return contract.NewToolResultError(frame.CallID, "unknown_tool", fmt.Sprintf("This device declares no tool named %s.", frame.Tool))
 }
 
 func (d *Device) declare(ctx context.Context, bots []orca.Bot) []contract.Agent {

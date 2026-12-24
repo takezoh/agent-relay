@@ -2,10 +2,7 @@ package host
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
-
-	"github.com/takezoh/agent-relay/daemon/internal/contract"
 )
 
 // Device tools (protocol/README.md "Device tools"). The router bounds a
@@ -34,11 +31,4 @@ func CallWait(op string, args json.RawMessage, usual time.Duration) time.Duratio
 		}
 	}
 	return timeout + toolCallMargin
-}
-
-// ToolCallAnswer answers a tool_call. The daemon declares no tools, so the
-// router does not send one; if it does (right after a declaration changed),
-// the answer is unknown_tool.
-func ToolCallAnswer(frame contract.Inbound) contract.ToolResult {
-	return contract.NewToolResultError(frame.CallID, "unknown_tool", fmt.Sprintf("This device declares no tool named %s.", frame.Tool))
 }
