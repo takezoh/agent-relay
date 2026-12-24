@@ -103,7 +103,7 @@ the daemon host. It declares the Orca bots it can reach as Agents.
 
 When configured with an Orca reader, the Orca device declares three read-only
 tools in `hello.tools`, and `decide` when the daemon has an Agent Auth
-configuration (`AGENT_AUTH_ORIGIN`, `AGENT_AUTH_APPROVER`). Any declared Agent
+configuration (`--agent-auth-origin`, `--agent-auth-approver`). Any declared Agent
 may call them.
 
 | Tool | Arguments |
@@ -129,8 +129,13 @@ gets it:
   to the chat that owns the item (`orca orchestration send --item`, the
   daemon's `--send-type`), keyed by `--retry-request`; a send whose outcome is
   unknown is repeated with the same key, so Orca replays it rather than
-  delivering twice. It then completes the Agent Auth request with the per-item
-  outcomes. Nobody has to call again.
+  delivering twice. A bot whose items Orca cannot read at that moment (its
+  server offline) does not use the approval up: its decisions wait, still
+  reserved and shown as `sending`, and are read again with growing pauses (at
+  most 5 minutes) and checked as above right before they are sent; only if
+  Orca stays unreadable until 10 minutes before Agent Auth forgets the request
+  (24 hours) do they fail. It then completes the Agent Auth request with the
+  per-item outcomes. Nobody has to call again.
 - **One decision per question.** `list_items` shows the record as
   `question.decision`, and a question opens again only when its approval was
   denied or expired, or its send went stale or was refused; a send that stays

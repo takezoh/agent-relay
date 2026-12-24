@@ -328,3 +328,24 @@ func TestAgentAuthSettings(t *testing.T) {
 		}
 	}
 }
+
+// Agent Auth's own scripts read the unprefixed AGENT_AUTH_ORIGIN. A value set
+// for them, alone or with AGENT_AUTH_APPROVER, neither stops the daemon from
+// starting nor turns decide on.
+func TestUnprefixedAgentAuthVariablesAreNotRead(t *testing.T) {
+	for _, extra := range []map[string]string{
+		{"AGENT_AUTH_ORIGIN": "https://approval.example.com"},
+		{"AGENT_AUTH_ORIGIN": "https://approval.example.com", "AGENT_AUTH_APPROVER": "owner-subject"},
+	} {
+		values := map[string]string{
+			EnvURL: "wss://relay.example.com/device/ws", EnvClientID: "id", EnvClientSecret: "secret", EnvStateDir: "/tmp/relay-state",
+		}
+		for k, v := range extra {
+			values[k] = v
+		}
+		cfg, err := Load(Flags{}, env(values))
+		if err != nil || cfg.DecideEnabled() {
+			t.Fatalf("%v: decide = %v, err = %v; want it off and no error", extra, cfg.DecideEnabled(), err)
+		}
+	}
+}

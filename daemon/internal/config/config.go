@@ -61,9 +61,12 @@ const (
 	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
 	EnvSendType     = "AGENT_RELAY_SEND_TYPE"
 	EnvOrcaTargets  = "AGENT_RELAY_ORCA_TARGETS"
-	// Agent Auth (decide). The daemon calls it with its own Service Token.
-	EnvAgentAuthOrigin   = "AGENT_AUTH_ORIGIN"
-	EnvAgentAuthApprover = "AGENT_AUTH_APPROVER"
+	// Agent Auth (decide). The daemon calls it with its own Service Token. The
+	// names carry the daemon's prefix: Agent Auth's own scripts read
+	// AGENT_AUTH_ORIGIN, and a value set for them must not turn decide on or
+	// stop the daemon from starting.
+	EnvAgentAuthOrigin   = "AGENT_RELAY_AGENT_AUTH_ORIGIN"
+	EnvAgentAuthApprover = "AGENT_RELAY_AGENT_AUTH_APPROVER"
 )
 
 // Secret is a string that is never rendered by String, GoString or JSON.

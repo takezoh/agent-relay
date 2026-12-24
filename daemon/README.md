@@ -48,8 +48,8 @@ Flags take precedence over environment variables. If both are absent, the defaul
 | `--orca` | `ORCA_BIN` | Orca CLI executable | `orca` |
 | `--orca-on` | `AGENT_RELAY_ORCA_ON` | Orca server hosting the bots, passed to `orca orchestration send --on`. If empty, resolve it automatically. | None |
 | `--orca-targets` | `AGENT_RELAY_ORCA_TARGETS` | JSON file naming the Orca executors on this computer (see below) | This computer only |
-| `--agent-auth-origin` | `AGENT_AUTH_ORIGIN` | Agent Auth's exact `https://` origin. With the approver, declares `decide` (`docs/devices.md`). The daemon calls Agent Auth with its own Service Token, which Agent Auth's caller registry must list. | None (no `decide`) |
-| `--agent-auth-approver` | `AGENT_AUTH_APPROVER` | The owner's Access subject, the only human who may approve a `decide` | None |
+| `--agent-auth-origin` | `AGENT_RELAY_AGENT_AUTH_ORIGIN` | Agent Auth's exact `https://` origin. With the approver, declares `decide` (`docs/devices.md`). The daemon calls Agent Auth with its own Service Token, so the Access application in front of Agent Auth's `/device/*` must admit that token. The unprefixed `AGENT_AUTH_ORIGIN` of Agent Auth's own scripts is not read. | None (no `decide`) |
+| `--agent-auth-approver` | `AGENT_RELAY_AGENT_AUTH_APPROVER` | The owner's Access subject (the `sub` of their Access token, not the email), the only human who may approve a `decide` | None |
 | `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Orca handle passed to `--from` on each send | None |
 | `--sanitize-orca-env` | None | Remove inherited session variables from Orca CLI child processes | off |
 | `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP listen address, limited to loopback | `127.0.0.1:8765` |
