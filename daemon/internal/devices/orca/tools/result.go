@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 )
 
 // MaxResultBytes is the encoded CallToolResult budget, below the protocol's
@@ -126,6 +127,73 @@ func BuildListItemsResult(readAt string, bots []ListBot) CallToolResult {
 		Content:           []Content{{Type: "text", Text: text}},
 		StructuredContent: ListItemsResult{ReadAt: readAt, Bots: fitted},
 	}
+}
+
+// BuildGetItemResult fits a get_item result to MaxResultBytes instead of
+// letting the router refuse it as result_too_large. Events keep their order
+// and stop at the first one that would not fit (events_truncated; the caller
+// reads on with after_event set to the last id). Only when the item and its
+// description do not fit without any event is the description cut, at the
+// longest character-boundary prefix that fits (description_truncated).
+func BuildGetItemResult(text string, result GetItemResult) CallToolResult {
+	if size(Success(text, result)) <= MaxResultBytes {
+		return Success(text, result)
+	}
+	events := result.Events
+	result.Events = []EventView{}
+	result.EventsTruncated = true
+	if size(Success(text, result)) > MaxResultBytes {
+		result.Item.Description = longestFittingPrefix(result.Item.Description, func(description string) bool {
+			candidate := result
+			candidate.Item.Description = description
+			return size(Success(text, candidate)) <= MaxResultBytes
+		})
+		result.DescriptionTruncated = true
+		return Success(text, result)
+	}
+	used := size(Success(text, result))
+	for _, event := range events {
+		cost := size(event)
+		if len(result.Events) > 0 {
+			cost++ // the comma between events
+		}
+		if used+cost > MaxResultBytes {
+			break
+		}
+		used += cost
+		result.Events = append(result.Events, event)
+	}
+	return Success(text, result)
+}
+
+// longestFittingPrefix returns the longest prefix of s, cut at a rune
+// boundary, that fits. Fitting is monotone in the prefix length, so a binary
+// search over byte offsets finds it in about twenty encodings.
+func longestFittingPrefix(s string, fits func(string) bool) string {
+	low, high := 0, len(s)
+	for low < high {
+		mid := (low + high + 1) / 2
+		cut := mid
+		for cut > 0 && cut < len(s) && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		if cut > low && fits(s[:cut]) {
+			low = cut
+		} else if cut <= low {
+			high = mid - 1
+		} else {
+			high = cut - 1
+		}
+	}
+	return s[:low]
+}
+
+func size(value any) int {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return MaxResultBytes + 1
+	}
+	return len(raw)
 }
 
 func listSummary(bots []ListBot) string {

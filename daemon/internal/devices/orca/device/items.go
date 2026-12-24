@@ -243,7 +243,7 @@ func (d *Device) getItem(ctx context.Context, frame contract.Inbound) contract.T
 	}
 	result := tools.ProjectItemDetail(bot.ID, detail.Item, detail.Events)
 	text := fmt.Sprintf("get_item: %s item %d (%s)", bot.Name, detail.Item.Number, detail.Item.Status)
-	return toolCallResult(frame.CallID, tools.Success(text, result))
+	return toolCallResult(frame.CallID, tools.BuildGetItemResult(text, result))
 }
 
 func (d *Device) getWorker(ctx context.Context, frame contract.Inbound) contract.ToolResult {

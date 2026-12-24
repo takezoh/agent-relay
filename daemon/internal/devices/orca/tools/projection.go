@@ -100,6 +100,9 @@ type GetItemResult struct {
 	Item            ItemDetailView `json:"item"`
 	Events          []EventView    `json:"events"`
 	EventsTruncated bool           `json:"events_truncated"`
+	// DescriptionTruncated says the description alone did not fit the result
+	// budget and was cut at a character boundary (BuildGetItemResult).
+	DescriptionTruncated bool `json:"description_truncated"`
 }
 
 // GetWorkerResult is the get_worker structuredContent.

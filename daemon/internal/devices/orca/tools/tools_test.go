@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
@@ -189,6 +190,62 @@ func TestProjectItemDetailCapsEventsAndKeepsDescription(t *testing.T) {
 	exact := ProjectItemDetail("bot", item, events[:50])
 	if exact.EventsTruncated || len(exact.Events) != 50 {
 		t.Fatalf("50 events must not be truncated: %d %v", len(exact.Events), exact.EventsTruncated)
+	}
+}
+
+func encodedSize(t *testing.T, result CallToolResult) int {
+	t.Helper()
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return len(raw)
+}
+
+// A get_item result that would pass the protocol's 256 KiB cap is cut, not
+// refused: events keep their order and stop where the budget ends, so the
+// caller pages on with after_event; the description is cut only when it alone
+// does not fit.
+func TestGetItemResultFitsTheBudget(t *testing.T) {
+	item := ItemDetailView{ItemView: ItemView{Number: 7, Title: "Large", Status: "in_progress"}, Description: "short"}
+	big := json.RawMessage(`{"text":"` + strings.Repeat("a", 20<<10) + `"}`)
+	events := make([]EventView, 20)
+	for i := range events {
+		events[i] = EventView{ID: "e" + strings.Repeat("1", i+1), Kind: "commented", Data: big}
+	}
+
+	small := BuildGetItemResult("t", GetItemResult{Bot: "b", Item: item, Events: events[:2]})
+	if got := small.StructuredContent.(GetItemResult); got.EventsTruncated || got.DescriptionTruncated || len(got.Events) != 2 {
+		t.Fatalf("a result that fits must be unchanged: %+v", got)
+	}
+
+	cut := BuildGetItemResult("t", GetItemResult{Bot: "b", Item: item, Events: events})
+	got := cut.StructuredContent.(GetItemResult)
+	if size := encodedSize(t, cut); size > MaxResultBytes {
+		t.Fatalf("encoded %d bytes, budget %d", size, MaxResultBytes)
+	}
+	if !got.EventsTruncated || got.DescriptionTruncated || len(got.Events) == 0 || len(got.Events) >= len(events) {
+		t.Fatalf("events = %d truncated = %v description cut = %v", len(got.Events), got.EventsTruncated, got.DescriptionTruncated)
+	}
+	for i, event := range got.Events {
+		if event.ID != events[i].ID {
+			t.Fatalf("event %d = %s, want %s (oldest first, none skipped)", i, event.ID, events[i].ID)
+		}
+	}
+
+	huge := item
+	huge.Description = strings.Repeat("あ<", 100<<10) // multi-byte runes and characters JSON escapes
+	alone := BuildGetItemResult("t", GetItemResult{Bot: "b", Item: huge, Events: events[:1]})
+	gotAlone := alone.StructuredContent.(GetItemResult)
+	if size := encodedSize(t, alone); size > MaxResultBytes {
+		t.Fatalf("encoded %d bytes, budget %d", size, MaxResultBytes)
+	}
+	if !gotAlone.DescriptionTruncated || !gotAlone.EventsTruncated || len(gotAlone.Events) != 0 {
+		t.Fatalf("description cut = %v events = %d truncated = %v", gotAlone.DescriptionTruncated, len(gotAlone.Events), gotAlone.EventsTruncated)
+	}
+	if !strings.HasPrefix(huge.Description, gotAlone.Item.Description) || !utf8.ValidString(gotAlone.Item.Description) ||
+		len(gotAlone.Item.Description) == 0 {
+		t.Fatalf("description must be a valid, non-empty prefix (%d bytes)", len(gotAlone.Item.Description))
 	}
 }
 
