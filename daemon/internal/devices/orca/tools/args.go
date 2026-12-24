@@ -11,11 +11,10 @@ import (
 
 // Argument limits and defaults.
 const (
-	MaxBots       = 50
-	DefaultLimit  = 50
-	MaxLimit      = 100
-	MaxStatuses   = 4
-	MaxEventBytes = 64
+	MaxBots      = 50
+	DefaultLimit = 50
+	MaxLimit     = 100
+	MaxStatuses  = 4
 )
 
 // DefaultStatuses are the four open item statuses.

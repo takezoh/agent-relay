@@ -5,12 +5,14 @@ package device
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"sync"
 
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/tools"
 	"github.com/takezoh/agent-relay/daemon/internal/host"
 )
 
@@ -19,6 +21,8 @@ type Options struct {
 	Resolver *agents.Resolver
 	Declare  func(ctx context.Context, bots []orca.Bot) []contract.Agent
 	Delivery DeliveryPort
+	// Items enables the three read-only device tools when set.
+	Items ItemsPort
 	// Device labels sent in hello.
 	DeviceName    string
 	Platform      string
@@ -31,6 +35,9 @@ type Device struct {
 	opts   Options
 	logf   func(string, ...any)
 	worker *worker
+
+	botsMu sync.RWMutex
+	bots   []orca.Bot
 }
 
 // New validates the options.
@@ -58,11 +65,16 @@ func (d *Device) Hello(ctx context.Context) (contract.Hello, error) {
 			snap = agents.Snapshot{}
 		}
 	}
+	declared := d.rememberDeclared(ctx, snap.Bots)
+	var definitions []json.RawMessage
+	if d.opts.Items != nil {
+		definitions = tools.Definitions()
+	}
 	return contract.NewHello(contract.Device{
 		Name:     d.opts.DeviceName,
 		Platform: d.opts.Platform,
 		Version:  d.opts.DaemonVersion,
-	}, d.declare(ctx, snap.Bots), host.ObservedAt(snap.ObservedAt), nil), nil
+	}, declared, host.ObservedAt(snap.ObservedAt), definitions), nil
 }
 
 // Refresh implements host.Device.
@@ -76,7 +88,7 @@ func (d *Device) Refresh(ctx context.Context) any {
 		d.logf("bot list refresh failed: %v", err)
 		return contract.NewAgentsRefreshFailed(code, err.Error())
 	}
-	agents := d.declare(ctx, snap.Bots)
+	agents := d.rememberDeclared(ctx, snap.Bots)
 	d.logf("bot list refreshed: %d bot(s), %d declared", len(snap.Bots), len(agents))
 	return contract.NewAgentsSnapshot(agents, host.ObservedAt(snap.ObservedAt))
 }
@@ -96,12 +108,6 @@ func (d *Device) OnCaller(ctx context.Context, caller *host.Caller) {
 		Delivery: d.opts.Delivery,
 	}, d.logf)
 	go d.worker.run(ctx)
-}
-
-// ToolCall implements host.Device. The Orca device declares no tools when it
-// has no Items port.
-func (d *Device) ToolCall(_ context.Context, frame contract.Inbound) contract.ToolResult {
-	return contract.NewToolResultError(frame.CallID, "unknown_tool", fmt.Sprintf("This device declares no tool named %s.", frame.Tool))
 }
 
 func (d *Device) declare(ctx context.Context, bots []orca.Bot) []contract.Agent {

@@ -40,8 +40,8 @@ const needsYouItemJSON = `{
   "wait":null,
   "question":{"eventId":"e100","gist":"The fix passed review.","text":"The fix passed review. ...","decisions":[{"question":"Merge and deploy now?","replies":[{"label":"Merge and deploy","recommended":true},{"label":"Merge only","recommended":false}]}]},
   "links":[
-   {"kind":"dispatch","ref":"ctx_0000000000a1","latest":"ctx_0000000000a2","title":"Fix","state":"completed","agent":"claude","host":null,"startedAt":1798111861000,"settledAt":1798114424836,"report":{"subject":"...","body":"..."},"reason":null,"pr":{"url":"https://github.com/example/repo/pull/1","state":"open","number":1}},
-   {"kind":"pr","ref":"example/repo#2","pr":{"url":"https://github.com/example/repo/pull/2","state":"merged","number":2}},
+   {"kind":"dispatch","ref":"ctx_0000000000a1","latest":"ctx_0000000000a2","title":"Fix","state":"completed","agent":"claude","host":null,"startedAt":1798111861000,"settledAt":1798114424836,"report":{"subject":"...","body":"..."},"reason":null,"pr":{"url":"https://example.invalid/example/repo/pull/1","state":"open","number":1}},
+   {"kind":"pr","ref":"example/repo#2","pr":{"url":"https://example.invalid/example/repo/pull/2","state":"merged","number":2}},
    {"kind":"automation","ref":"a1","name":"Check","active":true,"wakesAt":1798189200000}],
   "version":3,"lastEventId":"e101","othersLastEventId":null,"snoozedUntil":null,"closeNote":null,
   "createdAt":1798000000000,"updatedAt":1798100000000,"lastActivityAt":1798100000000,"closedAt":null
@@ -72,7 +72,7 @@ func TestProjectItemFromOrcaJSON(t *testing.T) {
 	  "wait":null,
 	  "question":{"event_id":"e100","gist":"The fix passed review.","text":"The fix passed review. ...","decisions":[{"question":"Merge and deploy now?","replies":[{"label":"Merge and deploy","recommended":true},{"label":"Merge only","recommended":false}]}]},
 	  "workers":[{"dispatch":"ctx_0000000000a2","title":"Fix","state":"completed","started_at":"2026-12-24T11:31:01.000Z","settled_at":"2026-12-24T12:13:44.836Z"}],
-	  "prs":["https://github.com/example/repo/pull/1","https://github.com/example/repo/pull/2"],
+	  "prs":["https://example.invalid/example/repo/pull/1","https://example.invalid/example/repo/pull/2"],
 	  "created_at":"2026-12-23T04:26:40.000Z","updated_at":"2026-12-24T08:13:20.000Z","closed_at":null,
 	  "version":3,"last_event_id":"e101"
 	}`)

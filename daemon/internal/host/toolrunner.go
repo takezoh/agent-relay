@@ -19,8 +19,8 @@ const toolConcurrency = 4
 // a new hello cancels the previous one, and a result from an old connection is
 // dropped instead of being sent on the new socket.
 type toolRunner struct {
-	send func(any) error
-	logf func(string, ...any)
+	send  func(any) error
+	logf  func(string, ...any)
 	slots chan struct{}
 
 	mu       sync.Mutex
@@ -89,6 +89,9 @@ func (r *toolRunner) run(device Device, frame contract.Inbound, connID uint64, c
 		return
 	}
 	defer func() { <-r.slots }()
+	if connCtx.Err() != nil {
+		return
+	}
 	if !time.Now().Before(deadline) {
 		r.answer(connID, busyResult(frame))
 		return

@@ -88,6 +88,7 @@ func runCommand(args []string) error {
 	// Without a targets file the daemon drives this computer's Orca. With one,
 	// each bot is sent through the executor whose Orca holds it directly.
 	var port device.OrcaPort = cli
+	var items device.ItemsPort = cli
 	ensureOne := func(ctx context.Context, bot orca.Bot, urlFor func(host string) string) error {
 		return cli.EnsureTool(ctx, bot.Name, urlFor(localmcp.LoopbackHost))
 	}
@@ -104,6 +105,7 @@ func runCommand(args []string) error {
 			return err
 		}
 		port = fl
+		items = fl
 		ensureOne = fl.EnsureTool
 		logf("executors: %d configured (%s)", len(specs), executorNames(specs))
 	}
@@ -151,6 +153,7 @@ func runCommand(args []string) error {
 		Resolver:      agents.New(port.BotList, cfg.SnapshotTTL),
 		Declare:       registrar.Declare,
 		Delivery:      delivery,
+		Items:         items,
 		DeviceName:    cfg.DeviceName,
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 		DaemonVersion: Version,
