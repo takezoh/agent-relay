@@ -1,0 +1,104 @@
+// Package tools holds the pure rules for the Orca device's read-only tools:
+// MCP tool definitions, argument parsing, projection of Orca answers and the
+// size limit of a CallToolResult.
+package tools
+
+import "encoding/json"
+
+// Tool names.
+const (
+	ToolListItems = "list_items"
+	ToolGetItem   = "get_item"
+	ToolGetWorker = "get_worker"
+)
+
+const listItemsDefinition = `{
+  "name": "list_items",
+  "title": "List bot items",
+  "description": "List the items of the Orca bots this device declares, with their Needs-you questions, workers and pull requests. Read-only.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "bots": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "uniqueItems": true,
+        "items": {"type": "string", "minLength": 1},
+        "description": "Bot Agent ids to read; default every bot this device declares."
+      },
+      "statuses": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4,
+        "uniqueItems": true,
+        "items": {"type": "string", "enum": ["needs_you", "in_progress", "waiting", "planned"]},
+        "description": "Item statuses to read; default all four open statuses."
+      },
+      "closed_since": {
+        "type": "string",
+        "format": "date-time",
+        "description": "Also list items closed, done or canceled at or after this RFC 3339 time."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 50,
+        "description": "Items per bot and per status group."
+      }
+    }
+  },
+  "annotations": {"readOnlyHint": true}
+}`
+
+const getItemDefinition = `{
+  "name": "get_item",
+  "title": "Get bot item",
+  "description": "Read one Orca item owned by the named bot, with its description and recent events. Read-only.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "bot": {"type": "string", "description": "Bot Agent id."},
+      "item": {"type": "integer", "minimum": 1, "description": "Item number on this computer."},
+      "after_event": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        "description": "Read events after this event id."
+      }
+    },
+    "required": ["bot", "item"]
+  },
+  "annotations": {"readOnlyHint": true}
+}`
+
+const getWorkerDefinition = `{
+  "name": "get_worker",
+  "title": "Get worker state",
+  "description": "Read one Orca worker's state, stage, liveness and activity by dispatch id. Read-only.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "bot": {"type": "string", "description": "Bot Agent id."},
+      "dispatch": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        "description": "The worker's dispatch id."
+      }
+    },
+    "required": ["bot", "dispatch"]
+  },
+  "annotations": {"readOnlyHint": true}
+}`
+
+// Definitions returns the three MCP Tool definitions in hello.tools order.
+func Definitions() []json.RawMessage {
+	return []json.RawMessage{
+		json.RawMessage(listItemsDefinition),
+		json.RawMessage(getItemDefinition),
+		json.RawMessage(getWorkerDefinition),
+	}
+}
