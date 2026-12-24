@@ -701,8 +701,9 @@ Sizes are rough estimates (S < M < L).
 | P4 | Weave adapter, the `/weave/connect` flow and `UxState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
 | P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck commit → approval → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |
 
-Progress on 2026-12-24. P1 is done: a local Worker (Wrangler, stub device
-auth), `relayd` and the real Orca CLI, read only, showed the three tools in
+Progress on 2026-12-24. P1 is done: the end-to-end harness
+(`scripts/relay-orca-e2e.mjs`: a local Worker under Wrangler with stub device
+auth, `relayd` and the real Orca CLI, read only) showed the three tools in
 `get_device_tools` and answered `list_items` for every declared bot (bots on
 the paired server included), `get_item` and `get_worker` through
 `call_device_tool`. P0 has not run: starting a disposable Orca profile for the
