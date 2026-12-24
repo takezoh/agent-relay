@@ -1,7 +1,7 @@
 # Generic UX parts and a BFF UX MCP over Weave and the relay (2026-12-24)
 
-Status: plan only. Nothing here is implemented, and no code changes with this
-document. Implementation starts after the owner decides §0.2.
+Status: the owner took the recommendations of §0.2. P1 (the Orca device's read
+tools, §4.1) is implemented; P0 has not run (§6.8); the rest is plan.
 
 Scope, in the order the request lists it: (a) the tools the relay's Orca device
 adds, (b) the ViewSpec schemas of four generic UX parts and the AppBridge they
@@ -116,7 +116,7 @@ UX MCP server added to a host such as Claude.
 | F5 | The daemon answers a `tool_call` inside its socket read loop; the loop's comment says it must not wait. | `daemon/internal/host/host.go` (`onFrame`), `daemon/internal/transport/client.go` |
 | F6 | slack-relay: one Worker; `POST /mcp` is "MCP Streamable HTTP, stateless, JSON responses only", verified with Access; its `SlackDevice` Durable Object holds a router WebSocket with an Access service token and declares no Agents; workspace changes run only from Agent Auth's frozen operation, "never from `requiresHuman`". | slack-relay `src/mcp.ts`, `src/device.ts`, `AGENTS.md`, `README.md` |
 | F7 | Agent Auth freezes `tool`, `input` (at most 8192 characters), `approver` and expiry; the human token needs the human-only audience and a verified email; the first decision wins; a request lives at most 15 minutes; the consumer must execute the frozen operation. Machine API: create, read result, complete. Once `expiresAt` has passed, an approved request reads as `expired` and no longer returns its operation, and `executeApproved` executes nothing; completing a request that was approved is accepted until its 24-hour retention ends. | agent-auth `README.md`, `client/index.ts`, `src/approval/state.ts` (`statusOf`, `completeRecord`, `MAX_INPUT`) |
-| F8 | Orca CLI 1.4.321 has `bot item` with `add`, `list`, `show`, `set`, `comment`, `done`, `cancel`, `link`, `reassign`. `item list --json` items carry `number`, `title`, `status`, `assignee`, `doneMeans`, `question{eventId, text, gist, decisions[{question, replies[{label, recommended}]}]}`, `wait{text, at}` (what a Waiting item waits on, and since when), `links[{kind, state, title, startedAt, settledAt, pr}]`, `version`, `lastEventId`, `createdAt`, `updatedAt`, `closedAt`. `item show --json` adds `events[]` (`made`, `linked`, `status` from → to, with times). `orchestration worker-show --json` gives `state`, `stage`, `liveness`, `activity`, `lastActivity`, `waitingOnHuman`. Open statuses are Needs you, In progress, Waiting, Planned. | `orca bot item --help`, `orca agent-context --json`; read-only runs on the Orca computer |
+| F8 | Orca CLI 1.4.321 has `bot item` with `add`, `list`, `show`, `set`, `comment`, `done`, `cancel`, `link`, `reassign`. `item list --json` items carry `number`, `title`, `status`, `assignee`, `doneMeans`, `question{eventId, text, gist, decisions[{question, replies[{label, recommended}]}]}`, `wait{text, at}` (what a Waiting item waits on, and since when), `links[{kind, state, title, startedAt, settledAt, pr}]`, `version`, `lastEventId`, `createdAt`, `updatedAt`, `closedAt`. `item show --json` adds `events[]` (`made`, `linked`, `status` from → to, with times). `orchestration worker-show --json` gives `state`, `stage`, `liveness`, `waitingOnHuman` (a string; `unknown` on both a live and a settled worker), and `activity`, `lastActivity` (`just now`) only while the worker is live. Open statuses are Needs you, In progress, Waiting, Planned. | `orca bot item --help`, `orca agent-context --json`; read-only runs on the Orca computer |
 | F9 | With every `ORCA_*` variable removed (the daemon's situation), `bot item list --bot <name> --json`, `bot item show <n> --json` and `orchestration worker-show --dispatch <id> --json` succeed in about 0.5 s each. `item list` without `--bot` is refused ("Name the bot with --bot"). Bots on a paired server need `--environment <server>` (about 0.7 s), the `server.on` value of `bot list --json`. Item numbers are per computer. | read-only runs on the Orca computer, in a subshell after unsetting every `ORCA_*` variable, timed with `time` |
 | F10 | The owner answers a Needs-you question "with a quick reply or in their own words, as a normal comment". No CLI command answers as the owner (checked against the summaries of all 455 commands that `orca agent-context` reports). To "pass on your owner's decision", an agent sends `orchestration send --to bot:<id> --type question\|handoff --item <n>`; the mail lands in the chat that owns the item, and every bot "runs as your owner". | `orca bot item set --help`, `orca agent-context --json` (`orchestration send` notes) |
 | F11 | MCP Apps (spec 2026-01-26; SDK `@modelcontextprotocol/ext-apps` 2.2.0): a `ui://` resource of type `text/html;profile=mcp-app` read with `resources/read`; tools link it with `_meta.ui.resourceUri`; `visibility` defaults to `["model","app"]`; a host MUST NOT list app-only tools to the model and MUST reject app calls to tools without `"app"`; a host without MCP Apps treats the tool as plain, so tools MUST return meaningful `content`; the view may call `tools/call`, `resources/read`, `ui/open-link`, `ui/message`, `ui/request-display-mode` and `ui/update-model-context` (each update replaces the last and reaches the model in later turns); display modes `inline`, `fullscreen`, `pip`; without a declared CSP the host allows no network connections. Servers SHOULD check the client's capability before registering UI tools. | ext-apps `specification/2026-01-26/apps.mdx`, `package.json` |
@@ -186,13 +186,16 @@ UX MCP Worker (BFF)
 All four go in `hello.tools` in MCP's Tool shape (`name`, `title`,
 `description`, `inputSchema`, `annotations`). `bot` is the bot's Agent id (its
 Orca UUID, as `list_agents` shows it); the device resolves the bot's name and
-paired server from its bot list, so a caller never names a server.
+paired server from its bot list, so a caller never names a server. With an
+executors file (`--orca-targets`) a read goes through the executor that holds
+the bot, as a send does, and never carries `--environment`; without one, a bot
+on a paired server is read with `--environment <server>`.
 
 | Tool | Arguments | Result (`structuredContent`) | Orca CLI | Side effect |
 |---|---|---|---|---|
-| `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`, `done`, `canceled`; default the four open ones); `closed_since?` (ISO time: also items closed at or after it); `limit?` (1–100 per bot, default 50) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …\|--all] --limit <n> --json`, one per bot, four at a time | none |
-| `get_item` | `bot`, `item`, `after_event?` | the item with its description, and `events[]` (at most 50, oldest first) | `bot item show <n> [--after <event>] [--environment <server>] --json` | none |
-| `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness`, `activity`, `last_activity`, `waiting_on_human` | `orchestration worker-show --dispatch <id> [--environment <server>] --json` | none |
+| `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`; default all four); `closed_since?` (ISO time: also items closed, done or canceled, at or after it); `limit?` (1–100 per bot and per status group, default 50) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …] --limit <n> --json`, one per bot (a second one with `--status done,canceled` when `closed_since` is set), four bots at a time | none |
+| `get_item` | `bot`, `item`, `after_event?` | the item with its description, `events[]` (at most 50, oldest first) and `events_truncated`; an item another bot owns is `not_found` | `bot item show <n> [--after <event>] [--environment <server>] --json` | none |
+| `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness`, `activity`, `last_activity`, `waiting_on_human`, as Orca's strings | `orchestration worker-show --dispatch <id> [--environment <server>] --json` | none |
 | `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `approval_id` | with `decisions`: `approval_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `approval_id`: the stored record, `status` (`pending`, `sending`, `completed`, `denied`, `expired`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | with `decisions`: one `bot item list --status needs-you` per bot involved, then Agent Auth create. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type handoff --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item | none during the call; after approval the executor sends one hand-off per item |
 
 An item in `list_items` (synthetic values):
@@ -229,11 +232,13 @@ An item in `list_items` (synthetic values):
 
 The projection drops `description` and event bodies (they come from
 `get_item`), turns Orca's millisecond times into ISO strings, and passes
-`detail` and `multi` through only if Orca returns them (U2), and adds
+`detail` and `multi` through only if Orca returns them (U2), and, with P2, adds
 `question.decision`, the device's own record of a decision on that question
-(§4.2). The result stays
-under the 256 KiB cap (F2); a bot whose list does not fit is cut and marked
-`truncated`. A bot that cannot be read (its paired server is offline) has
+(§4.2; P1 has no such record and leaves the field out). A worker's `dispatch`
+is the link's newest retry (`latest`), else its first dispatch. The result
+stays at most 240 KiB, under the 256 KiB cap (F2): bots and items are filled in
+order, and the bot whose next item would not fit, and every later bot, is
+marked `truncated`. A bot that cannot be read (its paired server is offline) has
 `ok: false` and does not fail the others.
 
 ### 4.2 The gate: who may call, and what makes a decision the owner's
@@ -493,7 +498,7 @@ interface DependencyBoard extends ViewBase {
 
 | Lane | Orca | Weave |
 |---|---|---|
-| `owner` | Needs you; a running worker with `waiting_on_human: true` (`get_worker`) | collaborations waiting on the owner (`next_actor: user`) |
+| `owner` | Needs you; a running worker whose `waiting_on_human` says it waits on a human (`get_worker`; Orca gives a string, and only `unknown` has been observed) | collaborations waiting on the owner (`next_actor: user`) |
 | `external` | Waiting, with `wait.text` as `waitingOn` and `wait.at` as `since` | on-hold actions; collaborations with `next_actor: external` |
 | `agent` | In progress with a running worker | collaborations with a running run |
 | `nobody` | In progress with no running worker and no change for three days (a starting value) | — |
@@ -695,6 +700,14 @@ Sizes are rough estimates (S < M < L).
 | P3 | UX MCP repository: stateless `/mcp`, `ui://ux/board`, the four parts with fixtures, the MCP App AppBridge, the per-request relay link, the Orca adapter. (L) | pure adapter tests; part tests against fixture ViewSpecs; an end-to-end test against a local relay, as slack-relay's harness does | create the repository |
 | P4 | Weave adapter, the `/weave/connect` flow and `UxState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
 | P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck commit → approval → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |
+
+Progress on 2026-12-24. P1 is done: a local Worker (Wrangler, stub device
+auth), `relayd` and the real Orca CLI, read only, showed the three tools in
+`get_device_tools` and answered `list_items` for every declared bot (bots on
+the paired server included), `get_item` and `get_worker` through
+`call_device_tool`. P0 has not run: starting a disposable Orca profile for the
+test bot was refused by the agent's own permission check, so U1 and U2 stay
+open, and P2 waits for P0 as planned.
 
 ### 6.9 Not in this plan
 
