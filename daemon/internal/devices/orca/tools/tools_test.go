@@ -406,7 +406,7 @@ func TestBuildListItemsResultFitsBudgetAndTruncatesLaterBots(t *testing.T) {
 	for i := range 20 {
 		bots[1].Items = append(bots[1].Items, makeItem(10+i, strings.Repeat("b", 20000)))
 	}
-	result := BuildListItemsResult("2026-12-24T01:00:00Z", bots)
+	result := BuildListItemsResult(FormatTime(time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)), bots)
 	raw, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)
@@ -418,7 +418,7 @@ func TestBuildListItemsResultFitsBudgetAndTruncatesLaterBots(t *testing.T) {
 		t.Fatalf("content = %+v", result.Content)
 	}
 	structured := result.StructuredContent.(ListItemsResult)
-	if structured.ReadAt != "2026-12-24T01:00:00Z" {
+	if structured.ReadAt != "2026-12-24T01:00:00.000Z" {
 		t.Fatalf("read_at = %q", structured.ReadAt)
 	}
 	first, cut, last := structured.Bots[0], structured.Bots[1], structured.Bots[2]

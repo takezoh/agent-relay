@@ -248,10 +248,15 @@ func formatMillis(ms *int64) *string {
 	return formatMillisValue(*ms)
 }
 
+// FormatTime renders a time in the millisecond layout every result uses.
+func FormatTime(t time.Time) string {
+	return t.UTC().Format(millisLayout)
+}
+
 func formatMillisValue(ms int64) *string {
 	if ms <= 0 {
 		return nil
 	}
-	text := time.UnixMilli(ms).UTC().Format(millisLayout)
+	text := FormatTime(time.UnixMilli(ms))
 	return &text
 }

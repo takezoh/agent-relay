@@ -130,7 +130,7 @@ func (d *Device) listItems(ctx context.Context, frame contract.Inbound) contract
 		}
 	}
 	results := d.listItemsForBots(ctx, bots, args)
-	readAt := time.Now().UTC().Format(time.RFC3339)
+	readAt := tools.FormatTime(time.Now())
 	return toolCallResult(frame.CallID, tools.BuildListItemsResult(readAt, results))
 }
 
@@ -181,9 +181,9 @@ func (d *Device) readListBot(ctx context.Context, bot orca.Bot, args tools.ListI
 				kept = append(kept, item)
 			}
 		}
-		if closedPage.NextCursor != "" && len(kept) > 0 {
-			last := kept[len(kept)-1]
-			if last.ClosedAt != nil && !time.UnixMilli(*last.ClosedAt).Before(*args.ClosedSince) {
+		if closedPage.NextCursor != "" && len(closedPage.Items) > 0 {
+			last := closedPage.Items[len(closedPage.Items)-1]
+			if last.ClosedAt == nil || !time.UnixMilli(*last.ClosedAt).Before(*args.ClosedSince) {
 				truncated = true
 			}
 		}
