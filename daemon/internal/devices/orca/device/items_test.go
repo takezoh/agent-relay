@@ -252,9 +252,9 @@ func TestClosedPageEndingBeforeClosedSinceIsNotTruncated(t *testing.T) {
 		return orca.ItemPage{
 			NextCursor: "more",
 			Items: []orca.Item{
-				{Number: 3, Status: "done", ClosedAt: &newest},
-				{Number: 4, Status: "canceled", ClosedAt: &newer},
-				{Number: 5, Status: "done", ClosedAt: &before},
+				{Number: 3, Status: "done", ClosedAt: &newest, UpdatedAt: &newest, LastActivityAt: &newest},
+				{Number: 4, Status: "canceled", ClosedAt: &newer, UpdatedAt: &newer, LastActivityAt: &newer},
+				{Number: 5, Status: "done", ClosedAt: &before, UpdatedAt: &before, LastActivityAt: &before},
 			},
 		}, nil
 	}
@@ -275,6 +275,61 @@ func TestClosedPageEndingBeforeClosedSinceIsNotTruncated(t *testing.T) {
 	}
 	if fmt.Sprint(numbers) != "[3 4]" {
 		t.Fatalf("items = %v, want [3 4]", numbers)
+	}
+}
+
+// Orca lists newest change first, not newest close first. An old closed item
+// that changed after closed_since can end a full page while the next page
+// still holds an item closed after closed_since, so the bot is cut.
+func TestClosedPageEndingWithARecentlyChangedOldItemIsTruncated(t *testing.T) {
+	since := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *int64 { ms := since.Add(d).UnixMilli(); return &ms }
+	items := &fakeItems{}
+	items.list = func(_ context.Context, _ orca.Bot, statuses []string, _ int) (orca.ItemPage, error) {
+		if len(statuses) == 1 {
+			return orca.ItemPage{}, nil
+		}
+		return orca.ItemPage{
+			NextCursor: "more",
+			Items: []orca.Item{
+				{Number: 1, Status: "done", ClosedAt: at(time.Hour), UpdatedAt: at(2 * time.Hour)},
+				{Number: 2, Status: "done", ClosedAt: at(-240 * time.Hour), UpdatedAt: at(90 * time.Minute)},
+			},
+		}, nil
+	}
+	d := newItemsDevice(t, items, orca.Bot{ID: itemsBotA, Name: "Developer"})
+	result := d.ToolCall(context.Background(), callFrame("tc_1", "list_items",
+		fmt.Sprintf(`{"statuses":["needs_you"],"closed_since":%q,"limit":2}`, since.Format(time.RFC3339))))
+	_, structured := decodeStructured[tools.ListItemsResult](t, result)
+	bot := structured.Bots[0]
+	if !bot.OK || !bot.Truncated || len(bot.Items) != 1 || bot.Items[0].Number != 1 {
+		t.Fatalf("bot = %+v, want item 1 kept and truncated=true", bot)
+	}
+}
+
+// The order may follow lastActivityAt instead of updatedAt; the latest of the
+// last item's times bounds every later item's close either way.
+func TestClosedPageEndingWithARecentActivityIsTruncated(t *testing.T) {
+	since := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *int64 { ms := since.Add(d).UnixMilli(); return &ms }
+	items := &fakeItems{}
+	items.list = func(_ context.Context, _ orca.Bot, statuses []string, _ int) (orca.ItemPage, error) {
+		if len(statuses) == 1 {
+			return orca.ItemPage{}, nil
+		}
+		return orca.ItemPage{
+			NextCursor: "more",
+			Items: []orca.Item{
+				{Number: 2, Status: "done", ClosedAt: at(-240 * time.Hour), UpdatedAt: at(-240 * time.Hour), LastActivityAt: at(time.Minute)},
+			},
+		}, nil
+	}
+	d := newItemsDevice(t, items, orca.Bot{ID: itemsBotA, Name: "Developer"})
+	result := d.ToolCall(context.Background(), callFrame("tc_1", "list_items",
+		fmt.Sprintf(`{"statuses":["needs_you"],"closed_since":%q}`, since.Format(time.RFC3339))))
+	_, structured := decodeStructured[tools.ListItemsResult](t, result)
+	if bot := structured.Bots[0]; !bot.Truncated || len(bot.Items) != 0 {
+		t.Fatalf("bot = %+v, want no item and truncated=true", bot)
 	}
 }
 

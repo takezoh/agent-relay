@@ -181,9 +181,13 @@ func (d *Device) readListBot(ctx context.Context, bot orca.Bot, args tools.ListI
 				kept = append(kept, item)
 			}
 		}
+		// Orca lists newest change first, and an item is never closed after
+		// its last change, so every item past this page closed no later than
+		// the last item's latest time. Only when that time is before
+		// closed_since can nothing on the next page be wanted.
 		if closedPage.NextCursor != "" && len(closedPage.Items) > 0 {
-			last := closedPage.Items[len(closedPage.Items)-1]
-			if last.ClosedAt == nil || !time.UnixMilli(*last.ClosedAt).Before(*args.ClosedSince) {
+			latest, known := latestTime(closedPage.Items[len(closedPage.Items)-1])
+			if !known || !time.UnixMilli(latest).Before(*args.ClosedSince) {
 				truncated = true
 			}
 		}
@@ -194,6 +198,19 @@ func (d *Device) readListBot(ctx context.Context, bot orca.Bot, args tools.ListI
 		views = append(views, tools.ProjectItem(item))
 	}
 	return tools.ListBot{Bot: bot.ID, Name: bot.Name, OK: true, Truncated: truncated, Items: views}
+}
+
+// latestTime is the latest of an item's change, activity and close times
+// (milliseconds), and false when Orca gave none of them.
+func latestTime(item orca.Item) (int64, bool) {
+	var latest int64
+	known := false
+	for _, t := range []*int64{item.UpdatedAt, item.LastActivityAt, item.ClosedAt} {
+		if t != nil && (!known || *t > latest) {
+			latest, known = *t, true
+		}
+	}
+	return latest, known
 }
 
 func failedBot(bot orca.Bot, err error) tools.ListBot {

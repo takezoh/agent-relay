@@ -26,6 +26,9 @@ type Item struct {
 	CreatedAt   *int64        `json:"createdAt,omitempty"`
 	UpdatedAt   *int64        `json:"updatedAt,omitempty"`
 	ClosedAt    *int64        `json:"closedAt,omitempty"`
+	// LastActivityAt is read only to bound a page: `bot item list` lists the
+	// newest change first, and an item's close is never later than its changes.
+	LastActivityAt *int64 `json:"lastActivityAt,omitempty"`
 }
 
 // ItemActor is a bot or other actor named on an item or an event.
