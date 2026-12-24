@@ -53,7 +53,8 @@ with `tools/list` authoritative. A device additionally publishes its own tools
 to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
 `tools/list` and are reached with `get_device_tools` and `call_device_tool`.
 The Orca device declares three read-only device tools (`list_items`,
-`get_item`, `get_worker`); any declared Agent may call them.
+`get_item`, `get_worker`), and `decide` when the daemon has an Agent Auth
+configuration; any declared Agent may call them.
 
 | Relay operation | Orca device | Muse | Duet | Dots |
 |---|---|---|---|---|
@@ -101,14 +102,40 @@ the daemon host. It declares the Orca bots it can reach as Agents.
 ### Orca device tools
 
 When configured with an Orca reader, the Orca device declares three read-only
-tools in `hello.tools`. Any declared Agent may call them; they only read Orca
-and change nothing.
+tools in `hello.tools`, and `decide` when the daemon has an Agent Auth
+configuration (`AGENT_AUTH_ORIGIN`, `AGENT_AUTH_APPROVER`). Any declared Agent
+may call them.
 
 | Tool | Arguments |
 |---|---|
 | `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four), `closed_since?` (RFC 3339: also items closed at or after it), `limit?` (1–100 per bot, default 50) |
 | `get_item` | `bot`, `item` (number), `after_event?` |
 | `get_worker` | `bot`, `dispatch` |
+| `decide` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask), or `approval_id` |
+
+`decide` makes an answer to a Needs-you question the owner's before any bot
+gets it:
+
+- **A call sends nothing.** With `decisions`, the device checks each one
+  against the live item (still Needs you, the same question event, each ask
+  answered with its own labels), refuses a question another approval holds
+  (`already_decided`), freezes the decisions and the verified caller in Agent
+  Auth (tool `orca.decide`, the owner as approver, 15 minutes) and returns the
+  approval URL. With `approval_id`, it only reports.
+- **The daemon sends after approval.** Each approval has an executor in the
+  daemon that reads Agent Auth every 2 seconds. On approval it saves the
+  operation Agent Auth returned and sends only that: per item, it skips one that
+  left Needs you or asks a new question (`stale`), and otherwise sends one mail
+  to the chat that owns the item (`orca orchestration send --item`, the
+  daemon's `--send-type`), keyed by `--retry-request`. It then completes the
+  Agent Auth request with the per-item outcomes. Nobody has to call again.
+- **One decision per question.** `list_items` shows the record as
+  `question.decision`, and a question opens again only when its approval was
+  denied or expired, or its send went stale or failed. The record covers only
+  decisions made through `decide`.
+- **Restart.** The approvals, their saved operations and the record live in
+  `<state-dir>/orca-decisions.json`; a restarted daemon resumes them, and an
+  approval with no saved operation is never sent.
 
 ### How a message reaches an Orca bot
 
