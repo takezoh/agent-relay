@@ -47,6 +47,15 @@ const (
 	readGrace = time.Minute
 	// reportAttempts bounds the retries of the Agent Auth completion.
 	reportAttempts = 5
+	// readRetryMax caps the wait between reads of a bot Orca could not read
+	// when an approval came in.
+	readRetryMax = 5 * time.Minute
+	// agentAuthRetention is how long Agent Auth keeps a request, counted from
+	// its id's time, and accepts its completion.
+	agentAuthRetention = 24 * time.Hour
+	// readGiveUpMargin ends the wait for an unreadable bot before that
+	// retention ends, so the completion still lands.
+	readGiveUpMargin = 10 * time.Minute
 )
 
 // Status is an approval's state as the device records it.
@@ -627,11 +636,60 @@ func (s *Service) send(ctx context.Context, id string) {
 			remaining = append(remaining, d)
 		}
 	}
-	live := s.liveItems(ctx, remaining)
 
+	// A bot Orca cannot read now (its server offline) does not use up the
+	// approval: its decisions wait, still reserved and shown as sending, and
+	// are checked against the live item right before they are sent, as any
+	// other. Only past giveUp do they get a failed (or unknown) outcome.
+	s.mu.Lock()
+	giveUp := time.UnixMilli(a.CreatedAt).Add(agentAuthRetention - readGiveUpMargin)
+	s.mu.Unlock()
+	delay := s.opts.PollInterval
+	logged := false
+	for len(remaining) > 0 {
+		live := s.liveItems(ctx, remaining)
+		if ctx.Err() != nil {
+			return
+		}
+		waitForRead := s.opts.Now().Before(giveUp)
+		var ready, waiting []tools.Decision
+		for _, d := range remaining {
+			if live[d.Bot].err != nil && waitForRead {
+				waiting = append(waiting, d)
+			} else {
+				ready = append(ready, d)
+			}
+		}
+		s.sendAll(ctx, id, ready, live)
+		if ctx.Err() != nil {
+			return
+		}
+		if len(waiting) == 0 {
+			break
+		}
+		if !logged {
+			s.opts.Log("decide: approval %s: Orca could not be read for %d decision(s) (%v); they wait and are retried until %s",
+				id, len(waiting), live[waiting[0].Bot].err, giveUp.UTC().Format(time.RFC3339))
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if delay *= 2; delay > readRetryMax {
+			delay = readRetryMax
+		}
+		remaining = waiting
+	}
+	s.finish(id)
+}
+
+// sendAll sends decisions two at a time and records each outcome.
+func (s *Service) sendAll(ctx context.Context, id string, decisions []tools.Decision, live map[string]liveBot) {
 	sem := make(chan struct{}, sendConcurrency)
 	var wg sync.WaitGroup
-	for _, d := range remaining {
+	for _, d := range decisions {
 		wg.Add(1)
 		go func(d tools.Decision) {
 			defer wg.Done()
@@ -647,10 +705,6 @@ func (s *Service) send(ctx context.Context, id string) {
 		}(d)
 	}
 	wg.Wait()
-	if ctx.Err() != nil {
-		return
-	}
-	s.finish(id)
 }
 
 type liveBot struct {

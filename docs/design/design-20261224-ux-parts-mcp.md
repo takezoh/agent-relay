@@ -353,7 +353,11 @@ marked `truncated`. A bot that cannot be read (its paired server is offline) has
   approval instead of creating a second one.
 - **Limits.** At most 20 decisions per commit (one readable approval page,
   within the 8192-character input and the 64 KiB argument cap). One send
-  failure does not stop the others; each has its own outcome.
+  failure does not stop the others; each has its own outcome. A bot Orca
+  cannot read when the approval arrives does not use the approval up: its
+  decisions stay reserved and wait for Orca, and are checked against the live
+  item right before they are sent, until 10 minutes before Agent Auth's 24-hour
+  retention ends.
 
 ### 4.3 Changes to the daemon
 
@@ -366,7 +370,7 @@ needed: only the daemon on the Orca computer is updated.
 | `daemon/internal/contract` | `NewHello` carries the tool list. |
 | `daemon/internal/devices/orca/orca.go` | `ItemList`, `ItemShow`, `WorkerShow`; `SendRequest` gains the item number and the message type. |
 | new `daemon/internal/devices/orca/tools` | Pure rules: argument checks, the item projection, decision validation and canonical form, the hand-off text. |
-| new `daemon/internal/approval` | Agent Auth client (create, result, complete) over HTTPS. Configuration `AGENT_AUTH_ORIGIN` and `AGENT_AUTH_APPROVER`; the credential is the daemon's relay Service Token, since Agent Auth's machine routes sit behind the same device Access application (`daemon/README.md`). |
+| new `daemon/internal/approval` | Agent Auth client (create, result, complete) over HTTPS. Configuration `--agent-auth-origin` and `--agent-auth-approver` (`AGENT_RELAY_AGENT_AUTH_*`, so a value set for Agent Auth's own scripts is not read); the credential is the daemon's relay Service Token, which the Access application in front of Agent Auth's `/device/*` admits (`daemon/README.md`). |
 | new `daemon/internal/devices/orca/decisions` | The executor (one per approval) and its state file in `--state-dir`: unfinished approvals and the per-question record (§4.2); resuming on start; pruning after 7 days. |
 | `docs/devices.md`, `daemon/README.md` | The Orca device's tool surface and the new configuration. |
 
@@ -619,7 +623,7 @@ call does not move "since last seen".
 | Owner → `/weave/connect` | interactive Access session, human audience | used once, and again only to reconnect |
 | BFF → relay `/device/ws` | an Access service token for the device application | device id `ws:<client id>:<ux host>`; principal `machine`; declares Agent `ux` |
 | BFF → Weave Remote MCP | OAuth bearer from the connection | Weave sees the shared AI actor (F15) |
-| Orca device → Agent Auth | the daemon's relay Service Token, registered in Agent Auth's caller registry (tool `orca.decide`, approver the owner) | only the daemon can read the requests it created (F7) |
+| Orca device → Agent Auth | the daemon's relay Service Token, admitted by the Access application in front of Agent Auth's `/device/*` (Agent Auth has no caller registry: that application's policy is its allowlist) | only the daemon can read the requests it created (F7) |
 | Owner → Agent Auth approval page | interactive Access session, human-only audience | the human decision (F7) |
 
 Values (hosts, audiences, client ids, the Orca device id, the approver
@@ -700,7 +704,7 @@ Sizes are rough estimates (S < M < L).
 |---|---|---|---|
 | P0 | Settle U1 and U2: one hand-off with `--item` to a test item on a test bot; one test question with `--option 'a \| b'` and `--multi`, read back. Render a fixture ViewSpec in Claude from a development Worker. (S) | U1, U2 answered, and the U1 outcome (A, B or C in §4.2) chosen for P2; the fixture renders inline, and in the side panel where the owner's organization has it (F12) | consent to wake a test bot; deploy the development Worker and add it as a custom connector |
 | P1 | Relay: asynchronous tool calls in the daemon host; `list_items`, `get_item`, `get_worker`. (M) | unit tests with the fake Orca; the end-to-end harness reads items through `call_device_tool` | update the daemon on the Orca computer |
-| P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | the tests listed in §4.3, including a restart and an approval in the last poll interval; P2 is skipped if P0 gives outcome C | register the daemon's service token with Agent Auth; set the approver subject |
+| P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | the tests listed in §4.3, including a restart and an approval in the last poll interval; P2 is skipped if P0 gives outcome C | make sure the Access application in front of Agent Auth's `/device/*` admits the relay's Service Token (Agent Auth has no caller registry); give relayd `--agent-auth-origin` and `--agent-auth-approver` |
 | P3 | UX MCP repository: stateless `/mcp`, `ui://ux/board`, the four parts with fixtures, the MCP App AppBridge, the per-request relay link, the Orca adapter. (L) | pure adapter tests; part tests against fixture ViewSpecs; an end-to-end test against a local relay, as slack-relay's harness does | create the repository |
 | P4 | Weave adapter, the `/weave/connect` flow and `UxState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
 | P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck commit → approval → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |

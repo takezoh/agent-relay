@@ -118,11 +118,25 @@ type fakeOrca struct {
 	// honorCtx makes a held send give up with the context's error, as a CLI
 	// call killed by a stopping daemon does.
 	honorCtx bool
+	// listErr makes a bot's item list fail (its server offline).
+	listErr map[string]error
+}
+
+func (f *fakeOrca) setListErr(bot string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr == nil {
+		f.listErr = map[string]error{}
+	}
+	f.listErr[bot] = err
 }
 
 func (f *fakeOrca) ItemList(_ context.Context, bot orca.Bot, statuses []string, _ int) (orca.ItemPage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.listErr[strings.ToLower(bot.ID)]; err != nil {
+		return orca.ItemPage{}, err
+	}
 	var page orca.ItemPage
 	for _, item := range f.items[strings.ToLower(bot.ID)] {
 		for _, status := range statuses {
@@ -763,5 +777,90 @@ func TestAResumedSendThatCannotBeConfirmedIsUnknown(t *testing.T) {
 	view := h.waitStatus(sub.ApprovalID, Completed)
 	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeUnknown || len(h.orca.sent()) != 0 {
 		t.Fatalf("results = %+v sends = %d", view.Results, len(h.orca.sent()))
+	}
+}
+
+// A bot Orca cannot read when the approval comes in does not use it up: the
+// readable bot's decision is sent at once, the other waits (still reserved
+// and shown as sending) and is sent, after the same live check, once Orca can
+// be read again. Agent Auth is completed only then.
+func TestAnUnreadableBotWaitsInsteadOfUsingUpTheApproval(t *testing.T) {
+	h := newHarness(t)
+	h.orca.setListErr(botB, errors.New("paired server offline"))
+	sub, err := h.submit("", decision(botA, 12, "e100", "Yes"), decision(botB, 13, "e130", "No"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	deadline := time.Now().Add(3 * time.Second)
+	for len(h.orca.sent()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond) // several retries of B's read
+	view, _ := h.svc.Status(sub.ApprovalID)
+	if view.Status != Sending || len(view.Results) != 1 || view.Results[0].Bot != botA || view.Results[0].Outcome != OutcomeSent {
+		t.Fatalf("while B is unreadable = %+v", view)
+	}
+	if q := h.svc.QuestionDecision(botB, 13, "e130"); q == nil || q.Status != "sending" || q.Open() {
+		t.Fatalf("B's question while waiting = %+v, want sending and closed", q)
+	}
+	if _, err := h.submit("", decision(botB, 13, "e130", "Yes")); !isAlreadyDecided(err, sub.ApprovalID) {
+		t.Fatalf("B's question must stay reserved while it waits: %v", err)
+	}
+	if h.auth.completion(sub.ApprovalID) != "" {
+		t.Fatal("Agent Auth must not be completed while a decision waits")
+	}
+
+	h.orca.setListErr(botB, nil)
+	view = h.waitStatus(sub.ApprovalID, Completed)
+	if len(view.Results) != 2 || len(h.orca.sent()) != 2 {
+		t.Fatalf("after B recovered = %+v, %d sends", view.Results, len(h.orca.sent()))
+	}
+	for _, r := range view.Results {
+		if r.Outcome != OutcomeSent {
+			t.Fatalf("result = %+v", r)
+		}
+	}
+}
+
+// The live check still runs right before the late send: an item answered
+// in Orca during the outage is stale, and nothing is sent for it.
+func TestAWaitingDecisionIsCheckedAgainWhenOrcaCanBeRead(t *testing.T) {
+	h := newHarness(t)
+	h.orca.setListErr(botB, errors.New("paired server offline"))
+	sub, err := h.submit("", decision(botB, 13, "e130", "No"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	h.waitStatus(sub.ApprovalID, Sending)
+	time.Sleep(20 * time.Millisecond)
+	h.orca.setStatus(botB, 13, "in_progress")
+	h.orca.setListErr(botB, nil)
+	view := h.waitStatus(sub.ApprovalID, Completed)
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeStale || len(h.orca.sent()) != 0 {
+		t.Fatalf("results = %+v sends = %d", view.Results, len(h.orca.sent()))
+	}
+}
+
+// A bot that stays unreadable until shortly before Agent Auth forgets the
+// request gets a failed outcome, so the approval completes and the question
+// opens again.
+func TestABotUnreadableUntilTheRetentionFails(t *testing.T) {
+	h := newHarness(t)
+	h.orca.setListErr(botB, errors.New("paired server offline"))
+	sub, err := h.submit("", decision(botB, 13, "e130", "No"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.auth.decide(sub.ApprovalID, approval.Approved)
+	h.waitStatus(sub.ApprovalID, Sending)
+	h.clock.Advance(agentAuthRetention - readGiveUpMargin)
+	view := h.waitStatus(sub.ApprovalID, Completed)
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeFailed || !strings.Contains(view.Results[0].Error, "offline") {
+		t.Fatalf("results = %+v", view.Results)
+	}
+	if q := h.svc.QuestionDecision(botB, 13, "e130"); q == nil || !q.Open() {
+		t.Fatalf("question = %+v, want open", q)
 	}
 }
