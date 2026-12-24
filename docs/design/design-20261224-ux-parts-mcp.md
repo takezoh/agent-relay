@@ -25,8 +25,9 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
    Auth; the daemon itself watches that approval and sends the answers once the
    owner approves, whether or not the conversation is still open. It is safe
    for any caller and does not rely on a host hiding a tool. The daemon also
-   remembers which questions it has answered, so one question is never decided
-   twice.
+   remembers which questions it has answered, so a decision made through
+   `decide` is not made twice for one question (an answer typed in Orca itself
+   is outside that record, §4.2).
 3. **Four parts, one contract** (§5). HorizonMatrix, DecisionDeck,
    DependencyBoard and BatchTriageList render a domain-neutral ViewSpec and
    reach the host only through AppBridge, whose six calls map one-to-one onto
@@ -253,7 +254,10 @@ under the 256 KiB cap (F2); a bot whose list does not fit is cut and marked
   `question_event`, each `ask` index exists, each choice is one of that ask's
   labels (more than one only if the ask allows it), and the question has no
   pending or sent decision in the device's record (below; otherwise
-  `already_decided` with that `approval_id`). It then creates an Agent Auth
+  `already_decided` with that `approval_id`). The check of the record and the
+  reservation of each question in it happen under one lock, so two first calls
+  running at once (a double press of Commit, with the daemon's four parallel
+  calls) cannot both pass. It then creates an Agent Auth
   request: tool `orca.decide`, input the canonical JSON of the decisions plus
   the verified `caller` (refused as `too_large` above Agent Auth's 8192
   characters, F7), approver the owner's Access subject, expiry 900 s. It writes
@@ -264,10 +268,13 @@ under the 256 KiB cap (F2); a bot whose list does not fit is cut and marked
   part of any tool call, and it is the only code that can send for that
   approval. It reads the Agent Auth result every 2 s until the request is
   approved, denied or expired. On `approved`, read before `expiresAt`, it
-  executes the frozen input, never a caller's arguments: it re-reads each
-  item, skips a decision whose item has left Needs you or whose question event
-  has changed (`stale`, nothing sent; this also covers the owner answering the
-  same question in Orca meanwhile), sends one hand-off per remaining item (two
+  first writes the operation exactly as Agent Auth returned it to the state
+  file, and from then on executes only that copy, never a caller's arguments
+  and never the `decisions` it was created from: it re-reads each item, skips
+  a decision whose item has left Needs you or whose question event has changed
+  (`stale`, nothing sent; this also covers the owner answering the same
+  question in Orca meanwhile), skips a decision whose question another
+  approval has already sent (`stale`), sends one hand-off per remaining item (two
   at a time, each with `--retry-request` derived from the approval id, bot and
   item), and completes the Agent Auth request with the per-item outcome.
   The sends may finish after `expiresAt`: Agent Auth accepts the completion of
@@ -280,16 +287,24 @@ under the 256 KiB cap (F2); a bot whose list does not fit is cut and marked
 - **Restart.** The state file (in the daemon's `--state-dir`, next to
   `agent-tokens.json`) holds every approval that has not finished. On start
   the daemon resumes each one: a pending approval is watched again until its
-  `expiresAt`; an approval caught while sending re-runs its sends, and
-  `--retry-request` makes Orca replay those it already accepted instead of
-  delivering them twice, as the notification path already relies on
-  (`docs/devices.md`). The executor needs the daemon running: if the daemon is
-  down from the approval until after `expiresAt`, it reads `expired` on start,
-  sends nothing, and the card says so.
-- **Approval in the last seconds.** An approval made within one poll interval
-  (2 s) of `expiresAt` may already read as `expired` (F7); nothing is sent, the
+  `expiresAt`; an approval caught while sending re-runs its sends from the
+  operation copy it saved when it read `approved`, because after `expiresAt`
+  Agent Auth no longer returns the operation (F7), and `--retry-request` makes
+  Orca replay the sends it already accepted instead of delivering them twice,
+  as the notification path already relies on (`docs/devices.md`). An approval
+  with no saved copy has sent nothing and is never sent from anything else.
+  The executor needs the daemon running: if the daemon is down from the
+  approval until after `expiresAt`, it reads `expired` on start, sends
+  nothing, and the card says so.
+- **Approval in the last seconds.** The executor learns of an approval only
+  when a read returns it: one poll interval (2 s) plus the time a read takes,
+  longer if reads fail near the deadline. An approval made inside that window
+  before `expiresAt` may already read as `expired` (F7); nothing is sent, the
   record says `expired`, and the question stays open for a new commit. This is
-  the remaining gap, and the view shows it (§6.7).
+  the remaining gap. The owner is not told at that moment: the approval page
+  shows the request as approved. The owner learns it the next time a view
+  opens (`question.decision`), or from Orca still showing the item as Needs
+  you (§6.7).
 - **Which questions were decided.** The record keeps, per `(bot, item,
   question_event)`, the approval that answered it and its state, for 7 days
   (the relay's message retention) or until the item leaves Needs you or asks a
@@ -297,14 +312,17 @@ under the 256 KiB cap (F2); a bot whose list does not fit is cut and marked
   status, at, choices}` or null), the parts hide the options of a question
   with a pending or sent decision and say so (§5.3, §5.5), and `decide`
   refuses a second decision on it. A question whose approval was denied,
-  expired or went stale opens again.
+  expired or went stale opens again. The record covers only decisions made
+  through `decide`: under outcome B below, the owner can still answer the same
+  question in Orca's own screen. Neither path weakens the gate, because every
+  send through `decide` needs its own approval.
 - **What U1 decides.** P0 (§6.8) settles how a bot treats the hand-off, and the
   plan for each outcome is fixed now:
 
   | P0 outcome | Plan |
   |---|---|
   | A. The item leaves Needs you, or its question clears, when the bot gets the hand-off | As above; the record is only a safety net. |
-  | B. The item stays Needs you with the same question until the bot updates it | As above; the record keeps the card closed ("sent, waiting for the bot") so the owner cannot decide it twice, and a new question from the bot is a new card. |
+  | B. The item stays Needs you with the same question until the bot updates it | As above; the record keeps the card closed ("sent, waiting for the bot") so the owner cannot decide it twice through `decide` (Orca's own screen still accepts an answer), and a new question from the bot is a new card. |
   | C. The bot asks the owner again instead of acting | `decide` is not built (P2 stops); the views stay read-only and tell the owner to answer in Orca. Making bots accept a relay hand-off that cites an Agent Auth request is a change to the bots' rules, in another repository, for the owner to decide. |
 
 - **What the bot receives.** Only the decision, as a hand-off on its item:
@@ -347,7 +365,9 @@ Tests: the fake Orca (`device/fake/orca.go`) learns `bot item list/show`,
 `worker-show` and `send --item`; a fake Agent Auth and a fake clock cover
 pending, denied, expired, approved, an approval in the last poll interval,
 stale, a status call while sending (no second send), a restart while pending
-and while sending, a repeated first call and `already_decided`; the existing
+and while sending (including one past `expiresAt`, resent from the saved
+copy), a repeated first call, two first calls at once for one question, and
+`already_decided`; the existing
 relay end-to-end harness calls `call_device_tool` against a real router.
 
 ## 5. (b) ViewSpec and AppBridge
@@ -642,8 +662,9 @@ The decision flow, end to end:
    executor and returns the URL.
 3. The view opens the URL; the owner approves on the Agent Auth page. On
    mobile this leaves Claude; the owner need not return.
-4. The executor sees the approval within 2 s, sends one hand-off per item and
-   completes the Agent Auth request.
+4. The executor sees the approval at its next read (every 2 s), sends one
+   hand-off per item from the operation copy it saved, and completes the Agent
+   Auth request.
 5. Whenever a view is open, `ux_decision_status` shows `sending`, then `sent`,
    `stale` or `failed` per card, and the view updates the model context with
    the outcome. The next `show_decisions` shows the same through
@@ -657,7 +678,7 @@ The decision flow, end to end:
 | One bot's paired server offline | that bot's lane marked "not read" |
 | Weave token missing or refused | `sources`: Weave needs reconnecting, with a link to `/weave/connect` |
 | A question changed, or was answered in Orca, before sending | `stale` on the card; the question shows again only if it is still open |
-| Approval denied or expired, including an approval in the last 2 s (§4.2) | the card reopens with "approval denied" or "approval expired; decide again", in any later view (`question.decision`) |
+| Approval denied or expired, including an approval the executor read too late (§4.2) | the approval page shows a denial or an expiry as such, but for an approval read too late it still shows "approved", and nothing tells the owner at that moment. The next view reopens the card with "approval denied" or "approval expired; decide again" (`question.decision`), and Orca still shows the item as Needs you |
 | The daemon restarts while an approval is pending or sending | nothing to see: it resumes from its state file (§4.2) |
 | `tool_timeout` or `tool_outcome_unknown` on `ux_submit` | the BFF retries with the same relay `request_id`; the device returns the same `approval_id` (§4.2) |
 | The same on `ux_decision_status` | the view asks again; the call only reads |
@@ -687,8 +708,8 @@ to an Orca item).
 | Risk | Effect | Handling |
 |---|---|---|
 | A bot asks the owner again after a hand-off (U1, outcome C) | the decision loops back to the owner | P0 shows it before any code; then `decide` is not built and the views stay read-only (§4.2) |
-| The item stays Needs you after a hand-off (U1, outcome B) | the same question could be decided twice | the device's per-question record closes the card and refuses a second `decide` (§4.2) |
-| An approval made in the last 2 s before expiry reads as `expired` | that commit is not sent | the card says so and reopens; the owner commits again |
+| The item stays Needs you after a hand-off (U1, outcome B) | the same question could be decided twice | the device's per-question record closes the card and refuses a second `decide` (§4.2); an answer typed in Orca's own screen stays possible and is outside the record |
+| An approval made just before expiry, inside one poll interval plus the read time (more if reads fail), reads as `expired` | that commit is not sent, while the approval page shows it approved | the owner sees it at the next view or in Orca (Needs you remains) and commits again |
 | An approval page per commit (D1) | one more step than a single tap, in a browser, within 15 minutes | batching in DecisionDeck and BatchTriageList; no need to return to the conversation; D1 is the owner's call |
 | No key joins Weave and Orca | projects and bot work appear in separate lanes | stated in the view; a link convention is a later change in Weave and the bots |
 | A second copy of the relay's frame encoder in the UX MCP | the two can drift | fixture tests against this repository's `protocol/fixtures`; extract a shared package if a third consumer appears |
