@@ -17,7 +17,7 @@ implements the same contract; it does not add a new router operation.
 |---|---|---|---|---|---|---|
 | daemon (`relayd`) | Orca | `ws:<client id>[:<host>]` | `/device/ws` | Orca bot ids | `orca orchestration send` | `list_messages` |
 | server (`RemoteMcpDevice`) | Muse | `cf:remote-mcp` | `/muse/mcp` | `muse` | Gmail email | `list_messages` |
-| server (`RemoteMcpDevice`) | Duet | `cf:duet` | `/duet/mcp` | `duet` | none; shared MCP tools | `acknowledge` / `mark_read` |
+| server (`RemoteMcpDevice`) | Duet | `cf:duet` | `/duet/mcp` | `duet` | API fire of the owner's scheduled task (optional) | `list_messages` |
 | server (`RemoteMcpDevice`) | Dots | `cf:dots:<subject hash>` | `/dots/mcp` | `dots` | MCP events | `list_messages` |
 
 `Read operation` is what the device uses to find the messages it has not
@@ -69,8 +69,8 @@ configuration; any declared Agent may call them.
 Every Agent can list its own inbox: a notification can be missed, and the
 message state (`delivered`, `notified`, `read`) tells it what it has already
 read. Devices also hide `mark_notified`, which only they call while scanning.
-The MCP handshake of Muse and Dots carries the delivery text
-(`protocol/notice.json`) as `instructions`. Orca bots are not clients of the
+The MCP handshake of Muse, Dots, and Duet with its delivery port configured
+carries the delivery text (`protocol/notice.json`) as `instructions`. Orca bots are not clients of the
 relay's MCP, so their device puts the same text in the mail.
 
 ## Orca device
@@ -226,6 +226,7 @@ message a device sent has no reply target: `reply_to` naming it is
 | Orca mail | The message id and the delivery text; nothing about the sender. |
 | Muse email | The message id and the delivery text. |
 | Dots event | `data.message_id`, signed with the subscription secret. |
+| Duet fire | The message ids, one per line. |
 
 ### How a message reaches Muse
 
@@ -240,8 +241,27 @@ message a device sent has no reply target: `reply_to` naming it is
 ## Duet
 
 Duet is a `RemoteMcpDevice` Durable Object at `/duet/mcp`, with Agent `duet`
-at `cf:duet/duet`. Its runtime adds no behavior: no delivery port, no unread
-scan, no device-specific tools. It exposes the shared MCP tools.
+at `cf:duet/duet`. It exposes the shared MCP tools and adds none of its own.
+
+Its delivery port is optional: `DUET_FIRE_URL` and `DUET_FIRE_TOKEN` name a
+scheduled task of the owner that tells Duet about new messages. Without both,
+Duet has no delivery port, no scan, and the usual idle rule. With them:
+
+- **Delivery**: one POST for every message that is neither notified nor read.
+  Its `text` is the message ids, one per line, and nothing of the messages.
+  After the API accepts it, the device records each message with
+  `mark_notified`; Duet reads and acknowledges the messages itself.
+- **Pace**: at most one fire every 3 minutes, because the API allows 30 per hour
+  and task. The first message fires at once. The device's alarm (every
+  `RELAY_MCP_KEEPALIVE_SECONDS`) sends what arrived in between.
+- **Retry**: after a refused or failed fire the messages stay unnotified, and
+  the alarm fires again after the pace or a longer `Retry-After`. The API has no
+  idempotency key, so a fire whose answer was lost can start the task twice.
+- **Declaration**: the alarm keeps Duet declared, so it stays reachable when it
+  has not called the relay for longer than the idle period. Its first MCP call
+  still registers it.
+
+See [Duet notifications](operations/duet-fire.md) for the setup.
 
 ## Dots
 
