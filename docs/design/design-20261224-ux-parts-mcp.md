@@ -22,8 +22,11 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
    and `get_worker` read bot items, Needs-you questions with their options,
    and worker state through the Orca CLI; `decide` passes the owner's answers
    to Needs-you questions to the bots. `decide` freezes the answers in Agent
-   Auth and sends them only after the owner approves there, so it is safe for
-   any caller and does not rely on a host hiding a tool.
+   Auth; the daemon itself watches that approval and sends the answers once the
+   owner approves, whether or not the conversation is still open. It is safe
+   for any caller and does not rely on a host hiding a tool. The daemon also
+   remembers which questions it has answered, so one question is never decided
+   twice.
 3. **Four parts, one contract** (§5). HorizonMatrix, DecisionDeck,
    DependencyBoard and BatchTriageList render a domain-neutral ViewSpec and
    reach the host only through AppBridge, whose six calls map one-to-one onto
@@ -32,9 +35,12 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
 4. **No streaming is needed.** "Streamable HTTP" is the name of MCP's HTTP
    transport, not an obligation to stream: a server may answer every `POST`
    with one `application/json` body, and sessions are optional (2025-11-25) or
-   gone (2026-07-28) (F14). Every call here finishes within the relay's 30 s
-   tool timeout and the UI refreshes by calling a tool, so `POST /mcp` answers
-   JSON, holds no session, and answers `GET` with 405 (§6.2).
+   gone (2026-07-28) (F14). Every call here returns well within the relay's
+   30 s tool timeout: a read costs one Orca CLI call per bot (about 0.5–0.7 s,
+   four at a time, F9), and no call sends a decision while it waits, because
+   the daemon sends in the background (§4.2). The UI refreshes by calling a
+   tool, so `POST /mcp` answers JSON, holds no session, and answers `GET` with
+   405 (§6.2).
 5. **Where it renders** (§6.1): Claude on the web, Desktop and mobile renders
    MCP Apps from a custom connector (F12); ChatGPT, VS Code and others do per
    the client matrix (F13). Claude Code does not, so there the tools answer as
@@ -50,9 +56,14 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
 
 ### 0.2 What the owner decides
 
+Terms used in the table: a **commit** is the owner pressing "Commit" after
+picking answers to one or more questions in DecisionDeck (one question per
+card) or BatchTriageList (many questions as rows); the **UX connector** is the
+UX MCP server added to a host such as Claude.
+
 | # | Decision | Recommendation | Consequence of the other choice |
 |---|---|---|---|
-| D1 | What makes a decision the owner's before `decide` sends it | **Agent Auth approval per commit.** A commit carries every answer picked in the deck or list, so one approval page covers a batch. | Accept any `decide` call from the UX MCP's Agent: one tap applies, but any model that holds the UX connector, and any host that ignores `visibility`, can answer Needs-you questions as the owner (I1). |
+| D1 | What makes a decision the owner's before `decide` sends it | **Agent Auth approval per commit.** One commit carries every answer picked, so one approval page covers a batch. What it costs the owner: each commit opens the approval page in a browser signed in to Access (on mobile this leaves Claude for the browser), and the approval must come within 15 minutes of the commit (F7). The owner does not need to come back to the conversation afterwards: the daemon sends on approval (§4.2). | Accept any `decide` call from the UX MCP's Agent: one tap applies, but any model that holds the UX connector, and any host that ignores `visibility`, can answer Needs-you questions as the owner (I1). |
 | D2 | A Web URL besides the MCP App in the first version | **No.** Claude renders the MCP App on web, Desktop and mobile (F12). | A second Access application, REST routes with CSRF checks, and a second front door to the same `decide` gate. |
 | D3 | Where DependencyBoard's lines come from | **Only edges the data already has** (Weave parent → child). The board's content is the "who must act next" lanes. | Prerequisite edges need a new field in Weave (a Weave change) or hand-made edges nobody keeps current. |
 | D4 | Writes to Weave from the UX in the first version | **None; Weave is read-only.** | Weave records the BFF's writes as the shared AI actor, and its acceptance is not proof of human approval (F15); a human-approved Weave write needs a second Agent Auth consumer. |
@@ -100,37 +111,37 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
 | F1 | The Orca device declares no tools: its `ToolCall` returns `host.ToolCallAnswer`, which answers `unknown_tool`. This matches the requester's `get_device_tools` measurement on 2026-12-24 (no tools). | `daemon/internal/devices/orca/device/device.go`, `daemon/internal/host/tools.go` |
 | F2 | Device tools: declared in `hello.tools` / `tools_snapshot`; `call_device_tool` needs the device connected; timeout 1–120 s (30 default); at most 16 waiting calls per device; result at most 256 KiB; any declared Agent may call and the device sees `caller`; the relay never repeats a call, and a caller may retry with `request_id`. | `protocol/README.md` "Device tools" |
 | F3 | The edge sets the principal `machine` on every `/device/*` route, and the MCP mounts' router link sets `human`. `requiresHuman` therefore admits any call through `/muse`, `/duet` or `/dots/mcp`, including one the model makes. | `server/src/edge/index.ts`, `server/src/mounts/mcp/host.ts` (`openLink`), `server/src/router/app/ops.ts` |
-| F4 | `call_device_tool` is an Agent operation. `/device/frames` takes only `call` frames, so a device reached only over HTTP cannot declare an Agent; a socket `hello` can. | `server/src/router/app/ops.ts`, `server/src/router/domain/policy.ts` (`carriesOverHttp`), `protocol/README.md` |
+| F4 | `call_device_tool` is an Agent operation. `/device/frames` takes only `call` frames, so a device reached only over HTTP cannot declare an Agent; a socket `hello` can. The router keeps a declared Agent in its store after the socket closes, an HTTP frame refreshes the device's `last_seen`, and a device with no frame for the grace period (600 s by default) is deleted with its Agents. | `server/src/router/app/ops.ts`, `server/src/router/domain/policy.ts` (`carriesOverHttp`), `server/src/router/worker/durable-object.ts` (`deliver`, `maintain`), `server/src/router/worker/store.ts` (`touchDevice`, `deleteDevice`), `protocol/README.md` |
 | F5 | The daemon answers a `tool_call` inside its socket read loop; the loop's comment says it must not wait. | `daemon/internal/host/host.go` (`onFrame`), `daemon/internal/transport/client.go` |
 | F6 | slack-relay: one Worker; `POST /mcp` is "MCP Streamable HTTP, stateless, JSON responses only", verified with Access; its `SlackDevice` Durable Object holds a router WebSocket with an Access service token and declares no Agents; workspace changes run only from Agent Auth's frozen operation, "never from `requiresHuman`". | slack-relay `src/mcp.ts`, `src/device.ts`, `AGENTS.md`, `README.md` |
-| F7 | Agent Auth freezes `tool`, `input`, `approver` and expiry; the human token needs the human-only audience and a verified email; the first decision wins; a request lives at most 15 minutes; the consumer must execute the frozen operation. Machine API: create, read result, complete. | agent-auth `README.md`, `client/index.ts` |
+| F7 | Agent Auth freezes `tool`, `input` (at most 8192 characters), `approver` and expiry; the human token needs the human-only audience and a verified email; the first decision wins; a request lives at most 15 minutes; the consumer must execute the frozen operation. Machine API: create, read result, complete. Once `expiresAt` has passed, an approved request reads as `expired` and no longer returns its operation, and `executeApproved` executes nothing; completing a request that was approved is accepted until its 24-hour retention ends. | agent-auth `README.md`, `client/index.ts`, `src/approval/state.ts` (`statusOf`, `completeRecord`, `MAX_INPUT`) |
 | F8 | Orca CLI 1.4.321 has `bot item` with `add`, `list`, `show`, `set`, `comment`, `done`, `cancel`, `link`, `reassign`. `item list --json` items carry `number`, `title`, `status`, `assignee`, `doneMeans`, `question{eventId, text, gist, decisions[{question, replies[{label, recommended}]}]}`, `wait{text, at}` (what a Waiting item waits on, and since when), `links[{kind, state, title, startedAt, settledAt, pr}]`, `version`, `lastEventId`, `createdAt`, `updatedAt`, `closedAt`. `item show --json` adds `events[]` (`made`, `linked`, `status` from → to, with times). `orchestration worker-show --json` gives `state`, `stage`, `liveness`, `activity`, `lastActivity`, `waitingOnHuman`. Open statuses are Needs you, In progress, Waiting, Planned. | `orca bot item --help`, `orca agent-context --json`; read-only runs on the Orca computer |
-| F9 | With every `ORCA_*` variable removed (the daemon's situation), `bot item list --bot <name> --json`, `bot item show <n> --json` and `orchestration worker-show --dispatch <id> --json` succeed in about 0.5 s each. `item list` without `--bot` is refused ("Name the bot with --bot"). Bots on a paired server need `--environment <server>` (about 0.7 s), the `server.on` value of `bot list --json`. Item numbers are per computer. | read-only runs on the Orca computer |
-| F10 | The owner answers a Needs-you question "with a quick reply or in their own words, as a normal comment". No CLI command answers as the owner (checked against all 455 command summaries). To "pass on your owner's decision", an agent sends `orchestration send --to bot:<id> --type question\|handoff --item <n>`; the mail lands in the chat that owns the item, and every bot "runs as your owner". | `orca bot item set --help`, `orca agent-context --json` (`orchestration send` notes) |
+| F9 | With every `ORCA_*` variable removed (the daemon's situation), `bot item list --bot <name> --json`, `bot item show <n> --json` and `orchestration worker-show --dispatch <id> --json` succeed in about 0.5 s each. `item list` without `--bot` is refused ("Name the bot with --bot"). Bots on a paired server need `--environment <server>` (about 0.7 s), the `server.on` value of `bot list --json`. Item numbers are per computer. | read-only runs on the Orca computer, in a subshell after unsetting every `ORCA_*` variable, timed with `time` |
+| F10 | The owner answers a Needs-you question "with a quick reply or in their own words, as a normal comment". No CLI command answers as the owner (checked against the summaries of all 455 commands that `orca agent-context` reports). To "pass on your owner's decision", an agent sends `orchestration send --to bot:<id> --type question\|handoff --item <n>`; the mail lands in the chat that owns the item, and every bot "runs as your owner". | `orca bot item set --help`, `orca agent-context --json` (`orchestration send` notes) |
 | F11 | MCP Apps (spec 2026-01-26; SDK `@modelcontextprotocol/ext-apps` 2.2.0): a `ui://` resource of type `text/html;profile=mcp-app` read with `resources/read`; tools link it with `_meta.ui.resourceUri`; `visibility` defaults to `["model","app"]`; a host MUST NOT list app-only tools to the model and MUST reject app calls to tools without `"app"`; a host without MCP Apps treats the tool as plain, so tools MUST return meaningful `content`; the view may call `tools/call`, `resources/read`, `ui/open-link`, `ui/message`, `ui/request-display-mode` and `ui/update-model-context` (each update replaces the last and reaches the model in later turns); display modes `inline`, `fullscreen`, `pip`; without a declared CSP the host allows no network connections. Servers SHOULD check the client's capability before registering UI tools. | ext-apps `specification/2026-01-26/apps.mdx`, `package.json` |
-| F12 | Claude: an MCP App needs a remote server added as a custom connector; on the web and Desktop a view is inline, in the side panel (reported as `fullscreen`) or full screen; on mobile an inline card renders full width; Claude acts on a `ui/message` only with the user's agreement; a tool marked as a global entry point lets people open the app from the Artifacts page and pin it (custom connectors; organization access and the unified experience required). | claude.com/docs `connectors/building/mcp-apps/` getting-started, design-guidelines, display-modes, send-messages, entry-points |
+| F12 | Claude: an MCP App needs a remote server added as a custom connector; on the web and Desktop a view is inline, in the side panel (reported as `fullscreen`) or full screen; on mobile an inline card renders full width; Claude acts on a `ui/message` only with the user's agreement; a view's `callServerTool` to its own server runs without a prompt to the user; a tool marked as a global entry point lets people open the app from the Artifacts page and pin it. In custom connectors the side panel, entry points, app tools (tools a view registers for Claude to call, which this plan does not use) and embedded websites are not available in every organization; inline rendering carries no such condition. | claude.com/docs `connectors/building/mcp-apps/` getting-started ("Organization access"), design-guidelines, display-modes, send-messages, app-tools, entry-points |
 | F13 | Client matrix (community-maintained, revision of 2026-12-21): MCP Apps in Claude (web), Claude Desktop, VS Code GitHub Copilot, Microsoft 365 Copilot, Goose, ChatGPT, Cursor, Glean; Kiro partial; Claude Code not. | modelcontextprotocol `docs/extensions/client-matrix.mdx` |
 | F14 | Transport. 2025-11-25: the server MUST answer a request with `text/event-stream` or `application/json` and the client MUST accept both; a session id is optional. 2026-07-28: no sessions and no `initialize`; capabilities travel in each request's `_meta`; `server/discover`; a legacy client's `GET` gets 405; a modern client that gets a 400 without a modern error falls back to `initialize`. | modelcontextprotocol `docs/specification/2025-11-25/basic/transports.mdx`, `2026-07-28/changelog.mdx`, `2026-07-28/basic/transports/streamable-http.mdx` |
 | F15 | Weave: Remote MCP and HTTP API behind Access, separate MCP and browser audiences, owner email required; MCP callers are one shared AI actor; it serves 2026-07-28 and the 2025 revisions on one endpoint. Reads: `list_actions`, `query_actions`, `list_perspectives`, `query_perspective`, `get_changes`, `list_recent_changes`, `list_collaborations`, `list_assigned_collaborations`. Actions have lifecycle `active/on-hold/completed/dropped`, `due_at`, `defer_until`, `project_id`, `parent_id`; projects have name, description and parent. "There is no … dependencies table … Action relationships are parent-child containment only." Collaborations carry `next_actor` (`user` or `external`) and the reason `waiting_on_you`; acceptance "is not … proof of human approval". | syntoria-weave `ARCHITECTURE.md`, `docs/technical/mcp-api.md`, `docs/technical/data-model.md`, `docs/technical/access-deployment.md` |
 | F16 | The relay's MCP routes use Access as the OAuth server: client OAuth with dynamic client registration and one allowed callback URI per client. | `docs/operations/deploy-cloudflare.md` |
-| F17 | The three reference mocks (an MCP App host mock, a UX kit with switchable adapters, a command board) define the AppBridge as `updateModelContext`, `callServerTool(tool, webEndpoint, payload)`, `sendMessage` and `requestDisplayMode`; their ViewSpecs carry `commitTool` and `webEndpoint`; their dependency edges are written by hand; their project lanes show policy, review date and condition, which no source stores as fields. | the mocks the requester shared (viewed, not reproduced) |
+| F17 | The three reference mocks (an MCP App host mock, a UX kit with switchable adapters, a command board) define the AppBridge as `updateModelContext`, `callServerTool(tool, webEndpoint, payload)`, `sendMessage` and `requestDisplayMode`; their ViewSpecs carry `commitTool` and `webEndpoint`; their dependency edges are written by hand; their project lanes show policy, review date and condition, which no source stores as fields. | the artifact HTML each shared mock page frames, whose script defines the adapters and the bridge (read, not reproduced) |
 
 ### 2.2 Inferences
 
 | # | Inference | Basis |
 |---|---|---|
 | I1 | A Needs-you question exists because a bot needs the owner. If a model can answer it, the question stops being a gate. | F10 |
-| I2 | The BFF only calls device tools; it never serves a tool or receives mail. A socket opened per request (connect, `hello`, `call`, close) is enough. slack-relay keeps a socket because it must receive `tool_call`s. | F4, F6 |
+| I2 | The BFF only calls device tools; it never serves a tool or receives mail. A socket opened per request (connect, `hello`, `call`, close) is enough. slack-relay keeps a socket because it must receive `tool_call`s. A declare-once, call-over-HTTP shape is compared in §6.6. | F4, F6 |
 | I3 | A stateless server under the `initialize`-based revisions cannot remember which client declared MCP Apps, so it attaches `_meta.ui` to every UI tool and always returns text `content`. This departs from the SHOULD in F11 on purpose; under 2026-07-28 the capability arrives with each request and can be checked. | F11, F14 |
 
 ### 2.3 Not verified
 
 | # | Open point | How to settle it |
 |---|---|---|
-| U1 | Whether a hand-off with `--item` takes the item out of Needs you or clears its question, and whether a bot acts on it without asking the owner again. | §6.8 P0: one hand-off to a test item of a test bot. It wakes that bot, so the owner agrees first. |
+| U1 | Whether a hand-off with `--item` takes the item out of Needs you or clears its question, and whether a bot acts on it without asking the owner again. The plan for each outcome is in §4.2. | §6.8 P0: one hand-off to a test item of a test bot. It wakes that bot, so the owner agrees first. |
 | U2 | How `--option '<label> \| <detail>'` and `--multi` appear in `question.decisions` (neither was observed). | §6.8 P0: set such a question on a test item and read it. |
 | U3 | `worker-show` for a worker on a paired server. | P1, with `--environment`. |
-| U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility and whether it asks before an app's tool call; side panel and entry points on the owner's account. | P5 on the real host. |
+| U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. | P5 on the real host. |
 | U5 | Size limits hosts put on a UI resource or a tool result. | P5. |
 | U6 | Latency of a per-request relay socket through Access from a Worker; Weave read latency. | P3 and P4 measurements. |
 | U7 | Whether Claude Projects, or the client behind the relay's `/duet/mcp`, render MCP Apps. | P5, if the owner uses them. |
@@ -161,7 +172,8 @@ UX MCP Worker (BFF)
   `structuredContent`, with a plain-text summary in `content`.
 - **Deciding.** Picks stay in the view until the owner commits. The commit
   freezes them in Agent Auth through the Orca device; the owner approves on
-  the Agent Auth page; the next status call sends them (§6.6).
+  the Agent Auth page; the daemon, which watches the approval, sends them. The
+  view only reports progress (§4.2, §6.6).
 - **What the relay sees.** One more device (`ws:<client id>:<ux host>`) with one
   Agent, `ux`, that calls the Orca device's tools. No router operation, frame or
   edge change (F2, F4).
@@ -180,7 +192,7 @@ paired server from its bot list, so a caller never names a server.
 | `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`, `done`, `canceled`; default the four open ones); `closed_since?` (ISO time: also items closed at or after it); `limit?` (1–100 per bot, default 50) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …\|--all] --limit <n> --json`, one per bot, four at a time | none |
 | `get_item` | `bot`, `item`, `after_event?` | the item with its description, and `events[]` (at most 50, oldest first) | `bot item show <n> [--after <event>] [--environment <server>] --json` | none |
 | `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness`, `activity`, `last_activity`, `waiting_on_human` | `orchestration worker-show --dispatch <id> [--environment <server>] --json` | none |
-| `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `request_id` | first call: `request_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `request_id`: `status` (`pending`, `denied`, `expired`, `completed`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | Agent Auth machine API; after approval `orchestration send --to bot:<id> --type handoff --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item | after approval: one hand-off per item |
+| `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `approval_id` | with `decisions`: `approval_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `approval_id`: the stored record, `status` (`pending`, `sending`, `completed`, `denied`, `expired`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | with `decisions`: one `bot item list --status needs-you` per bot involved, then Agent Auth create. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type handoff --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item | none during the call; after approval the executor sends one hand-off per item |
 
 An item in `list_items` (synthetic values):
 
@@ -200,7 +212,8 @@ An item in `list_items` (synthetic values):
       { "question": "Merge and deploy now?",
         "replies": [ { "label": "Merge and deploy", "recommended": true },
                      { "label": "Merge only", "recommended": false } ] }
-    ]
+    ],
+    "decision": null
   },
   "workers": [ { "dispatch": "ctx_example", "title": "Fix", "state": "completed",
                  "started_at": "2026-12-24T01:00:00Z", "settled_at": "2026-12-24T02:00:00Z" } ],
@@ -215,7 +228,9 @@ An item in `list_items` (synthetic values):
 
 The projection drops `description` and event bodies (they come from
 `get_item`), turns Orca's millisecond times into ISO strings, and passes
-`detail` and `multi` through only if Orca returns them (U2). The result stays
+`detail` and `multi` through only if Orca returns them (U2), and adds
+`question.decision`, the device's own record of a decision on that question
+(§4.2). The result stays
 under the 256 KiB cap (F2); a bot whose list does not fit is cut and marked
 `truncated`. A bot that cannot be read (its paired server is offline) has
 `ok: false` and does not fail the others.
@@ -232,40 +247,86 @@ under the 256 KiB cap (F2); a bot whose list does not fit is cut and marked
   (the device sees `caller`); it would protect only against a peer that
   repeats titles where it should not, and it would stop Muse and the bots from
   using the reads, so it is not proposed.
-- **`decide`, first call.** The device checks each decision against the live
-  item: the item exists, its status is Needs you, its `question.eventId`
-  equals `question_event`, each `ask` index exists, and each choice is one of
-  that ask's labels (more than one only if the ask allows it). It then creates
-  an Agent Auth request: tool `orca.decide`, input the canonical JSON of the
-  decisions plus the verified `caller`, approver the owner's Access subject,
-  expiry 900 s. It returns the approval URL. Nothing is sent.
-- **`decide` with `request_id`.** The device reads the Agent Auth result.
-  `pending`, `denied` and `expired` are returned as they are. On `approved` it
-  executes the frozen input, never the caller's arguments: it re-reads each
-  item, skips a decision whose question has changed (`stale`, nothing sent),
-  sends one hand-off per remaining item, and completes the request with the
-  per-item outcome. `completed` returns the stored outcome.
+- **`decide` with `decisions`.** The device checks each decision against the
+  live item, with one `bot item list --status needs-you` per bot involved: the
+  item exists, its status is Needs you, its `question.eventId` equals
+  `question_event`, each `ask` index exists, each choice is one of that ask's
+  labels (more than one only if the ask allows it), and the question has no
+  pending or sent decision in the device's record (below; otherwise
+  `already_decided` with that `approval_id`). It then creates an Agent Auth
+  request: tool `orca.decide`, input the canonical JSON of the decisions plus
+  the verified `caller` (refused as `too_large` above Agent Auth's 8192
+  characters, F7), approver the owner's Access subject, expiry 900 s. It writes
+  the approval to its state file, starts that approval's executor, and returns
+  `approval_id`, `approval_url` and `expires_at`. Nothing is sent during the
+  call.
+- **One executor per approval.** The executor is a task inside the daemon, not
+  part of any tool call, and it is the only code that can send for that
+  approval. It reads the Agent Auth result every 2 s until the request is
+  approved, denied or expired. On `approved`, read before `expiresAt`, it
+  executes the frozen input, never a caller's arguments: it re-reads each
+  item, skips a decision whose item has left Needs you or whose question event
+  has changed (`stale`, nothing sent; this also covers the owner answering the
+  same question in Orca meanwhile), sends one hand-off per remaining item (two
+  at a time, each with `--retry-request` derived from the approval id, bot and
+  item), and completes the Agent Auth request with the per-item outcome.
+  The sends may finish after `expiresAt`: Agent Auth accepts the completion of
+  an approved request until its 24-hour retention (F7). Because nothing else
+  sends, repeated status calls cannot run the same approval twice.
+- **`decide` with `approval_id`.** It returns the stored record (`pending`,
+  `sending`, `completed`, `denied`, `expired`, with per-item results) and
+  changes nothing. A view polls it only to show progress; closing the view, or
+  never coming back to the conversation, does not stop the send.
+- **Restart.** The state file (in the daemon's `--state-dir`, next to
+  `agent-tokens.json`) holds every approval that has not finished. On start
+  the daemon resumes each one: a pending approval is watched again until its
+  `expiresAt`; an approval caught while sending re-runs its sends, and
+  `--retry-request` makes Orca replay those it already accepted instead of
+  delivering them twice, as the notification path already relies on
+  (`docs/devices.md`). The executor needs the daemon running: if the daemon is
+  down from the approval until after `expiresAt`, it reads `expired` on start,
+  sends nothing, and the card says so.
+- **Approval in the last seconds.** An approval made within one poll interval
+  (2 s) of `expiresAt` may already read as `expired` (F7); nothing is sent, the
+  record says `expired`, and the question stays open for a new commit. This is
+  the remaining gap, and the view shows it (§6.7).
+- **Which questions were decided.** The record keeps, per `(bot, item,
+  question_event)`, the approval that answered it and its state, for 7 days
+  (the relay's message retention) or until the item leaves Needs you or asks a
+  new question. `list_items` returns it as `question.decision` (`{approval_id,
+  status, at, choices}` or null), the parts hide the options of a question
+  with a pending or sent decision and say so (§5.3, §5.5), and `decide`
+  refuses a second decision on it. A question whose approval was denied,
+  expired or went stale opens again.
+- **What U1 decides.** P0 (§6.8) settles how a bot treats the hand-off, and the
+  plan for each outcome is fixed now:
+
+  | P0 outcome | Plan |
+  |---|---|
+  | A. The item leaves Needs you, or its question clears, when the bot gets the hand-off | As above; the record is only a safety net. |
+  | B. The item stays Needs you with the same question until the bot updates it | As above; the record keeps the card closed ("sent, waiting for the bot") so the owner cannot decide it twice, and a new question from the bot is a new card. |
+  | C. The bot asks the owner again instead of acting | `decide` is not built (P2 stops); the views stay read-only and tell the owner to answer in Orca. Making bots accept a relay hand-off that cites an Agent Auth request is a change to the bots' rules, in another repository, for the owner to decide. |
+
 - **What the bot receives.** Only the decision, as a hand-off on its item:
 
   ```text
   Subject: Owner decision on item #12
   The owner answered the question of event e100 on item #12:
   - Merge and deploy now? → Merge and deploy
-  The owner approved this answer in Agent Auth (request <request id>).
+  The owner approved this answer in Agent Auth (approval <approval id>).
   ```
 
   It says the owner decided because Agent Auth recorded that the designated
   approver approved exactly this input (F7). It carries no other text from the
   caller.
-- **Repeats.** The device keeps `(caller, request_id)` → the Agent Auth id for
-  10 minutes, as the protocol asks of a device with side effects (F2), so a
-  retried first call does not create a second approval. Each send carries
-  `--retry-request` derived from the approval id, bot and item, so a repeated
-  status call that resends after a crash is replayed by Orca, not delivered
-  twice; Agent Auth's completion is first-write-wins.
-- **Limits.** At most 20 decisions per request (one readable approval page,
-  well under the 64 KiB argument cap). One send failure does not stop the
-  others; each has its own outcome.
+- **Repeats of the first call.** The relay's own retry key, `request_id` on
+  `call_device_tool` (F2), is a different thing from `approval_id`. The device
+  keeps `(caller, request_id)` → `approval_id` for 10 minutes, as the protocol
+  asks of a device with side effects, so a retried first call returns the same
+  approval instead of creating a second one.
+- **Limits.** At most 20 decisions per commit (one readable approval page,
+  within the 8192-character input and the 64 KiB argument cap). One send
+  failure does not stop the others; each has its own outcome.
 
 ### 4.3 Changes to the daemon
 
@@ -279,12 +340,15 @@ needed: only the daemon on the Orca computer is updated.
 | `daemon/internal/devices/orca/orca.go` | `ItemList`, `ItemShow`, `WorkerShow`; `SendRequest` gains the item number and the message type. |
 | new `daemon/internal/devices/orca/tools` | Pure rules: argument checks, the item projection, decision validation and canonical form, the hand-off text. |
 | new `daemon/internal/approval` | Agent Auth client (create, result, complete) over HTTPS with its service token. Configuration `AGENT_AUTH_ORIGIN`, `AGENT_AUTH_APPROVER`, and the client id and secret through the environment or a token file, as the relay token is (`daemon/README.md`). |
+| new `daemon/internal/devices/orca/decisions` | The executor (one per approval) and its state file in `--state-dir`: unfinished approvals and the per-question record (§4.2); resuming on start; pruning after 7 days. |
 | `docs/devices.md`, `daemon/README.md` | The Orca device's tool surface and the new configuration. |
 
 Tests: the fake Orca (`device/fake/orca.go`) learns `bot item list/show`,
-`worker-show` and `send --item`; a fake Agent Auth covers pending, denied,
-expired, approved, stale and repeat; the existing relay end-to-end harness
-calls `call_device_tool` against a real router.
+`worker-show` and `send --item`; a fake Agent Auth and a fake clock cover
+pending, denied, expired, approved, an approval in the last poll interval,
+stale, a status call while sending (no second send), a restart while pending
+and while sending, a repeated first call and `already_decided`; the existing
+relay end-to-end harness calls `call_device_tool` against a real router.
 
 ## 5. (b) ViewSpec and AppBridge
 
@@ -348,7 +412,7 @@ interface HorizonMatrix extends ViewBase {
 | Lanes | projects with unfinished actions (note: first line of the description) | one lane per bot with open items |
 | Horizons | Past due, Now, Next 7 days, Next 30 days, Later, No date, from `due_at` and `defer_until` | open items go to Now and planned items to No date: items have no dates (F8) |
 | Tone | past due → `risk`; on-hold → `waiting`; a collaboration waiting on the owner → `decide`; a running run → `moving` | Needs you → `decide`; Waiting → `waiting` with `wait.text` as the state; In progress with a running worker → `moving`, without one → `stalled`; done → `done` |
-| Change | `list_recent_changes` after `since` (Weave keeps the latest 100 operations) | `created_at`, `updated_at`, `closed_at` after `since` (`list_items` with `closed_since`) |
+| Change | `list_recent_changes` after `since`, at most 50 per page; Weave keeps 30 days of operations, never fewer than the latest 100 nor more than 5000 | `created_at`, `updated_at`, `closed_at` after `since` (`list_items` with `closed_since`) |
 
 `since` is the time the owner last saw this view (§6.5). Events: a lane or an
 entry tap → `select`; open → `open(href)`; "ask about this" → `ask`; expand →
@@ -372,17 +436,27 @@ interface DecisionDeck extends ViewBase {
     links: { label: string; href: string }[];
     asks: { question: string; multi: boolean;
             options: { label: string; detail?: string; recommended: boolean }[] }[];
+    decision?: DecisionState;
   }[];
+}
+
+interface DecisionState {            // the device's record for this question (§4.2)
+  text: string;                      // "Waiting for your approval until 12:03", "Sent: Merge and deploy", "Approval expired; decide again"
+  open: boolean;                     // false while an approval is pending or the answer was sent: options are hidden
+  approvalUrl?: string;              // while the approval is pending
 }
 ```
 
 Source: Orca items with status Needs you; `asks` are `question.decisions`
-(F8). `detail` and `multi` exist only if Orca returns them (U2). Events:
-choosing an option is local; "Ask Claude" → `ask` with the title, question and
-options; "Commit" → `call("ux_submit", {decisions})` with `{ref, answers[{ask,
-choices[label]}]}` per card, then `open(approval_url)` and
-`call("ux_decision_status", {request_id})` on a button and every few seconds
-while the view is visible; outcomes show per card and go to `select`.
+(F8); `decision` comes from `question.decision`. `detail` and `multi` exist
+only if Orca returns them (U2). Events: choosing an option is local; "Ask
+Claude" → `ask` with the title, question and options; "Commit" →
+`call("ux_submit", {decisions})` with `{ref, answers[{ask, choices[label]}]}`
+per card, then `open(approval_url)`. The daemon sends on approval by itself,
+so `call("ux_decision_status", {approval_id})`, on a button and every few
+seconds while the view is visible, only shows progress; outcomes show per card
+and go to `select`. A card whose `decision.open` is false shows its text and,
+while pending, a link to the approval page, and no options.
 
 ### 5.4 DependencyBoard
 
@@ -416,13 +490,14 @@ Many questions in one compact list: provisional marks, then one commit.
 interface BatchTriageList extends ViewBase {
   component: "BatchTriageList";
   rows: { id: string; ref: string; group: string; label: string; question: string;
-          multi: boolean; options: { label: string; recommended: boolean }[] }[];
+          multi: boolean; options: { label: string; recommended: boolean }[];
+          decision?: DecisionState }[];
 }
 ```
 
 One row per ask of every Needs-you item. Marks are local; "Commit" sends every
 marked row in one `ux_submit` call, so one Agent Auth approval covers the batch
-(D1).
+(D1). A row whose `decision.open` is false cannot be marked.
 
 ### 5.6 AppBridge
 
@@ -495,8 +570,8 @@ a dispatcher change only.
 | `show_decisions` | model, app | `refs?` | DecisionDeck |
 | `show_blockers` | model, app | `projects?`, `bots?` | DependencyBoard |
 | `show_triage` | model, app | `refs?` | BatchTriageList |
-| `ux_submit` | app | `decisions[]` | `request_id`, `approval_url`, `expires_at` (Orca `decide`, first call) |
-| `ux_decision_status` | app | `request_id` | `status`, `results[]` (Orca `decide` with `request_id`) |
+| `ux_submit` | app | `decisions[]` | `approval_id`, `approval_url`, `expires_at` (Orca `decide` with `decisions`) |
+| `ux_decision_status` | app | `approval_id` | the stored `status` and `results[]` (Orca `decide` with `approval_id`; reads only) |
 | `ux_mark_seen` | app | `component` | nothing; stores the seen time |
 
 The four `show_*` tools share one resource, `ui://ux/board`: one HTML bundle
@@ -550,17 +625,29 @@ small and tested against `protocol/fixtures` copied from this repository. A
 frame change is already a breaking change that updates every device in one
 window (`AGENTS.md`); the UX MCP becomes one of those devices (§7).
 
+Compared with another shape: the router keeps a declared Agent after the
+socket closes, and `/device/frames` accepts a `call` from it, refreshing the
+device's `last_seen` (F4). The BFF could declare `ux` over a socket once and
+then call over HTTP, one round trip per call. But after 600 s without a frame
+the router deletes the device and its Agents, so the BFF would also need the
+socket path to declare again on `unknown_agent`: two paths instead of one.
+The first version keeps the per-request socket; the HTTP shape is the change
+to make if P3's measurement of the handshake (U6) shows it matters.
+
 The decision flow, end to end:
 
 1. The owner picks options in DecisionDeck or BatchTriageList.
 2. Commit: the view calls `ux_submit`; the BFF calls `decide` on the Orca
-   device, which validates, freezes in Agent Auth and returns the URL.
-3. The view opens the URL; the owner approves on the Agent Auth page.
-4. The view calls `ux_decision_status`; the BFF calls `decide` with
-   `request_id`; the device sends one hand-off per item and completes the
-   request.
-5. Each card shows `sent`, `stale` or `failed`; the view updates the model
-   context with the outcome.
+   device, which validates, freezes in Agent Auth, starts that approval's
+   executor and returns the URL.
+3. The view opens the URL; the owner approves on the Agent Auth page. On
+   mobile this leaves Claude; the owner need not return.
+4. The executor sees the approval within 2 s, sends one hand-off per item and
+   completes the Agent Auth request.
+5. Whenever a view is open, `ux_decision_status` shows `sending`, then `sent`,
+   `stale` or `failed` per card, and the view updates the model context with
+   the outcome. The next `show_decisions` shows the same through
+   `question.decision`.
 
 ### 6.7 Failures
 
@@ -569,9 +656,11 @@ The decision flow, end to end:
 | Orca device offline (`device_offline`) | `sources`: Orca not reachable; Weave lanes still shown |
 | One bot's paired server offline | that bot's lane marked "not read" |
 | Weave token missing or refused | `sources`: Weave needs reconnecting, with a link to `/weave/connect` |
-| A question changed before sending | the card says the question changed and offers a reload |
-| Approval denied or expired | the picks return to provisional, with the reason |
-| `tool_timeout` or `tool_outcome_unknown` on a status call | the view retries with the same `request_id`; the device answers the same outcome (§4.2) |
+| A question changed, or was answered in Orca, before sending | `stale` on the card; the question shows again only if it is still open |
+| Approval denied or expired, including an approval in the last 2 s (§4.2) | the card reopens with "approval denied" or "approval expired; decide again", in any later view (`question.decision`) |
+| The daemon restarts while an approval is pending or sending | nothing to see: it resumes from its state file (§4.2) |
+| `tool_timeout` or `tool_outcome_unknown` on `ux_submit` | the BFF retries with the same relay `request_id`; the device returns the same `approval_id` (§4.2) |
+| The same on `ux_decision_status` | the view asks again; the call only reads |
 
 ### 6.8 Implementation plan
 
@@ -579,9 +668,9 @@ Sizes are rough estimates (S < M < L).
 
 | Phase | Work | Done when | Owner step |
 |---|---|---|---|
-| P0 | Settle U1 and U2: one hand-off with `--item` to a test item on a test bot; one test question with `--option 'a \| b'` and `--multi`, read back. Render a fixture ViewSpec in Claude from a development Worker. (S) | U1, U2 answered; the fixture renders inline and in the side panel | consent to wake a test bot; deploy the development Worker and add it as a custom connector |
+| P0 | Settle U1 and U2: one hand-off with `--item` to a test item on a test bot; one test question with `--option 'a \| b'` and `--multi`, read back. Render a fixture ViewSpec in Claude from a development Worker. (S) | U1, U2 answered, and the U1 outcome (A, B or C in §4.2) chosen for P2; the fixture renders inline, and in the side panel where the owner's organization has it (F12) | consent to wake a test bot; deploy the development Worker and add it as a custom connector |
 | P1 | Relay: asynchronous tool calls in the daemon host; `list_items`, `get_item`, `get_worker`. (M) | unit tests with the fake Orca; the end-to-end harness reads items through `call_device_tool` | update the daemon on the Orca computer |
-| P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | tests for pending, denied, expired, approved, stale and repeat | register the daemon's service token with Agent Auth; set the approver subject |
+| P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | the tests listed in §4.3, including a restart and an approval in the last poll interval; P2 is skipped if P0 gives outcome C | register the daemon's service token with Agent Auth; set the approver subject |
 | P3 | UX MCP repository: stateless `/mcp`, `ui://ux/board`, the four parts with fixtures, the MCP App AppBridge, the per-request relay link, the Orca adapter. (L) | pure adapter tests; part tests against fixture ViewSpecs; an end-to-end test against a local relay, as slack-relay's harness does | create the repository |
 | P4 | Weave adapter, the `/weave/connect` flow and `UxState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
 | P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck commit → approval → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |
@@ -597,8 +686,10 @@ to an Orca item).
 
 | Risk | Effect | Handling |
 |---|---|---|
-| A bot asks the owner again after a hand-off (U1) | the decision loops back to the owner | P0 shows it before any code; if it happens, the bots' rules (another repository) must accept a relay hand-off that cites an Agent Auth request |
-| An approval page per commit (D1) | one more step than a single tap | batching in DecisionDeck and BatchTriageList; D1 is the owner's call |
+| A bot asks the owner again after a hand-off (U1, outcome C) | the decision loops back to the owner | P0 shows it before any code; then `decide` is not built and the views stay read-only (§4.2) |
+| The item stays Needs you after a hand-off (U1, outcome B) | the same question could be decided twice | the device's per-question record closes the card and refuses a second `decide` (§4.2) |
+| An approval made in the last 2 s before expiry reads as `expired` | that commit is not sent | the card says so and reopens; the owner commits again |
+| An approval page per commit (D1) | one more step than a single tap, in a browser, within 15 minutes | batching in DecisionDeck and BatchTriageList; no need to return to the conversation; D1 is the owner's call |
 | No key joins Weave and Orca | projects and bot work appear in separate lanes | stated in the view; a link convention is a later change in Weave and the bots |
 | A second copy of the relay's frame encoder in the UX MCP | the two can drift | fixture tests against this repository's `protocol/fixtures`; extract a shared package if a third consumer appears |
 | Host differences (side panel, consent prompts, sizes) | a part may not expand, or may ask before a call | parts work inline; P5 checks the owner's host |
