@@ -1,0 +1,217 @@
+package orca
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Item is one Orca bot item as `orca bot item list/show --json` returns it.
+// Unknown fields are ignored by the decoder.
+type Item struct {
+	Number      int           `json:"number"`
+	Title       string        `json:"title"`
+	Status      string        `json:"status"`
+	Description string        `json:"description,omitempty"`
+	DoneMeans   string        `json:"doneMeans,omitempty"`
+	Assignee    *ItemActor    `json:"assignee,omitempty"`
+	Owner       *ItemActor    `json:"owner,omitempty"`
+	Wait        *ItemWait     `json:"wait,omitempty"`
+	Question    *ItemQuestion `json:"question,omitempty"`
+	Links       []ItemLink    `json:"links,omitempty"`
+	Version     int           `json:"version"`
+	LastEventID string        `json:"lastEventId,omitempty"`
+	CreatedAt   *int64        `json:"createdAt,omitempty"`
+	UpdatedAt   *int64        `json:"updatedAt,omitempty"`
+	ClosedAt    *int64        `json:"closedAt,omitempty"`
+}
+
+// ItemActor is a bot or other actor named on an item or an event.
+type ItemActor struct {
+	Kind   string `json:"kind,omitempty"`
+	BotID  string `json:"botId,omitempty"`
+	ChatID string `json:"chatId,omitempty"`
+	Name   string `json:"name,omitempty"`
+}
+
+// ItemWait is what a Waiting item waits on and since when (milliseconds).
+type ItemWait struct {
+	Text string `json:"text"`
+	At   *int64 `json:"at,omitempty"`
+}
+
+// ItemQuestion is the Needs-you question attached to an item.
+type ItemQuestion struct {
+	EventID   string         `json:"eventId"`
+	Gist      string         `json:"gist"`
+	Text      string         `json:"text"`
+	Decisions []ItemDecision `json:"decisions"`
+}
+
+// ItemDecision is one ask of a question. Multi is nil unless Orca returned it.
+type ItemDecision struct {
+	Question string      `json:"question"`
+	Multi    *bool       `json:"multi,omitempty"`
+	Replies  []ItemReply `json:"replies"`
+}
+
+// ItemReply is one option of a decision. Detail is nil unless Orca returned it.
+type ItemReply struct {
+	Label       string  `json:"label"`
+	Recommended bool    `json:"recommended"`
+	Detail      *string `json:"detail,omitempty"`
+}
+
+// ItemLink is one link on an item: a dispatch (worker), a pull request, or an
+// automation.
+type ItemLink struct {
+	Kind      string  `json:"kind"`
+	Ref       string  `json:"ref,omitempty"`
+	Latest    string  `json:"latest,omitempty"`
+	Title     string  `json:"title,omitempty"`
+	State     string  `json:"state,omitempty"`
+	StartedAt *int64  `json:"startedAt,omitempty"`
+	SettledAt *int64  `json:"settledAt,omitempty"`
+	PR        *ItemPR `json:"pr,omitempty"`
+}
+
+// ItemPR is the pull request carried by a link.
+type ItemPR struct {
+	URL    string `json:"url"`
+	State  string `json:"state,omitempty"`
+	Number int    `json:"number,omitempty"`
+}
+
+// ItemPage is one `bot item list --json` answer.
+type ItemPage struct {
+	Items      []Item `json:"items"`
+	NextCursor string `json:"nextCursor,omitempty"`
+}
+
+// ItemDetail is one `bot item show --json` answer.
+type ItemDetail struct {
+	Item   Item        `json:"item"`
+	Events []ItemEvent `json:"events"`
+}
+
+// ItemEvent is one event of an item, oldest first.
+type ItemEvent struct {
+	ID    string          `json:"id"`
+	Kind  string          `json:"kind"`
+	Actor ItemActor       `json:"actor"`
+	Data  json.RawMessage `json:"data"`
+	At    int64           `json:"at"`
+}
+
+// Worker is one `orchestration worker-show --json` answer. WaitingOnHuman is a
+// string as Orca gives it.
+type Worker struct {
+	DispatchID     string `json:"dispatchId,omitempty"`
+	TaskID         string `json:"taskId,omitempty"`
+	RunID          string `json:"runId,omitempty"`
+	State          string `json:"state,omitempty"`
+	Stage          string `json:"stage,omitempty"`
+	Liveness       string `json:"liveness,omitempty"`
+	Activity       string `json:"activity,omitempty"`
+	LastActivity   string `json:"lastActivity,omitempty"`
+	TerminalState  string `json:"terminalState,omitempty"`
+	WaitingOnHuman string `json:"waitingOnHuman,omitempty"`
+}
+
+// ItemList runs `orca bot item list --bot <name> [...] --limit <n> --json`.
+func (c *OrcaCliAdapter) ItemList(ctx context.Context, bot Bot, statuses []string, limit int) (ItemPage, error) {
+	args := []string{"bot", "item", "list", "--bot", bot.Name}
+	args = append(args, c.environmentArgs(bot)...)
+	if len(statuses) > 0 {
+		cliStatuses := make([]string, len(statuses))
+		for i, status := range statuses {
+			cliStatuses[i] = strings.ReplaceAll(status, "_", "-")
+		}
+		args = append(args, "--status", strings.Join(cliStatuses, ","))
+	}
+	args = append(args, "--limit", strconv.Itoa(limit), "--json")
+	raw, err := c.readResult(ctx, "bot item list", args)
+	if err != nil {
+		return ItemPage{}, err
+	}
+	var result struct {
+		Items      []Item `json:"items"`
+		NextCursor string `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return ItemPage{}, fmt.Errorf("orca bot item list: %w", err)
+	}
+	return ItemPage{Items: result.Items, NextCursor: result.NextCursor}, nil
+}
+
+// ItemShow runs `orca bot item show <n> [--after <event>] --json`.
+func (c *OrcaCliAdapter) ItemShow(ctx context.Context, bot Bot, number int, after string) (ItemDetail, error) {
+	args := []string{"bot", "item", "show", strconv.Itoa(number)}
+	if after != "" {
+		args = append(args, "--after", after)
+	}
+	args = append(args, c.environmentArgs(bot)...)
+	args = append(args, "--json")
+	raw, err := c.readResult(ctx, "bot item show", args)
+	if err != nil {
+		return ItemDetail{}, err
+	}
+	var result struct {
+		Item   Item        `json:"item"`
+		Events []ItemEvent `json:"events"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return ItemDetail{}, fmt.Errorf("orca bot item show: %w", err)
+	}
+	return ItemDetail{Item: result.Item, Events: result.Events}, nil
+}
+
+// WorkerShow runs `orca orchestration worker-show --dispatch <id> --json`.
+func (c *OrcaCliAdapter) WorkerShow(ctx context.Context, bot Bot, dispatch string) (Worker, error) {
+	args := []string{"orchestration", "worker-show", "--dispatch", dispatch}
+	args = append(args, c.environmentArgs(bot)...)
+	args = append(args, "--json")
+	raw, err := c.readResult(ctx, "orchestration worker-show", args)
+	if err != nil {
+		return Worker{}, err
+	}
+	var worker Worker
+	if err := json.Unmarshal(raw, &worker); err != nil {
+		return Worker{}, fmt.Errorf("orca orchestration worker-show: %w", err)
+	}
+	return worker, nil
+}
+
+// environmentArgs adds `--environment <host>` for a bot on a paired server,
+// unless this adapter only talks to the executor that holds the bot directly.
+func (c *OrcaCliAdapter) environmentArgs(bot Bot) []string {
+	if c.DirectOnly {
+		return nil
+	}
+	if host := strings.TrimSpace(bot.Host); host != "" {
+		return []string{"--environment", host}
+	}
+	return nil
+}
+
+// readResult runs one read command and returns its ok:true result. A non-zero
+// exit and an ok:false answer are both a *CLIError.
+func (c *OrcaCliAdapter) readResult(ctx context.Context, command string, args []string) (json.RawMessage, error) {
+	res, err := c.run(ctx, c.timeout(), args, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 {
+		return nil, failureOf(command, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	envelope, err := ParseEnvelope(res.Stdout)
+	if err != nil {
+		return nil, fmt.Errorf("orca %s: %w", command, err)
+	}
+	if !envelope.OK {
+		return nil, failureOf(command, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	return envelope.Result, nil
+}
