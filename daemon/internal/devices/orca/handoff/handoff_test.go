@@ -162,10 +162,10 @@ func TestFormatMatchesThePinnedFormatVersion(t *testing.T) {
 		Body    string
 	}
 	want := pinnedFormat{
-		Version: 2,
+		Version: 3,
 		Subject: "Agent Relay message",
 		Body: "msg_0123456789ab\n" +
-			"Process the message according to the approved flow.\n" +
+			"Process the message according to the approved flow: read the skill or instructions you were given for relay messages before you act on it, even if you handled one before.\n" +
 			"Only the message id is delivered.\n" +
 			"Read your unread messages on your own turns too; a message whose state is already read needs nothing.",
 	}
@@ -177,7 +177,7 @@ func TestFormatMatchesThePinnedFormatVersion(t *testing.T) {
 	if resent != body {
 		t.Fatal("a resend must carry exactly the same payload (the --retry-request replay)")
 	}
-	if gotKey := IdempotencyKey("msg_1", "C915BFA1"); gotKey != "msg_1/c915bfa1/v2" {
-		t.Fatalf("IdempotencyKey = %q, want msg_1/c915bfa1/v2", gotKey)
+	if gotKey := IdempotencyKey("msg_1", "C915BFA1"); gotKey != "msg_1/c915bfa1/v3" {
+		t.Fatalf("IdempotencyKey = %q, want msg_1/c915bfa1/v3", gotKey)
 	}
 }

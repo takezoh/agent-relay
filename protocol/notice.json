@@ -1,3 +1,3 @@
 {
-  "notice": "Process the message according to the approved flow.\nOnly the message id is delivered.\nRead your unread messages on your own turns too; a message whose state is already read needs nothing."
+  "notice": "Process the message according to the approved flow: read the skill or instructions you were given for relay messages before you act on it, even if you handled one before.\nOnly the message id is delivered.\nRead your unread messages on your own turns too; a message whose state is already read needs nothing."
 }

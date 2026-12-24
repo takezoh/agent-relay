@@ -86,7 +86,7 @@ func Pass(ctx context.Context, agentID string, inbox Inbox, hand Handover) (int,
 // the idempotency key: Orca refuses an id it has seen with a different input,
 // so a change to what Format sends needs a new version and a new id, and a
 // message the previous shape already delivered is notified once more.
-const FormatVersion = 2
+const FormatVersion = 3
 
 // IdempotencyKey identifies one message, in one notification format, to one
 // bot. The Orca adapter turns it into the `--retry-request` id, so a resend in

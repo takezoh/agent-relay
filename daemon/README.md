@@ -171,7 +171,7 @@ What remains is bot-wide or device-wide (Orca not answering, the socket down). T
 Subject: Agent Relay message
 
 msg_…
-Process the message according to the approved flow.
+Process the message according to the approved flow: read the skill or instructions you were given for relay messages before you act on it, even if you handled one before.
 Only the message id is delivered.
 Read your unread messages on your own turns too; a message whose state is already read needs nothing.
 ```
