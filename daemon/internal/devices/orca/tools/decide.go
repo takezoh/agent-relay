@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 )
@@ -18,7 +19,8 @@ const DecideOperation = "orca.decide"
 // Limits of one decide call (design §4.2).
 const (
 	MaxDecisions = 20
-	// MaxApprovalInput is Agent Auth's limit on a frozen input, in characters.
+	// MaxApprovalInput is Agent Auth's limit on a frozen input, in UTF-16
+	// code units.
 	MaxApprovalInput = 8192
 )
 
@@ -287,7 +289,9 @@ func CanonicalInput(input DecideInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if n := len([]rune(string(raw))); n > MaxApprovalInput {
+	// Agent Auth counts UTF-16 code units, so a character outside the BMP
+	// counts twice.
+	if n := len(utf16.Encode([]rune(string(raw)))); n > MaxApprovalInput {
 		return "", fmt.Errorf("%s: the decisions take %d characters, over Agent Auth's %d; commit fewer at once", ToolDecide, n, MaxApprovalInput)
 	}
 	return string(raw), nil

@@ -128,6 +128,13 @@ func TestCanonicalInputRoundTripsAndRefusesTheAgentAuthLimit(t *testing.T) {
 	if _, err := CanonicalInput(big); err == nil || !strings.Contains(err.Error(), "8192") {
 		t.Fatalf("an input over 8192 characters must be refused: %v", err)
 	}
+	// Agent Auth counts UTF-16 code units: a character outside the BMP is two.
+	astral := input
+	astral.Decisions = append([]Decision(nil), decisions...)
+	astral.Decisions[0].Title = strings.Repeat("😀", MaxApprovalInput/2)
+	if _, err := CanonicalInput(astral); err == nil {
+		t.Fatal("characters outside the BMP count twice toward the 8192 limit")
+	}
 	for _, bad := range []string{`{}`, `{"decisions":[{"bot":"not-a-uuid","item":1,"question_event":"e1","answers":[{"ask":0,"choices":["a"]}]}]}`, `nope`} {
 		if _, err := ParseInput(bad); err == nil {
 			t.Errorf("ParseInput(%s) must fail", bad)
