@@ -274,7 +274,7 @@ func TestProjectWorkerOmitsEmptyFields(t *testing.T) {
 }
 
 func TestDefinitionsHaveThreeReadOnlyTools(t *testing.T) {
-	defs := Definitions()
+	defs := Definitions(false)
 	if len(defs) != 3 {
 		t.Fatalf("definitions = %d", len(defs))
 	}
@@ -320,6 +320,30 @@ func TestDefinitionsHaveThreeReadOnlyTools(t *testing.T) {
 	gotEnum := list.InputSchema.Properties["statuses"].Items.Enum
 	if !reflect.DeepEqual(gotEnum, []string{"needs_you", "in_progress", "waiting", "planned"}) {
 		t.Fatalf("statuses enum = %v", gotEnum)
+	}
+}
+
+// decide is declared only when the device can reach Agent Auth, after the
+// reads, and it is not read-only.
+func TestDefinitionsAddDecideOnlyWithAgentAuth(t *testing.T) {
+	defs := Definitions(true)
+	if len(defs) != 4 {
+		t.Fatalf("definitions = %d", len(defs))
+	}
+	var decide struct {
+		Name        string          `json:"name"`
+		Annotations map[string]bool `json:"annotations"`
+		InputSchema struct {
+			AdditionalProperties *bool                      `json:"additionalProperties"`
+			Properties           map[string]json.RawMessage `json:"properties"`
+		} `json:"inputSchema"`
+	}
+	if err := json.Unmarshal(defs[3], &decide); err != nil {
+		t.Fatal(err)
+	}
+	if decide.Name != ToolDecide || decide.Annotations["readOnlyHint"] || decide.InputSchema.AdditionalProperties == nil ||
+		*decide.InputSchema.AdditionalProperties || decide.InputSchema.Properties["decisions"] == nil || decide.InputSchema.Properties["approval_id"] == nil {
+		t.Fatalf("decide = %s", defs[3])
 	}
 }
 

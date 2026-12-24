@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/takezoh/agent-relay/daemon/internal/approval"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/decisions"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device"
 	"github.com/takezoh/agent-relay/daemon/internal/host"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
@@ -39,6 +42,8 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
 	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
 	fs.StringVar(&cf.values.OrcaTargets, "orca-targets", "", "JSON file naming the Orca executors (local and sbx chains); empty = this computer only (env "+config.EnvOrcaTargets+")")
+	fs.StringVar(&cf.values.AgentAuthOrigin, "agent-auth-origin", "", "Agent Auth origin for decide; set with --agent-auth-approver (env "+config.EnvAgentAuthOrigin+")")
+	fs.StringVar(&cf.values.AgentAuthApprover, "agent-auth-approver", "", "the owner's Access subject who approves decide (env "+config.EnvAgentAuthApprover+")")
 	fs.DurationVar(&cf.values.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
 	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
 	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI send (default 120s)")
@@ -149,11 +154,22 @@ func runCommand(args []string) error {
 		delivery = dryRunDelivery{cli: cli}
 	}
 
+	resolver := agents.New(port.BotList, cfg.SnapshotTTL)
+	decide, err := newDecide(cfg, *dryRun, resolver, items, port)
+	if err != nil {
+		return err
+	}
+	if decide != nil {
+		decide.Start(ctx)
+		logf("decide: on (Agent Auth %s)", redactURL(cfg.AgentAuthOrigin))
+	}
+
 	orcaDevice, err := device.New(device.Options{
-		Resolver:      agents.New(port.BotList, cfg.SnapshotTTL),
+		Resolver:      resolver,
 		Declare:       registrar.Declare,
 		Delivery:      delivery,
 		Items:         items,
+		Decisions:     decide,
 		DeviceName:    cfg.DeviceName,
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 		DaemonVersion: Version,
@@ -242,4 +258,46 @@ func redactURL(raw string) string {
 		}
 	}
 	return raw
+}
+
+// newDecide builds decide when Agent Auth is configured: nil otherwise, and in
+// dry-run, where nothing may be sent. The daemon calls Agent Auth with its own
+// Service Token, so the only new values are the origin and the approver.
+func newDecide(cfg config.Config, dryRun bool, resolver *agents.Resolver, items device.ItemsPort, port device.OrcaPort) (*decisions.Service, error) {
+	if !cfg.DecideEnabled() {
+		return nil, nil
+	}
+	if dryRun {
+		logf("decide: off in dry-run (nothing may be sent)")
+		return nil, nil
+	}
+	headers := http.Header{}
+	for name, value := range cfg.Token.Headers() {
+		headers.Set(name, value)
+	}
+	return decisions.New(decisions.Options{
+		Path: filepath.Join(cfg.StateDir, decisions.FileName),
+		Auth: &approval.Client{Origin: cfg.AgentAuthOrigin, Headers: headers},
+		Orca: struct {
+			device.ItemsPort
+			device.OrcaPort
+		}{items, port},
+		Resolve:  func(ctx context.Context, botID string) (orca.Bot, error) { return resolveBot(ctx, resolver, botID) },
+		Approver: cfg.AgentAuthApprover,
+		Log:      logf,
+	})
+}
+
+// resolveBot finds a bot by id in Orca's current bot list.
+func resolveBot(ctx context.Context, resolver *agents.Resolver, botID string) (orca.Bot, error) {
+	snap, err := resolver.Snapshot(ctx)
+	if err != nil {
+		return orca.Bot{}, err
+	}
+	for _, bot := range snap.Bots {
+		if strings.EqualFold(bot.ID, botID) {
+			return bot, nil
+		}
+	}
+	return orca.Bot{}, fmt.Errorf("bot %s is not in Orca's bot list", botID)
 }

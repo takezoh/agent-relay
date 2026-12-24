@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -346,6 +347,9 @@ type SendRequest struct {
 	// keys the send by it, so a repeat replays the first outcome instead of
 	// delivering again. Empty sends without one.
 	IdempotencyKey string
+	// Item, when set, lands the mail in the chat that owns that item of the
+	// bot (`--item <n>`) instead of its Home Chat.
+	Item int
 }
 
 // SendResult is the receipt of an accepted send.
@@ -677,7 +681,11 @@ func (c *OrcaCliAdapter) sendArgs(req SendRequest, on string) ([]string, error) 
 		"--body-file", "-",
 		"--json",
 	}
-	// No --chat: the mail lands in the bot's Home Chat.
+	// No --chat: the mail lands in the bot's Home Chat, or with --item in the
+	// chat that owns the item.
+	if req.Item > 0 {
+		args = append(args, "--item", strconv.Itoa(req.Item))
+	}
 	if from := strings.TrimSpace(c.From); from != "" {
 		args = append(args, "--from", from)
 	}

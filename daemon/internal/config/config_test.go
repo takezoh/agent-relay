@@ -288,3 +288,43 @@ func withKV(base map[string]string, key, value string) map[string]string {
 	out[key] = value
 	return out
 }
+
+// decide needs both Agent Auth values, and the origin must be exact HTTPS
+// (plain HTTP only on a loopback host).
+func TestAgentAuthSettings(t *testing.T) {
+	base := map[string]string{
+		EnvURL: "wss://relay.example.com/device/ws", EnvClientID: "id", EnvClientSecret: "secret", EnvStateDir: "/tmp/relay-state",
+	}
+	with := func(extra map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range base {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	cfg, err := Load(Flags{}, env(base))
+	if err != nil || cfg.DecideEnabled() {
+		t.Fatalf("without Agent Auth decide must be off: %+v %v", cfg.DecideEnabled(), err)
+	}
+	cfg, err = Load(Flags{}, env(with(map[string]string{EnvAgentAuthOrigin: "https://approval.example.com", EnvAgentAuthApprover: "owner-subject"})))
+	if err != nil || !cfg.DecideEnabled() || cfg.AgentAuthApprover != "owner-subject" {
+		t.Fatalf("Load = %+v %v", cfg, err)
+	}
+	if _, err := Load(Flags{}, env(with(map[string]string{EnvAgentAuthOrigin: "http://127.0.0.1:8787", EnvAgentAuthApprover: "owner"}))); err != nil {
+		t.Fatalf("a local Agent Auth over http on loopback is allowed: %v", err)
+	}
+	for _, bad := range []map[string]string{
+		{EnvAgentAuthOrigin: "https://approval.example.com"},
+		{EnvAgentAuthApprover: "owner"},
+		{EnvAgentAuthOrigin: "http://approval.example.com", EnvAgentAuthApprover: "owner"},
+		{EnvAgentAuthOrigin: "https://approval.example.com/device", EnvAgentAuthApprover: "owner"},
+		{EnvAgentAuthOrigin: "approval.example.com", EnvAgentAuthApprover: "owner"},
+	} {
+		if _, err := Load(Flags{}, env(with(bad))); err == nil || !strings.Contains(err.Error(), "AGENT_AUTH_") {
+			t.Errorf("%v: err = %v", bad, err)
+		}
+	}
+}
