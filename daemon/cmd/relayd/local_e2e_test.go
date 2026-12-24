@@ -28,6 +28,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device"
@@ -289,5 +290,68 @@ func TestABotThatLeftOrcaIsWithdrawn(t *testing.T) {
 	}
 	if d.router.Declared()[0].AgentID != fake.DeveloperBotID {
 		t.Fatalf("declared = %+v", d.router.Declared())
+	}
+}
+
+// The Orca device declares its three read tools in hello, and a list_items
+// tool_call returns the bot's item in the projected shape.
+func TestToolCallsReadOrcaItems(t *testing.T) {
+	d := startLocal(t, fake.NewOrca(""), nil)
+	hello := d.router.Hello()
+	names := make([]string, 0, len(hello.Tools))
+	for _, raw := range hello.Tools {
+		var def struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &def); err != nil {
+			t.Fatalf("hello.tools entry: %v", err)
+		}
+		names = append(names, def.Name)
+	}
+	if strings.Join(names, ",") != "list_items,get_item,get_worker" {
+		t.Fatalf("hello tools = %v", names)
+	}
+
+	d.router.ToolCall("tc_list_items", "list_items", "ws:test/"+fake.DeveloperBotID,
+		map[string]any{"bots": []string{fake.DeveloperBotID}}, 5000)
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.ToolResults()) == 1 }) {
+		t.Fatal("the device did not answer the list_items tool_call")
+	}
+	result := d.router.ToolResults()[0]
+	if result.Type != contract.TypeToolResult || result.CallID != "tc_list_items" || !result.OK || result.Error != nil {
+		t.Fatalf("tool_result = %+v", result)
+	}
+	var callResult struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		StructuredContent struct {
+			ReadAt string `json:"read_at"`
+			Bots   []struct {
+				Bot       string           `json:"bot"`
+				Name      string           `json:"name"`
+				OK        bool             `json:"ok"`
+				Truncated bool             `json:"truncated"`
+				Items     []map[string]any `json:"items"`
+			} `json:"bots"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(result.Result, &callResult); err != nil {
+		t.Fatalf("CallToolResult: %v (%s)", err, result.Result)
+	}
+	if callResult.StructuredContent.ReadAt == "" || len(callResult.StructuredContent.Bots) != 1 {
+		t.Fatalf("structuredContent = %+v", callResult.StructuredContent)
+	}
+	bot := callResult.StructuredContent.Bots[0]
+	if bot.Bot != fake.DeveloperBotID || bot.Name != "Developer" || !bot.OK || bot.Truncated || len(bot.Items) != 1 {
+		t.Fatalf("bot = %+v", bot)
+	}
+	item := bot.Items[0]
+	if item["number"] != float64(12) || item["title"] != "Rotate the staging certificate" || item["status"] != "needs_you" || item["version"] != float64(3) {
+		t.Fatalf("item = %+v", item)
+	}
+	if _, hasDescription := item["description"]; hasDescription {
+		t.Fatalf("the list shape must not carry the description: %+v", item)
 	}
 }
