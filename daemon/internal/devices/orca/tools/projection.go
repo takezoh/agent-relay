@@ -30,6 +30,9 @@ type QuestionView struct {
 	Gist      string         `json:"gist"`
 	Text      string         `json:"text"`
 	Decisions []DecisionView `json:"decisions"`
+	// Decision is the device's record of a decide on this question; absent
+	// when there is none.
+	Decision *QuestionDecision `json:"decision,omitempty"`
 }
 
 // DecisionView is one ask of a question. Multi is present only when Orca gave it.

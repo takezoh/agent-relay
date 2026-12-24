@@ -35,6 +35,11 @@ func (d *Device) ToolCall(ctx context.Context, frame contract.Inbound) contract.
 		return d.getItem(ctx, frame)
 	case tools.ToolGetWorker:
 		return d.getWorker(ctx, frame)
+	case tools.ToolDecide:
+		if d.opts.Decisions == nil {
+			return unknownTool(frame)
+		}
+		return d.decide(ctx, frame)
 	default:
 		return unknownTool(frame)
 	}
@@ -195,7 +200,11 @@ func (d *Device) readListBot(ctx context.Context, bot orca.Bot, args tools.ListI
 	}
 	views := make([]tools.ItemView, 0, len(items))
 	for _, item := range items {
-		views = append(views, tools.ProjectItem(item))
+		view := tools.ProjectItem(item)
+		if d.opts.Decisions != nil && view.Question != nil && item.Status == "needs_you" {
+			view.Question.Decision = d.opts.Decisions.QuestionDecision(bot.ID, item.Number, item.Question.EventID)
+		}
+		views = append(views, view)
 	}
 	return tools.ListBot{Bot: bot.ID, Name: bot.Name, OK: true, Truncated: truncated, Items: views}
 }

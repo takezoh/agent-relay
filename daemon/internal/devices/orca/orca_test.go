@@ -654,3 +654,20 @@ func TestNoHostHintMeansNoRetry(t *testing.T) {
 		t.Fatalf("an error without a host hint must not retry, got %d", sends)
 	}
 }
+
+// A decision lands in the chat that owns the item: --item, not --chat.
+func TestSendArgsCarryTheItem(t *testing.T) {
+	cli := newTestCLI(&fakeRunner{})
+	args, err := cli.SendArgs(SendRequest{BotUUID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Subject: "Owner decision on item #12", Body: "b", Item: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--item 12") || strings.Contains(joined, "--chat") {
+		t.Fatalf("argv = %q", args)
+	}
+	plain, _ := cli.SendArgs(SendRequest{BotUUID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Body: "b"})
+	if strings.Contains(strings.Join(plain, " "), "--item") {
+		t.Fatalf("a notification must not carry --item: %q", plain)
+	}
+}

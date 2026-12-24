@@ -27,6 +27,9 @@ type CallToolResult struct {
 type ToolError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// ApprovalID names the approval that already holds a question
+	// (decide's already_decided).
+	ApprovalID string `json:"approval_id,omitempty"`
 }
 
 // ErrorStructuredContent is the structuredContent of a failed call.

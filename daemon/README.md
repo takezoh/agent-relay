@@ -44,10 +44,12 @@ Flags take precedence over environment variables. If both are absent, the defaul
 | `--host-name` | `AGENT_RELAY_HOST_NAME` | Stable name of this computer, lower-cased. Sent as `X-Relay-Host`; the Worker keys the device by `ws:<client id>:<host name>`, so daemons that share one Service Token stay separate. Changing it creates a new device. | OS host name |
 | `--token-file` | `AGENT_RELAY_TOKEN_FILE` | Service Token JSON file with mode 0600 | None |
 | None | `AGENT_RELAY_CLIENT_ID` / `AGENT_RELAY_CLIENT_SECRET` | Service Token supplied through the environment | None |
-| `--state-dir` | `AGENT_RELAY_STATE_DIR` | Holds `agent-tokens.json` | `os.UserConfigDir()/agent-relay` |
+| `--state-dir` | `AGENT_RELAY_STATE_DIR` | Holds `agent-tokens.json` and `orca-decisions.json` | `os.UserConfigDir()/agent-relay` |
 | `--orca` | `ORCA_BIN` | Orca CLI executable | `orca` |
 | `--orca-on` | `AGENT_RELAY_ORCA_ON` | Orca server hosting the bots, passed to `orca orchestration send --on`. If empty, resolve it automatically. | None |
 | `--orca-targets` | `AGENT_RELAY_ORCA_TARGETS` | JSON file naming the Orca executors on this computer (see below) | This computer only |
+| `--agent-auth-origin` | `AGENT_RELAY_AGENT_AUTH_ORIGIN` | Agent Auth's exact `https://` origin. With the approver, declares `decide` (`docs/devices.md`). The daemon calls Agent Auth with its own Service Token, so the Access application in front of Agent Auth's `/device/*` must admit that token. The unprefixed `AGENT_AUTH_ORIGIN` of Agent Auth's own scripts is not read. | None (no `decide`) |
+| `--agent-auth-approver` | `AGENT_RELAY_AGENT_AUTH_APPROVER` | The owner's Access subject (the `sub` of their Access token, not the email), the only human who may approve a `decide` | None |
 | `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Orca handle passed to `--from` on each send | None |
 | `--sanitize-orca-env` | None | Remove inherited session variables from Orca CLI child processes | off |
 | `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP listen address, limited to loopback | `127.0.0.1:8765` |
@@ -99,6 +101,7 @@ Without executors, a bot on another Orca server, such as `orca.sbx`, may reject 
 
 - Provide the Service Token through environment variables or a `--token-file` containing `{"client_id":"…","client_secret":"…"}`. Unix requires mode 0600. On Windows, put the file in a user-only location because the daemon does not check ACLs.
 - `<state-dir>/agent-tokens.json` (mode 0600) holds one Local MCP token per bot. It survives restarts so each bot keeps its registered URL. Only the bots declared now resolve.
+- `<state-dir>/orca-decisions.json` (mode 0600) holds `decide`'s approvals that have not finished, the operation copy each saved on approval, and which questions were decided, for 7 days. It holds no secret. The daemon refuses to start when the file is unreadable rather than forget which questions were decided. `--dry-run` leaves `decide` undeclared.
 - `config.Secret` returns `[redacted]` from `String`, `GoString` and `MarshalJSON`. Logs, errors and `doctor` show only the source (`environment` or `file:…`).
 
 ## Start the daemon

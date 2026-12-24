@@ -1,7 +1,8 @@
 # Generic UX parts and a BFF UX MCP over Weave and the relay (2026-12-24)
 
 Status: the owner took the recommendations of §0.2. P1 (the Orca device's read
-tools, §4.1) is implemented; P0 has not run (§6.8); the rest is plan.
+tools, §4.1) is merged and running on the Orca computer; P0 gave outcome B
+(§6.8); P2 (`decide`, §4.2) is implemented, not deployed; the rest is plan.
 
 Scope, in the order the request lists it: (a) the tools the relay's Orca device
 adds, (b) the ViewSpec schemas of four generic UX parts and the AppBridge they
@@ -139,8 +140,8 @@ UX MCP server added to a host such as Claude.
 
 | # | Open point | How to settle it |
 |---|---|---|
-| U1 | Whether a hand-off with `--item` takes the item out of Needs you or clears its question, and whether a bot acts on it without asking the owner again. The plan for each outcome is in §4.2. | §6.8 P0: one hand-off to a test item of a test bot. It wakes that bot, so the owner agrees first. |
-| U2 | How `--option '<label> \| <detail>'` and `--multi` appear in `question.decisions` (neither was observed). | §6.8 P0: set such a question on a test item and read it. |
+| U1 | Settled by P0 (outcome B, §6.8): mail with `--item` leaves the item in Needs you with the same question, and the bot acted on the answer without asking the owner again. | — |
+| U2 | Settled by P0: `'<label> \| <detail>'` comes back as `replies[].detail`, `--multi` as `decisions[].multi: true`; each appears only when used. | — |
 | U3 | `worker-show` for a worker on a paired server. | P1, with `--environment`. |
 | U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. | P5 on the real host. |
 | U5 | Size limits hosts put on a UI resource or a tool result. | P5. |
@@ -196,7 +197,7 @@ on a paired server is read with `--environment <server>`.
 | `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`; default all four); `closed_since?` (ISO time: also items closed, done or canceled, at or after it); `limit?` (1–100 per bot and per status group, default 50) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …] --limit <n> --json`, one per bot (a second one with `--status done,canceled` when `closed_since` is set), four bots at a time | none |
 | `get_item` | `bot`, `item`, `after_event?` | the item with its description, `events[]` (at most 50, oldest first) and `events_truncated`, cut to the same 240 KiB as `list_items` (events first, the description only if it alone does not fit: `description_truncated`); an item another bot owns is `not_found` | `bot item show <n> [--after <event>] [--environment <server>] --json` | none |
 | `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness`, `activity`, `last_activity`, `waiting_on_human`, as Orca's strings | `orchestration worker-show --dispatch <id> [--environment <server>] --json` | none |
-| `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `approval_id` | with `decisions`: `approval_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `approval_id`: the stored record, `status` (`pending`, `sending`, `completed`, `denied`, `expired`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | with `decisions`: one `bot item list --status needs-you` per bot involved, then Agent Auth create. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type handoff --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item | none during the call; after approval the executor sends one hand-off per item |
+| `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `approval_id` | with `decisions`: `approval_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `approval_id`: the stored record, `status` (`pending`, `sending`, `completed`, `denied`, `expired`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | with `decisions`: one `bot item list --status needs-you` per bot involved, then Agent Auth create. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type <send-type> --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item, with the daemon's `--send-type` (`question`, as for notifications; P0 tested `question`, and Orca refuses `handoff` from a worker) | none during the call; after approval the executor sends one mail per item |
 
 An item in `list_items` (synthetic values):
 
@@ -314,10 +315,13 @@ marked `truncated`. A bot that cannot be read (its paired server is offline) has
   question_event)`, the approval that answered it and its state, for 7 days
   (the relay's message retention) or until the item leaves Needs you or asks a
   new question. `list_items` returns it as `question.decision` (`{approval_id,
-  status, at, choices}` or null), the parts hide the options of a question
+  status, at, answers}`, with `approval_url` and `expires_at` while pending;
+  absent when there is none), the parts hide the options of a question
   with a pending or sent decision and say so (§5.3, §5.5), and `decide`
   refuses a second decision on it. A question whose approval was denied,
-  expired or went stale opens again. The record covers only decisions made
+  expired or went stale, or whose send Orca refused, opens again; a send whose
+  outcome stays unknown after three tries with the same `--retry-request` may
+  have reached the bot and keeps it closed. The record covers only decisions made
   through `decide`: under outcome B below, the owner can still answer the same
   question in Orca's own screen. Neither path weakens the gate, because every
   send through `decide` needs its own approval.
@@ -349,7 +353,11 @@ marked `truncated`. A bot that cannot be read (its paired server is offline) has
   approval instead of creating a second one.
 - **Limits.** At most 20 decisions per commit (one readable approval page,
   within the 8192-character input and the 64 KiB argument cap). One send
-  failure does not stop the others; each has its own outcome.
+  failure does not stop the others; each has its own outcome. A bot Orca
+  cannot read when the approval arrives does not use the approval up: its
+  decisions stay reserved and wait for Orca, and are checked against the live
+  item right before they are sent, until 10 minutes before Agent Auth's 24-hour
+  retention ends.
 
 ### 4.3 Changes to the daemon
 
@@ -362,7 +370,7 @@ needed: only the daemon on the Orca computer is updated.
 | `daemon/internal/contract` | `NewHello` carries the tool list. |
 | `daemon/internal/devices/orca/orca.go` | `ItemList`, `ItemShow`, `WorkerShow`; `SendRequest` gains the item number and the message type. |
 | new `daemon/internal/devices/orca/tools` | Pure rules: argument checks, the item projection, decision validation and canonical form, the hand-off text. |
-| new `daemon/internal/approval` | Agent Auth client (create, result, complete) over HTTPS with its service token. Configuration `AGENT_AUTH_ORIGIN`, `AGENT_AUTH_APPROVER`, and the client id and secret through the environment or a token file, as the relay token is (`daemon/README.md`). |
+| new `daemon/internal/approval` | Agent Auth client (create, result, complete) over HTTPS. Configuration `--agent-auth-origin` and `--agent-auth-approver` (`AGENT_RELAY_AGENT_AUTH_*`, so a value set for Agent Auth's own scripts is not read); the credential is the daemon's relay Service Token, which the Access application in front of Agent Auth's `/device/*` admits (`daemon/README.md`). |
 | new `daemon/internal/devices/orca/decisions` | The executor (one per approval) and its state file in `--state-dir`: unfinished approvals and the per-question record (§4.2); resuming on start; pruning after 7 days. |
 | `docs/devices.md`, `daemon/README.md` | The Orca device's tool surface and the new configuration. |
 
@@ -615,7 +623,7 @@ call does not move "since last seen".
 | Owner → `/weave/connect` | interactive Access session, human audience | used once, and again only to reconnect |
 | BFF → relay `/device/ws` | an Access service token for the device application | device id `ws:<client id>:<ux host>`; principal `machine`; declares Agent `ux` |
 | BFF → Weave Remote MCP | OAuth bearer from the connection | Weave sees the shared AI actor (F15) |
-| Orca device → Agent Auth | an Access service token registered in Agent Auth's caller registry | only the daemon can read the requests it created (F7) |
+| Orca device → Agent Auth | the daemon's relay Service Token, admitted by the Access application in front of Agent Auth's `/device/*` (Agent Auth has no caller registry: that application's policy is its allowlist) | only the daemon can read the requests it created (F7) |
 | Owner → Agent Auth approval page | interactive Access session, human-only audience | the human decision (F7) |
 
 Values (hosts, audiences, client ids, the Orca device id, the approver
@@ -696,7 +704,7 @@ Sizes are rough estimates (S < M < L).
 |---|---|---|---|
 | P0 | Settle U1 and U2: one hand-off with `--item` to a test item on a test bot; one test question with `--option 'a \| b'` and `--multi`, read back. Render a fixture ViewSpec in Claude from a development Worker. (S) | U1, U2 answered, and the U1 outcome (A, B or C in §4.2) chosen for P2; the fixture renders inline, and in the side panel where the owner's organization has it (F12) | consent to wake a test bot; deploy the development Worker and add it as a custom connector |
 | P1 | Relay: asynchronous tool calls in the daemon host; `list_items`, `get_item`, `get_worker`. (M) | unit tests with the fake Orca; the end-to-end harness reads items through `call_device_tool` | update the daemon on the Orca computer |
-| P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | the tests listed in §4.3, including a restart and an approval in the last poll interval; P2 is skipped if P0 gives outcome C | register the daemon's service token with Agent Auth; set the approver subject |
+| P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | the tests listed in §4.3, including a restart and an approval in the last poll interval; P2 is skipped if P0 gives outcome C | make sure the Access application in front of Agent Auth's `/device/*` admits the relay's Service Token (Agent Auth has no caller registry); give relayd `--agent-auth-origin` and `--agent-auth-approver` |
 | P3 | UX MCP repository: stateless `/mcp`, `ui://ux/board`, the four parts with fixtures, the MCP App AppBridge, the per-request relay link, the Orca adapter. (L) | pure adapter tests; part tests against fixture ViewSpecs; an end-to-end test against a local relay, as slack-relay's harness does | create the repository |
 | P4 | Weave adapter, the `/weave/connect` flow and `UxState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
 | P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck commit → approval → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |
@@ -706,9 +714,21 @@ Progress on 2026-12-24. P1 is done: the end-to-end harness
 auth, `relayd` and the real Orca CLI, read only) showed the three tools in
 `get_device_tools` and answered `list_items` for every declared bot (bots on
 the paired server included), `get_item` and `get_worker` through
-`call_device_tool`. P0 has not run: starting a disposable Orca profile for the
-test bot was refused by the agent's own permission check, so U1 and U2 stay
-open, and P2 waits for P0 as planned.
+`call_device_tool`; the same tools answered on the production relay after
+`relayd` was updated (6 of 6 bots read).
+
+P0 gave outcome B. On a disposable test bot, an item set to Needs you with two
+asks read back as in U2. Mail with the decision and `--item` left the item in
+Needs you with the same question; nine seconds later the bot commented the
+chosen labels and closed the item as done, acting for the owner, without asking
+again. Differences from production: the mail came from an agent worker, not
+from `relayd`; it was `--type question` (Orca refuses `handoff` from a worker);
+its last line said the owner approved sending it, with no Agent Auth request; a
+fresh bot with a generic SOUL; one run. P2 therefore sends with the daemon's
+`--send-type`, `question`.
+
+P2 is implemented and tested with fakes of Agent Auth, Orca and the clock; it
+is not deployed and has not run against the real Agent Auth.
 
 ### 6.9 Not in this plan
 

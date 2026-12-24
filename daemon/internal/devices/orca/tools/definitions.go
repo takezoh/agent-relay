@@ -1,4 +1,4 @@
-// Package tools holds the pure rules for the Orca device's read-only tools:
+// Package tools holds the pure rules for the Orca device's tools:
 // MCP tool definitions, argument parsing, projection of Orca answers and the
 // size limit of a CallToolResult.
 package tools
@@ -94,11 +94,59 @@ const getWorkerDefinition = `{
   "annotations": {"readOnlyHint": true}
 }`
 
-// Definitions returns the three MCP Tool definitions in hello.tools order.
-func Definitions() []json.RawMessage {
-	return []json.RawMessage{
+const decideDefinition = `{
+  "name": "decide",
+  "title": "Pass the owner's answers to bots",
+  "description": "Freeze the owner's answers to Needs-you questions in Agent Auth and return the approval URL the owner opens. Once the owner approves, the device sends each bot its answer, even if nobody calls again. With approval_id instead, report that approval's status and per-item results. Nothing is sent during a call.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "decisions": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 20,
+        "description": "One entry per item: the question event it answers and one answer per ask.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bot": {"type": "string", "description": "Bot Agent id."},
+            "item": {"type": "integer", "minimum": 1, "description": "Item number on this computer."},
+            "question_event": {"type": "string", "description": "question.event_id from list_items."},
+            "answers": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ask": {"type": "integer", "minimum": 0, "description": "Index in question.decisions."},
+                  "choices": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Reply labels; more than one only for a multi ask."}
+                },
+                "required": ["ask", "choices"]
+              }
+            }
+          },
+          "required": ["bot", "item", "question_event", "answers"]
+        }
+      },
+      "approval_id": {"type": "string", "description": "An approval id a decide call returned."}
+    }
+  },
+  "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}
+}`
+
+// Definitions returns the device's MCP Tool definitions in hello.tools order:
+// the three reads, and decide when the device can reach Agent Auth.
+func Definitions(withDecide bool) []json.RawMessage {
+	definitions := []json.RawMessage{
 		json.RawMessage(listItemsDefinition),
 		json.RawMessage(getItemDefinition),
 		json.RawMessage(getWorkerDefinition),
 	}
+	if withDecide {
+		definitions = append(definitions, json.RawMessage(decideDefinition))
+	}
+	return definitions
 }
