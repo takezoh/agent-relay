@@ -82,9 +82,10 @@ type Router struct {
 	// router's per-message notify receipts do.
 	notified map[string]bool
 	seq       int
-	sent      []Sent
-	calls     []contract.Call
-	frames    []map[string]any
+	sent        []Sent
+	calls       []contract.Call
+	toolResults []contract.ToolResult
+	frames      []map[string]any
 }
 
 // NewRouter builds a router nobody has connected to yet.
@@ -232,6 +233,30 @@ func (r *Router) RequestRefresh() {
 	r.pushLocked(map[string]any{"type": contract.TypeAgentsRefresh})
 }
 
+// ToolCall pushes a tool_call frame for one device tool. timeoutMS <= 0 uses
+// the protocol default of 30 seconds.
+func (r *Router) ToolCall(callID, tool, caller string, args map[string]any, timeoutMS int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if timeoutMS <= 0 {
+		timeoutMS = 30000
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	r.pushLocked(map[string]any{
+		"type": contract.TypeToolCall, "call_id": callID, "tool": tool,
+		"arguments": args, "caller": caller, "timeout_ms": timeoutMS,
+	})
+}
+
+// ToolResults is every tool_result frame the device sent.
+func (r *Router) ToolResults() []contract.ToolResult {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]contract.ToolResult(nil), r.toolResults...)
+}
+
 // WaitFor polls cond until it holds or the timeout passes.
 func WaitFor(timeout time.Duration, cond func() bool) bool {
 	deadline := time.Now().Add(timeout)
@@ -290,6 +315,10 @@ func (r *Router) apply(frame map[string]any) {
 		_ = json.Unmarshal(raw, &call)
 		r.calls = append(r.calls, call)
 		r.pushLocked(r.run(call))
+	case contract.TypeToolResult:
+		var result contract.ToolResult
+		_ = json.Unmarshal(raw, &result)
+		r.toolResults = append(r.toolResults, result)
 	}
 }
 

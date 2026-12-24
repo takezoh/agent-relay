@@ -66,7 +66,7 @@ type Agent struct {
 //
 // Tools are the device's tool definitions, kept as the device wrote them (the
 // router checks only name, inputSchema and size). A hello without tools
-// declares none; the daemon declares none today.
+// declares none.
 type Hello struct {
 	Type       string            `json:"type"`
 	Protocol   int               `json:"protocol"`
@@ -76,12 +76,13 @@ type Hello struct {
 	Tools      []json.RawMessage `json:"tools,omitempty"`
 }
 
-// NewHello builds a hello frame with the current protocol version.
-func NewHello(device Device, agents []Agent, observedAt string) Hello {
+// NewHello builds a hello frame with the current protocol version. Nil or
+// empty tools leave the tools field out of the JSON.
+func NewHello(device Device, agents []Agent, observedAt string, tools []json.RawMessage) Hello {
 	if agents == nil {
 		agents = []Agent{}
 	}
-	return Hello{Type: TypeHello, Protocol: Version, ObservedAt: observedAt, Device: device, Agents: agents}
+	return Hello{Type: TypeHello, Protocol: Version, ObservedAt: observedAt, Device: device, Agents: agents, Tools: tools}
 }
 
 // AgentsSnapshot replaces the device's Agent list: the answer to

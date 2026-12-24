@@ -52,6 +52,8 @@ for the route and serves the Agent-facing MCP. Muse, Duet and Dots run here.
 with `tools/list` authoritative. A device additionally publishes its own tools
 to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
 `tools/list` and are reached with `get_device_tools` and `call_device_tool`.
+The Orca device declares three read-only device tools (`list_items`,
+`get_item`, `get_worker`); any declared Agent may call them.
 
 | Relay operation | Orca device | Muse | Duet | Dots |
 |---|---|---|---|---|
@@ -95,6 +97,18 @@ the daemon host. It declares the Orca bots it can reach as Agents.
   default. The token names the calling bot. The listener is loopback only; a
   sandbox VM reaches it through `host.docker.internal` or `relayd mcp-stdio`.
   See [`daemon/README.md`](../daemon/README.md).
+
+### Orca device tools
+
+When configured with an Orca reader, the Orca device declares three read-only
+tools in `hello.tools`. Any declared Agent may call them; they only read Orca
+and change nothing.
+
+| Tool | Arguments |
+|---|---|
+| `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four), `closed_since?` (RFC 3339: also items closed at or after it), `limit?` (1–100 per bot, default 50) |
+| `get_item` | `bot`, `item` (number), `after_event?` |
+| `get_worker` | `bot`, `dispatch` |
 
 ### How a message reaches an Orca bot
 

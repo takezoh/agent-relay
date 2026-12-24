@@ -22,12 +22,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device"
@@ -88,11 +90,13 @@ func startWith(t *testing.T, o *fake.Orca, setup localSetup) *localDaemon {
 	}()
 
 	registrar := newToolRegistrar(setup.ensure, server.URLFor, tokens, "agent_relay", true, nil)
+	items, _ := setup.port.(device.ItemsPort)
 
 	orcaDevice, err := device.New(device.Options{
 		Resolver:      agents.New(setup.port.BotList, time.Minute),
 		Declare:       registrar.Declare,
 		Delivery:      device.OrcaDelivery{Orca: setup.port},
+		Items:         items,
 		DeviceName:    "local-test-device",
 		Platform:      "test/test",
 		DaemonVersion: "test",
@@ -289,5 +293,98 @@ func TestABotThatLeftOrcaIsWithdrawn(t *testing.T) {
 	}
 	if d.router.Declared()[0].AgentID != fake.DeveloperBotID {
 		t.Fatalf("declared = %+v", d.router.Declared())
+	}
+}
+
+// The Orca device declares its three read tools in hello, and a list_items
+// tool_call returns the bot's item in the projected shape.
+func TestToolCallsReadOrcaItems(t *testing.T) {
+	o := fake.NewOrca("")
+	var fixture orca.Item
+	if err := json.Unmarshal([]byte(`{
+	  "number":12,"uid":"u1","title":"Rotate the staging certificate","status":"needs_you","description":"long markdown","doneMeans":"Staging serves the new certificate.",
+	  "assignee":{"kind":"bot","botId":"00000000-0000-4000-8000-000000000001","name":"Example Bot"},
+	  "owner":{"botId":"00000000-0000-4000-8000-000000000001","name":"Example Bot"},
+	  "wait":null,
+	  "question":{"eventId":"e100","gist":"The fix passed review.","text":"The fix passed review. ...","decisions":[{"question":"Merge and deploy now?","replies":[{"label":"Merge and deploy","recommended":true},{"label":"Merge only","recommended":false}]}]},
+	  "links":[
+	   {"kind":"dispatch","ref":"ctx_0000000000a1","latest":"ctx_0000000000a2","title":"Fix","state":"completed","startedAt":1798111861000,"settledAt":1798114424836,"pr":{"url":"https://example.invalid/example/repo/pull/1","state":"open","number":1}},
+	   {"kind":"pr","ref":"example/repo#2","pr":{"url":"https://example.invalid/example/repo/pull/2","state":"merged","number":2}},
+	   {"kind":"automation","ref":"a1","name":"Check","active":true}],
+	  "version":3,"lastEventId":"e101","createdAt":1798000000000,"updatedAt":1798100000000,"closedAt":null
+	}`), &fixture); err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	o.SetItems("Developer", []orca.Item{fixture})
+	d := startLocal(t, o, nil)
+	hello := d.router.Hello()
+	names := make([]string, 0, len(hello.Tools))
+	for _, raw := range hello.Tools {
+		var def struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &def); err != nil {
+			t.Fatalf("hello.tools entry: %v", err)
+		}
+		names = append(names, def.Name)
+	}
+	if strings.Join(names, ",") != "list_items,get_item,get_worker" {
+		t.Fatalf("hello tools = %v", names)
+	}
+
+	d.router.ToolCall("tc_list_items", "list_items", "ws:test/"+fake.DeveloperBotID,
+		map[string]any{"bots": []string{fake.DeveloperBotID}}, 5000)
+	if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.ToolResults()) == 1 }) {
+		t.Fatal("the device did not answer the list_items tool_call")
+	}
+	result := d.router.ToolResults()[0]
+	if result.Type != contract.TypeToolResult || result.CallID != "tc_list_items" || !result.OK || result.Error != nil {
+		t.Fatalf("tool_result = %+v", result)
+	}
+	var callResult struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		StructuredContent struct {
+			ReadAt string `json:"read_at"`
+			Bots   []struct {
+				Bot       string           `json:"bot"`
+				Name      string           `json:"name"`
+				OK        bool             `json:"ok"`
+				Truncated bool             `json:"truncated"`
+				Items     []map[string]any `json:"items"`
+			} `json:"bots"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(result.Result, &callResult); err != nil {
+		t.Fatalf("CallToolResult: %v (%s)", err, result.Result)
+	}
+	if callResult.Content[0].Text != "list_items: 1 bot(s) read, 0 failed" {
+		t.Fatalf("content = %+v", callResult.Content)
+	}
+	if callResult.StructuredContent.ReadAt == "" || len(callResult.StructuredContent.Bots) != 1 {
+		t.Fatalf("structuredContent = %+v", callResult.StructuredContent)
+	}
+	bot := callResult.StructuredContent.Bots[0]
+	if bot.Bot != fake.DeveloperBotID || bot.Name != "Developer" || !bot.OK || bot.Truncated || len(bot.Items) != 1 {
+		t.Fatalf("bot = %+v", bot)
+	}
+	var want map[string]any
+	if err := json.Unmarshal([]byte(`{
+	  "number":12,"title":"Rotate the staging certificate","status":"needs_you",
+	  "assignee":{"kind":"bot","name":"Example Bot"},
+	  "done_means":"Staging serves the new certificate.",
+	  "wait":null,
+	  "question":{"event_id":"e100","gist":"The fix passed review.","text":"The fix passed review. ...","decisions":[{"question":"Merge and deploy now?","replies":[{"label":"Merge and deploy","recommended":true},{"label":"Merge only","recommended":false}]}]},
+	  "workers":[{"dispatch":"ctx_0000000000a2","title":"Fix","state":"completed","started_at":"2026-12-24T11:31:01.000Z","settled_at":"2026-12-24T12:13:44.836Z"}],
+	  "prs":["https://example.invalid/example/repo/pull/1","https://example.invalid/example/repo/pull/2"],
+	  "created_at":"2026-12-23T04:26:40.000Z","updated_at":"2026-12-24T08:13:20.000Z","closed_at":null,
+	  "version":3,"last_event_id":"e101"
+	}`), &want); err != nil {
+		t.Fatalf("expected item: %v", err)
+	}
+	if !reflect.DeepEqual(bot.Items[0], want) {
+		t.Fatalf("projected item mismatch\n got: %v\nwant: %v", bot.Items[0], want)
 	}
 }

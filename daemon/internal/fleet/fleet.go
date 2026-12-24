@@ -132,31 +132,68 @@ func (f *Fleet) BotList(ctx context.Context) ([]orca.Bot, error) {
 // that holds the bot directly, with the adapter's DirectOnly rule: no `--on`.
 // The route comes from the last read; a bot missing from it triggers one re-read.
 func (f *Fleet) SendDetailed(ctx context.Context, req orca.SendRequest) (orca.SendResult, error) {
-	route, ok := f.route(req.BotUUID)
+	target, _, err := f.targetForBot(ctx, req.BotUUID)
+	if err != nil {
+		return orca.SendResult{}, err
+	}
+	return target.Cli.SendDetailed(ctx, req)
+}
+
+// ItemList reads one bot's items through the executor that holds it directly.
+func (f *Fleet) ItemList(ctx context.Context, bot orca.Bot, statuses []string, limit int) (orca.ItemPage, error) {
+	target, route, err := f.targetForBot(ctx, bot.ID)
+	if err != nil {
+		return orca.ItemPage{}, err
+	}
+	return target.Cli.ItemList(ctx, route.Bot, statuses, limit)
+}
+
+// ItemShow reads one item through the executor that holds the bot directly.
+func (f *Fleet) ItemShow(ctx context.Context, bot orca.Bot, number int, after string) (orca.ItemDetail, error) {
+	target, route, err := f.targetForBot(ctx, bot.ID)
+	if err != nil {
+		return orca.ItemDetail{}, err
+	}
+	return target.Cli.ItemShow(ctx, route.Bot, number, after)
+}
+
+// WorkerShow reads one worker through the executor that holds the bot directly.
+func (f *Fleet) WorkerShow(ctx context.Context, bot orca.Bot, dispatch string) (orca.Worker, error) {
+	target, route, err := f.targetForBot(ctx, bot.ID)
+	if err != nil {
+		return orca.Worker{}, err
+	}
+	return target.Cli.WorkerShow(ctx, route.Bot, dispatch)
+}
+
+// targetForBot resolves the executor holding botID from the last table, with
+// one refresh when the bot is missing.
+func (f *Fleet) targetForBot(ctx context.Context, botID string) (*Target, Route, error) {
+	route, ok := f.route(botID)
 	if !ok {
 		if _, err := f.Refresh(ctx); err != nil {
-			return orca.SendResult{}, &orca.SendError{
+			return nil, Route{}, &orca.SendError{
 				Outcome: orca.OutcomeRefused, Reason: orca.ReasonNotFound, Code: "no_direct_route",
 				Message: "no executor could be read to find the bot: " + err.Error(),
 				Err:     err,
 			}
 		}
-		route, ok = f.route(req.BotUUID)
+		route, ok = f.route(botID)
 	}
 	if !ok {
 		f.mu.Lock()
-		reason := f.table.ReasonFor(req.BotUUID)
+		reason := f.table.ReasonFor(botID)
 		f.mu.Unlock()
-		return orca.SendResult{}, &orca.SendError{
+		return nil, Route{}, &orca.SendError{
 			Outcome: orca.OutcomeRefused, Reason: orca.ReasonNotFound, Code: "no_direct_route",
 			Message: reason,
 		}
 	}
 	target := f.targetOf(route.Target)
 	if target == nil {
-		return orca.SendResult{}, fmt.Errorf("fleet: executor %s vanished", route.Target)
+		return nil, Route{}, fmt.Errorf("fleet: executor %s vanished", route.Target)
 	}
-	return target.Cli.SendDetailed(ctx, req)
+	return target, route, nil
 }
 
 // EnsureTool registers the Local MCP tool with one bot through the executor that

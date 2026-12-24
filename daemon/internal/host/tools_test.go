@@ -3,7 +3,6 @@ package host
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -52,15 +51,5 @@ func TestCallerWaitsLongerForADeviceTool(t *testing.T) {
 	caller.Resolve(contract.Inbound{Type: contract.TypeCallResult, CallID: call.CallID, OK: true, Result: json.RawMessage(`{"result":{}}`)})
 	if err := <-done; err != nil {
 		t.Fatalf("the tool call must still be waiting after the usual timeout: %v", err)
-	}
-}
-
-// The daemon declares no tools, so a tool_call (only possible right after a
-// declaration change) is answered unknown_tool with the same call_id.
-func TestToolCallAnswerSaysTheDaemonHasNoTools(t *testing.T) {
-	answer := ToolCallAnswer(contract.Inbound{Type: contract.TypeToolCall, CallID: "tc_1", Tool: "build_status"})
-	if answer.Type != contract.TypeToolResult || answer.CallID != "tc_1" || answer.OK || answer.Error == nil ||
-		answer.Error.Code != "unknown_tool" || !strings.Contains(answer.Error.Message, "build_status") {
-		t.Fatalf("answer = %+v", answer)
 	}
 }

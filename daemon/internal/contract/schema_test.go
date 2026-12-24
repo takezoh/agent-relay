@@ -66,8 +66,8 @@ func TestVersionMatchesTheContract(t *testing.T) {
 // Every frame the daemon can produce matches its schema.
 func TestGeneratedFramesMatchSchema(t *testing.T) {
 	agents := []Agent{{AgentID: "c915bfa1-c423-4deb-96f3-3552d45f0222", Name: "Developer", Description: "coding", Paused: true}}
-	validate(t, "hello.json", NewHello(Device{Name: "studio", Platform: "linux/amd64", Version: "0.3.0"}, agents, "2026-12-06T12:00:00Z"))
-	validate(t, "hello.json", NewHello(Device{Name: "studio", Platform: "linux/amd64", Version: "0.3.0"}, nil, ""))
+	validate(t, "hello.json", NewHello(Device{Name: "studio", Platform: "linux/amd64", Version: "0.3.0"}, agents, "2026-12-06T12:00:00Z", nil))
+	validate(t, "hello.json", NewHello(Device{Name: "studio", Platform: "linux/amd64", Version: "0.3.0"}, nil, "", nil))
 	validate(t, "agents_snapshot.json", NewAgentsSnapshot(agents, "2026-12-06T12:00:00Z"))
 	validate(t, "agents_snapshot.json", NewAgentsSnapshot(nil, "2026-12-06T12:00:00Z"))
 	validate(t, "agents_refresh_failed.json", NewAgentsRefreshFailed("cli_timeout", "orca bot list timed out"))
