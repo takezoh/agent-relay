@@ -238,6 +238,46 @@ func TestClosedSinceKeepsOnlyItemsClosedAtOrAfterIt(t *testing.T) {
 	}
 }
 
+func TestClosedPageEndingBeforeClosedSinceIsNotTruncated(t *testing.T) {
+	threshold := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	thresholdMS := threshold.UnixMilli()
+	items := &fakeItems{}
+	items.list = func(_ context.Context, _ orca.Bot, statuses []string, _ int) (orca.ItemPage, error) {
+		if len(statuses) == 1 {
+			return orca.ItemPage{}, nil
+		}
+		newer := thresholdMS + 3600_000
+		newest := thresholdMS + 7200_000
+		before := thresholdMS - 1
+		return orca.ItemPage{
+			NextCursor: "more",
+			Items: []orca.Item{
+				{Number: 3, Status: "done", ClosedAt: &newest},
+				{Number: 4, Status: "canceled", ClosedAt: &newer},
+				{Number: 5, Status: "done", ClosedAt: &before},
+			},
+		}, nil
+	}
+	d := newItemsDevice(t, items, orca.Bot{ID: itemsBotA, Name: "Developer"})
+	result := d.ToolCall(context.Background(), callFrame("tc_1", "list_items",
+		fmt.Sprintf(`{"statuses":["needs_you"],"closed_since":%q}`, threshold.Format(time.RFC3339))))
+	isError, structured := decodeStructured[tools.ListItemsResult](t, result)
+	if isError || len(structured.Bots) != 1 {
+		t.Fatalf("result = %+v", structured)
+	}
+	bot := structured.Bots[0]
+	if !bot.OK || bot.Truncated {
+		t.Fatalf("bot = %+v, want truncated=false", bot)
+	}
+	var numbers []int
+	for _, item := range bot.Items {
+		numbers = append(numbers, item.Number)
+	}
+	if fmt.Sprint(numbers) != "[3 4]" {
+		t.Fatalf("items = %v, want [3 4]", numbers)
+	}
+}
+
 func TestClosedNextCursorWithoutKeptItemsIsNotTruncated(t *testing.T) {
 	threshold := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
 	old := threshold.Add(-time.Hour).UnixMilli()
