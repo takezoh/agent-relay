@@ -1024,6 +1024,12 @@ the bot finished the work without asking again (22:02 JST). The owner decided
 that text is enough in a Project: the board gets no browser page (D2), and
 no entry point is needed (U4).
 
+On a phone the same day: a real worker in the sandbox VM was held at
+Allow/Deny, and the owner opened `show_blockers` in Claude on a phone, told to
+look for that worker under You. The board read without sideways scrolling,
+and the owner's answer was that the phone is fine. The worker was cleaned up
+afterwards.
+
 Still open:
 
 - Expiry against the real Orca and Agent Auth: an approval left to expire;
@@ -1036,15 +1042,11 @@ Still open:
 - Outside that change, and not asked for: whether HorizonMatrix's tones
   should take an item's lane too (§5.2), as the original collaborations fed
   them.
-- Checks only the owner can make, on a real device (neither answers a bot
-  unless the owner presses Commit and approves):
-  1. Claude on a phone (the app from <https://claude.com/download>), in a chat
-     with the UX connector on: ask for "Questions waiting on you". The cards fit
-     the screen width without sideways scrolling and the buttons are easy to
-     tap. Pick one answer, tap Expand: the pick is still there, and the last
-     card and Commit are reachable above the composer (F21, U5).
-  2. The next time a bot's worker shows Allow/Deny in Orca: ask for "Who must
-     act next"; its item is under You (§5.4).
+- One check only the owner can make, on a phone (it answers no bot unless the
+  owner presses Commit and approves): in Claude on a phone (the app from
+  <https://claude.com/download>), in a chat with the UX connector on, ask for
+  "Questions waiting on you", pick one answer on a card and tap Expand: the
+  pick is still there (§5.6).
 
 ### 6.9 Not in this plan
 
