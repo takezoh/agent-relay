@@ -207,8 +207,11 @@ All four go in `hello.tools` in MCP's Tool shape (`name`, `title`,
 Orca UUID, as `list_agents` shows it); the device resolves the bot's name and
 paired server from its bot list, so a caller never names a server. With an
 executors file (`--orca-targets`) a read goes through the executor that holds
-the bot, as a send does, and never carries `--environment`; without one, a bot
-on a paired server is read with `--environment <server>`.
+the bot, as a send does, and never carries `--environment` for the bot; without
+one, a bot on a paired server is read with `--environment <server>`. A worker
+of a bot that runs on a paired server is the exception: the Orca that holds the
+bot keeps only a summary of it, so the worker is read through that Orca's
+pairing, with an executors file too (§5.4).
 
 | Tool | Arguments | Result (`structuredContent`) | Orca CLI | Side effect |
 |---|---|---|---|---|
@@ -569,7 +572,8 @@ is. A Weave Action a bot handles is placed by the same read, so it follows
 its item into the owner's lane when the item's worker waits on the owner.
 A bot on the Orca computer may run its worker on the paired server; Orca there
 holds the worker's state and this computer only a summary, so the device reads
-it again on that server.
+it again on that server, through the executor that holds the bot when relayd
+runs with an executors file, as production does.
 
 ### 5.5 BatchTriageList
 
@@ -912,6 +916,15 @@ Also on 2026-12-25, implemented and tested, not deployed:
   stopped it (hence only the budget narrows a view), the text put a lane note in
   place of its entries, and the ChatGPT check could not reach the approval page
   as written.
+
+After the deploy (2026-12-25), production read a local bot's workers on the
+paired server as `unknown`: relayd runs there with an executors file, which
+made every executor DirectOnly, and the follow-up read on the server was
+skipped for a DirectOnly executor. The executor that holds the bot now reads
+such a worker through its Orca's pairing. With production's executors file
+(read only, a separate relayd on a local Worker), two such workers read
+`unknown` before the fix and `no` after it, through `get_worker` and
+`list_items`; an end-to-end test now runs those reads with executors too.
 
 Deploying them is the owner's step, relayd first: a relayd from before
 `worker_waits` refuses that argument, and "Who must act next" then shows Orca

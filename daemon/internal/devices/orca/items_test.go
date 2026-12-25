@@ -222,7 +222,10 @@ func TestWorkerShowReadsASummarizedWorkerOnItsServer(t *testing.T) {
 	}{
 		{"read there", local, false, full, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "input_accepted", Liveness: "live", AgentState: "blocked"}, 2},
 		{"there unreadable: the summary", local, false, `{"ok":false,"error":{"code":"unreachable","message":"down"}}`, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "server_record", Server: "orca.sbx"}, 2},
-		{"executor mode never names a server", local, true, full, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "server_record", Server: "orca.sbx"}, 1},
+		// Production runs every executor DirectOnly (--orca-targets): the first
+		// read names no server, and the worker is still read on its own.
+		{"executor mode reads it there too", local, true, full, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "input_accepted", Liveness: "live", AgentState: "blocked"}, 2},
+		{"executor mode, there unreadable: the summary", local, true, `{"ok":false,"error":{"code":"unreachable","message":"down"}}`, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "server_record", Server: "orca.sbx"}, 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
