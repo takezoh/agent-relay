@@ -108,10 +108,29 @@ may call them.
 
 | Tool | Arguments |
 |---|---|
-| `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four), `closed_since?` (RFC 3339: also items closed at or after it), `limit?` (1–100 per bot, default 50) |
+| `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four), `closed_since?` (RFC 3339: also items closed at or after it), `limit?` (1–100 per bot, default 50), `worker_waits?` (also each running worker's `waiting_on_human`, read as `get_worker` reads it, four at a time; one not read before the call's deadline is `unknown`) |
 | `get_item` | `bot`, `item` (number), `after_event?` |
 | `get_worker` | `bot`, `dispatch` |
 | `decide` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask), or `approval_id` |
+
+`get_worker` reads `orca orchestration worker-show --json --full` and returns
+`state`, `stage`, `liveness`, `activity` (the worker agent's status as Orca
+records it: `working`, `blocked`, `waiting` or `done`) and `waiting_on_human`:
+
+- `yes` when Orca's wait probe names a prompt only a human can answer, or the
+  live agent is `blocked` or `waiting`. That is Orca's own rule: its bot
+  sidebar marks such an agent as needing you, and a Claude chat worker at a
+  permission prompt reads `blocked`.
+- `no` when the live agent is `working` or `done` (idle at its prompt, waiting
+  for mail), or the worker has exited.
+- `unknown` otherwise, for example when Orca cannot prove the worker is live.
+
+The concise `worker-show` is not used: it prints a background task or a stalled
+model in place of the agent's status, and its `waitingOnHuman` is `unknown` for
+every chat worker, because Orca's wait probe does not run for them. A bot on
+this computer may run a worker on a paired server; this computer then keeps
+only a summary of it (no projection, the server's name), and the device reads
+the worker again with `--environment <server>`, except with an executors file.
 
 `decide` makes an answer to a Needs-you question the owner's before any bot
 gets it:

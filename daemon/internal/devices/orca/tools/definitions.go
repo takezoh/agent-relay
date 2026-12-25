@@ -47,6 +47,10 @@ const listItemsDefinition = `{
         "maximum": 100,
         "default": 50,
         "description": "Items per bot and per status group."
+      },
+      "worker_waits": {
+        "type": "boolean",
+        "description": "Also say for each running worker whether it waits on a human (waiting_on_human: yes, no or unknown, as get_worker answers it)."
       }
     }
   },
@@ -77,7 +81,7 @@ const getItemDefinition = `{
 const getWorkerDefinition = `{
   "name": "get_worker",
   "title": "Get worker state",
-  "description": "Read one Orca worker's state, stage, liveness and activity by dispatch id. Read-only.",
+  "description": "Read one Orca worker's state, stage, liveness, agent status and whether it waits on a human (waiting_on_human: yes, no or unknown), by dispatch id. Read-only.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,

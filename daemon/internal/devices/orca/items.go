@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+// cliValue is the shape a dispatch id or a server name read from Orca must have
+// before it goes back to the Orca CLI as an argument: never a flag.
+var cliValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // Item is one Orca bot item as `orca bot item list/show --json` returns it.
 // Unknown fields are ignored by the decoder.
@@ -108,19 +113,95 @@ type ItemEvent struct {
 	At    int64           `json:"at"`
 }
 
-// Worker is one `orchestration worker-show --json` answer. WaitingOnHuman is a
-// string as Orca gives it.
+// Worker is what one `orchestration worker-show --json --full` answer says
+// about a worker, reduced to the fields the device reads. The full record is
+// read because its concise view loses two facts: it prints a background task
+// or a stalled model in place of the agent's state, and it reports
+// waitingOnHuman "unknown" whenever Orca's wait probe did not run, which is
+// every chat worker.
 type Worker struct {
-	DispatchID     string `json:"dispatchId,omitempty"`
-	TaskID         string `json:"taskId,omitempty"`
-	RunID          string `json:"runId,omitempty"`
-	State          string `json:"state,omitempty"`
-	Stage          string `json:"stage,omitempty"`
-	Liveness       string `json:"liveness,omitempty"`
-	Activity       string `json:"activity,omitempty"`
-	LastActivity   string `json:"lastActivity,omitempty"`
-	TerminalState  string `json:"terminalState,omitempty"`
-	WaitingOnHuman string `json:"waitingOnHuman,omitempty"`
+	DispatchID string
+	State      string // worker.state: ready, completed, failed, …
+	Stage      string // worker.stage
+	Liveness   string // projection.liveness.verdict: live, exited, unverifiable
+	// AgentState is the worker agent's status as Orca records it
+	// (projection.stage.activity): working, blocked, waiting or done.
+	AgentState string
+	// Wait is observation.agentWait.
+	Wait AgentWait
+	// Server names the paired server a worker runs on when this record is only
+	// Orca's summary of it (no projection): its state is read there.
+	Server string
+}
+
+// AgentWait is Orca's wait probe (observation.agentWait). Orca's own notes:
+// absent means it never looked, null means it looked and found no wait, a
+// value names a prompt only a human can answer and how it knew.
+type AgentWait struct {
+	Looked  bool
+	Waiting bool
+	Reason  string
+	Source  string // hook, prompt-text or title
+}
+
+// workerRecord is the part of the full worker-show record that Worker reads.
+type workerRecord struct {
+	Dispatch *struct {
+		ID string `json:"id"`
+	} `json:"dispatch"`
+	Worker struct {
+		DispatchID string `json:"dispatchId"`
+		State      string `json:"state"`
+		Stage      string `json:"stage"`
+	} `json:"worker"`
+	Projection *struct {
+		Liveness struct {
+			Verdict string `json:"verdict"`
+		} `json:"liveness"`
+		Stage struct {
+			Activity string `json:"activity"`
+		} `json:"stage"`
+	} `json:"projection"`
+	Observation *struct {
+		AgentWait json.RawMessage `json:"agentWait"`
+	} `json:"observation"`
+	Server *struct {
+		Name string `json:"name"`
+	} `json:"server"`
+}
+
+// ParseWorker reads a full worker-show result.
+func ParseWorker(raw json.RawMessage) (Worker, error) {
+	var record workerRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return Worker{}, err
+	}
+	worker := Worker{DispatchID: record.Worker.DispatchID, State: record.Worker.State, Stage: record.Worker.Stage}
+	if record.Dispatch != nil && record.Dispatch.ID != "" {
+		worker.DispatchID = record.Dispatch.ID
+	}
+	if record.Projection != nil {
+		worker.Liveness = record.Projection.Liveness.Verdict
+		worker.AgentState = record.Projection.Stage.Activity
+	} else if record.Server != nil {
+		worker.Server = record.Server.Name
+	}
+	if record.Observation != nil && len(record.Observation.AgentWait) > 0 {
+		worker.Wait.Looked = true
+		var wait *struct {
+			Reason string `json:"reason"`
+			Source string `json:"source"`
+		}
+		if err := json.Unmarshal(record.Observation.AgentWait, &wait); err != nil {
+			return Worker{}, fmt.Errorf("observation.agentWait: %w", err)
+		}
+		if wait != nil {
+			worker.Wait.Waiting = true
+			worker.Wait.Reason = wait.Reason
+			worker.Wait.Source = wait.Source
+		}
+	}
+	return worker, nil
 }
 
 // ItemList runs `orca bot item list --bot <name> [...] --limit <n> --json`.
@@ -171,17 +252,34 @@ func (c *OrcaCliAdapter) ItemShow(ctx context.Context, bot Bot, number int, afte
 	return ItemDetail{Item: result.Item, Events: result.Events}, nil
 }
 
-// WorkerShow runs `orca orchestration worker-show --dispatch <id> --json`.
+// WorkerShow runs `orca orchestration worker-show --dispatch <id> --json --full`.
+// A bot on this computer may run a worker on a paired server; this computer
+// then keeps only a summary of it, and the worker is read again on that server.
 func (c *OrcaCliAdapter) WorkerShow(ctx context.Context, bot Bot, dispatch string) (Worker, error) {
+	if !cliValue.MatchString(dispatch) {
+		return Worker{}, fmt.Errorf("orca orchestration worker-show: dispatch %q is not a dispatch id", dispatch)
+	}
+	worker, err := c.workerShow(ctx, dispatch, c.environmentArgs(bot))
+	if err != nil || worker.Server == "" || !cliValue.MatchString(worker.Server) || c.DirectOnly || strings.TrimSpace(bot.Host) != "" {
+		return worker, err
+	}
+	there, err := c.workerShow(ctx, dispatch, []string{"--environment", worker.Server})
+	if err != nil {
+		return worker, nil
+	}
+	return there, nil
+}
+
+func (c *OrcaCliAdapter) workerShow(ctx context.Context, dispatch string, environment []string) (Worker, error) {
 	args := []string{"orchestration", "worker-show", "--dispatch", dispatch}
-	args = append(args, c.environmentArgs(bot)...)
-	args = append(args, "--json")
+	args = append(args, environment...)
+	args = append(args, "--json", "--full")
 	raw, err := c.readResult(ctx, "orchestration worker-show", args)
 	if err != nil {
 		return Worker{}, err
 	}
-	var worker Worker
-	if err := json.Unmarshal(raw, &worker); err != nil {
+	worker, err := ParseWorker(raw)
+	if err != nil {
 		return Worker{}, fmt.Errorf("orca orchestration worker-show: %w", err)
 	}
 	return worker, nil

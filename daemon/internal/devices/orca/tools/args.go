@@ -37,6 +37,8 @@ type ListItemsArgs struct {
 	Statuses    []string
 	ClosedSince *time.Time
 	Limit       int
+	// WorkerWaits asks for each running worker's waiting_on_human as well.
+	WorkerWaits bool
 }
 
 // GetItemArgs are the parsed arguments of get_item.
@@ -54,7 +56,7 @@ type GetWorkerArgs struct {
 
 // ParseListItems validates list_items arguments and applies the defaults.
 func ParseListItems(raw json.RawMessage) (ListItemsArgs, error) {
-	props, err := objectProps(raw, ToolListItems, "bots", "statuses", "closed_since", "limit")
+	props, err := objectProps(raw, ToolListItems, "bots", "statuses", "closed_since", "limit", "worker_waits")
 	if err != nil {
 		return ListItemsArgs{}, err
 	}
@@ -124,6 +126,11 @@ func ParseListItems(raw json.RawMessage) (ListItemsArgs, error) {
 		}
 		args.Limit = limit
 	}
+	if rawWaits, ok := props["worker_waits"]; ok {
+		if err := json.Unmarshal(rawWaits, &args.WorkerWaits); err != nil {
+			return ListItemsArgs{}, fmt.Errorf("%s: worker_waits must be a boolean", ToolListItems)
+		}
+	}
 	return args, nil
 }
 
@@ -167,6 +174,10 @@ func ParseGetItem(raw json.RawMessage) (GetItemArgs, error) {
 	}
 	return args, nil
 }
+
+// ValidDispatch says whether a dispatch id has the shape get_worker accepts,
+// so no other value reaches the Orca CLI as one.
+func ValidDispatch(dispatch string) bool { return safeID.MatchString(dispatch) }
 
 // ParseGetWorker validates get_worker arguments.
 func ParseGetWorker(raw json.RawMessage) (GetWorkerArgs, error) {

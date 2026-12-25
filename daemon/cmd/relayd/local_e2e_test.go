@@ -21,6 +21,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -386,5 +387,37 @@ func TestToolCallsReadOrcaItems(t *testing.T) {
 	}
 	if !reflect.DeepEqual(bot.Items[0], want) {
 		t.Fatalf("projected item mismatch\n got: %v\nwant: %v", bot.Items[0], want)
+	}
+}
+
+// get_worker reads Orca's full worker record through the real CLI adapter: a
+// live worker whose agent is blocked (a Claude chat worker at a permission
+// prompt) waits on a human, a working one does not.
+func TestToolCallGetWorkerSaysWhoWaitsOnAHuman(t *testing.T) {
+	o := fake.NewOrca("")
+	o.SetWorker("ctx_0000000000b1", orca.Worker{DispatchID: "ctx_0000000000b1", State: "ready", Stage: "input_accepted", Liveness: "live", AgentState: "blocked"})
+	o.SetWorker("ctx_0000000000b2", orca.Worker{DispatchID: "ctx_0000000000b2", State: "ready", Stage: "input_accepted", Liveness: "live", AgentState: "working"})
+	d := startLocal(t, o, nil)
+	for i, c := range []struct{ dispatch, activity, waiting string }{
+		{"ctx_0000000000b1", "blocked", "yes"},
+		{"ctx_0000000000b2", "working", "no"},
+	} {
+		callID := fmt.Sprintf("tc_worker_%d", i)
+		d.router.ToolCall(callID, "get_worker", "ws:test/"+fake.DeveloperBotID,
+			map[string]any{"bot": fake.DeveloperBotID, "dispatch": c.dispatch}, 5000)
+		if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.ToolResults()) == i+1 }) {
+			t.Fatalf("the device did not answer get_worker for %s", c.dispatch)
+		}
+		result := d.router.ToolResults()[i]
+		var call struct {
+			StructuredContent map[string]any `json:"structuredContent"`
+		}
+		if err := json.Unmarshal(result.Result, &call); err != nil || !result.OK {
+			t.Fatalf("tool_result = %+v (%v)", result, err)
+		}
+		got := call.StructuredContent
+		if got["dispatch"] != c.dispatch || got["liveness"] != "live" || got["activity"] != c.activity || got["waiting_on_human"] != c.waiting {
+			t.Fatalf("get_worker %s = %v", c.dispatch, got)
+		}
 	}
 }

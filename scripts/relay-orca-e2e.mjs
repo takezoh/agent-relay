@@ -15,9 +15,14 @@ const wrangler = join(server, "node_modules", "wrangler", "bin", "wrangler.js");
 const windows = process.platform === "win32";
 const testBotName = "Agent Relay E2E";
 const { values: options } = parseArgs({
-  options: { orca: { type: "string", default: "orca" }, "test-bot": { type: "string" }, sender: { type: "string" } },
+  options: {
+    orca: { type: "string", default: "orca" }, "test-bot": { type: "string" }, sender: { type: "string" },
+    worker: { type: "string" },
+  },
 });
 const target = options["test-bot"]?.toLowerCase();
+const probe = options.worker?.match(/^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/(ctx_[A-Za-z0-9_-]+)$/i);
+assert.ok(options.worker === undefined || probe, "--worker must be <bot UUID>/<dispatch id>");
 assert.ok((target === undefined) === (options.sender === undefined), "Pass --test-bot and --sender together.");
 if (target !== undefined) {
   assert.match(target, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/, "--test-bot must be a UUID");
@@ -195,17 +200,37 @@ try {
     const shown = await deviceTool("get_item", { bot: bot.bot, item: item.number });
     assert.equal(shown.item.number, item.number);
     assert.equal(typeof shown.item.description, "string");
-    let read = `${bot.name}: get_item #${item.number} (${shown.events.length} events)`;
-    const worker = item.workers.at(-1);
-    if (worker) {
-      const state = await deviceTool("get_worker", { bot: bot.bot, dispatch: worker.dispatch });
-      assert.equal(typeof state.state, "string");
-      read += `, get_worker (${state.state}${state.waiting_on_human ? `, waiting_on_human ${state.waiting_on_human}` : ""})`;
-    }
-    reads.push(read);
+    reads.push(`${bot.name}: get_item #${item.number} (${shown.events.length} events)`);
   }
-  const detail = reads.length === 0 ? "no bot has an open item, so get_item and get_worker were not called" : reads.join("; ");
-  console.log(`PASS: get_device_tools lists the three read tools; list_items read ${readable.length} of ${listed.bots.length} bots; ${detail}.`);
+  // get_worker for every running worker, as the UX MCP's DependencyBoard reads
+  // them, and for --worker (a throwaway worker, read through a bot on the same
+  // Orca host). Each answers whether it waits on a human.
+  const waits = [];
+  const readWorker = async (bot, dispatch) => {
+    const state = await deviceTool("get_worker", { bot: bot.bot, dispatch });
+    assert.equal(typeof state.state, "string");
+    assert.ok(["yes", "no", "unknown"].includes(state.waiting_on_human), `get_worker ${dispatch}: ${JSON.stringify(state)}`);
+    waits.push(`${bot.name} ${dispatch} (${state.liveness ?? "?"}, ${state.activity ?? "?"}, waiting_on_human ${state.waiting_on_human})`);
+    return state;
+  };
+  for (const bot of readable) {
+    for (const item of bot.items) {
+      for (const worker of item.workers.filter((entry) => entry.state === "working")) await readWorker(bot, worker.dispatch);
+    }
+  }
+  // The same waits in one call, as the UX MCP's DependencyBoard reads them.
+  const withWaits = await deviceTool("list_items", { worker_waits: true });
+  const inOneCall = withWaits.bots.flatMap((bot) => bot.items.flatMap((item) => item.workers.filter((entry) => entry.state === "working")));
+  for (const entry of inOneCall) assert.ok(["yes", "no", "unknown"].includes(entry.waiting_on_human), `list_items worker_waits: ${JSON.stringify(entry)}`);
+  waits.push(`list_items worker_waits: ${inOneCall.map((entry) => `${entry.dispatch} ${entry.waiting_on_human}`).join(", ") || "no worker is running"}`);
+  if (probe) {
+    const host = listed.bots.find((bot) => bot.bot.toLowerCase() === probe[1].toLowerCase());
+    assert.ok(host, `--worker: no declared bot ${probe[1]}`);
+    await readWorker(host, probe[2]);
+  }
+  const detail = reads.length === 0 ? "no bot has an open item, so get_item was not called" : reads.join("; ");
+  const workers = waits.length === 0 ? "no worker is running" : waits.join("; ");
+  console.log(`PASS: get_device_tools lists the three read tools; list_items read ${readable.length} of ${listed.bots.length} bots; ${detail}; get_worker: ${workers}.`);
 
   if (target === undefined) {
     console.log("STOPPED BEFORE DELIVERY: no dedicated test Bot and test sender were supplied.");
