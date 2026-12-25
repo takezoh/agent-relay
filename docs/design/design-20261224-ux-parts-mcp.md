@@ -137,7 +137,7 @@ UX MCP server added to a host such as Claude.
 | F16 | The relay's MCP routes use Access as the OAuth server: client OAuth with dynamic client registration and one allowed callback URI per client. | `docs/operations/deploy-cloudflare.md` |
 | F17 | The three reference mocks (an MCP App host mock, a UX kit with switchable adapters, a command board) define the AppBridge as `updateModelContext`, `callServerTool(tool, webEndpoint, payload)`, `sendMessage` and `requestDisplayMode`; their ViewSpecs carry `commitTool` and `webEndpoint`; their dependency edges are written by hand; their project lanes show policy, review date and condition, which no source stores as fields. | the artifact HTML each shared mock page frames, whose script defines the adapters and the bridge (read, not reproduced) |
 | F18 | Weave as deployed (read 2026-12-25) is its Item Worker, which supersedes F15's server. On `/mcp` it publishes `open_items`, `list_items`, `list_item_comments`, `list_item_tags`, `list_item_perspectives`, `query_item_perspective`, `get_changes`, `get_item_operation`, `preview_item_change`, `apply_item_change` and `undo_item_change`, and answers "Unknown tool." to any other name. Actions and Projects are both Items (`type`), with `status`, `parent_id` (containment), `project_id` (explicit membership), `due_at`, `defer_until`, `created_at`, `updated_at`; a query's answer adds `is_deferred`. An unfinished Action without `project_id` is in the Inbox. A store holds at most 2,000 Items. The Item store keeps no collaborations: the migration excluded them. `get_changes` reads after an opaque cursor taken from a snapshot. | syntoria-weave `docs/technical/item-mcp-api.md`, `docs/technical/item-data-model.md`, `lib/mcp/item-dispatcher.ts`; the "Unknown tool." answer seen in production |
-| F19 | How the bots record Weave work they handle. While a bot works on an Action it tags it `Waiting/AI`, and removes the tag once the result is back with the owner. A question to the owner is a Needs-you on the bot's own Orca item, and the Action's `## 状況` gets a `- 判断待ち:` line naming that item. The Action's `metadata` (JSON text, returned with every Item by `query_item_perspective`) holds `references`, one `{provider: "orca", bot, item}` per Orca item, where `bot` is the Orca bot id the device lists as the bot's Agent id. The bot's item description holds an `Action: <id>` line, which `list_items` does not return. `orca bot item reassign` moves an open item to another bot and keeps its number, which is unique per computer. Read on the owner's data on 2026-12-25 (read only): of the 14 unfinished Actions with a `判断待ち` line, 6 named an item already canceled. Of the 15 tagged `Waiting/AI`, 6 named in an older `handled_by` a bot that is no longer among the Orca bots. The tags and lines gave the turn the bots' live items show for 11 of the 27 Actions that had either. Joined through `references` to the open items of every bot, all 8 Actions whose item was Needs you landed in the owner lane and none landed in a wrong lane. The one Action whose item had a worker running was missed: `reassign` had moved the item during a bot merge, and the reference kept the old bot. | bot-skills `project-tracking` (`SKILL.md`, `references/triage.md`) and `bot-mode` playbooks `work-on-action`, `apply-owner-answer`; the owner's Weave and the Orca items of every bot, read on 2026-12-25; `orca bot item reassign --help`; `daemon/internal/devices/orca/tools/projection.go` |
+| F19 | How the bots record Weave work they handle. While a bot works on an Action it tags it `Waiting/AI`, and removes the tag once the result is back with the owner. A question to the owner is a Needs-you on the bot's own Orca item, and the Action's `## 状況` gets a `- 判断待ち:` line naming that item. The Action's `metadata` (JSON text, returned with every Item by `query_item_perspective`) holds `references`, one `{provider: "orca", bot, item}` per Orca item, where `bot` is the Orca bot id the device lists as the bot's Agent id. The bot's item description holds an `Action: <id>` line, which `list_items` does not return. `orca bot item reassign` moves an open item to another bot and keeps its number, which is unique per computer. Read on the owner's data on 2026-12-25 (read only): of the 14 unfinished Actions with a `判断待ち` line, 6 named an item already canceled. Of the 15 tagged `Waiting/AI`, 6 named in an older `handled_by` a bot that is no longer among the Orca bots. The tags and lines gave the turn the bots' live items show for 11 of the 27 Actions that had either. Joined through `references` to the open items of every bot, all 8 Actions whose item was Needs you landed in the owner lane and none landed in a wrong lane. The one Action whose item had a worker running was missed: `reassign` had moved the item during a bot merge, and the reference kept the old bot. One more bot named two Actions on its item with `Action:` lines but wrote no `references` in them. | bot-skills `project-tracking` (`SKILL.md`, `references/triage.md`) and `bot-mode` playbooks `work-on-action`, `apply-owner-answer`; the owner's Weave and the Orca items of every bot, read on 2026-12-25; `orca bot item reassign --help`; `daemon/internal/devices/orca/tools/projection.go` |
 
 ### 2.2 Inferences
 
@@ -510,38 +510,42 @@ What is stopped and who must act next.
 interface DependencyBoard extends ViewBase {
   component: "DependencyBoard";
   lanes: { id: "owner" | "external" | "agent" | "nobody"; label: string;
-           entries: (Entry & { waitingOn?: string; since?: string })[] }[];
-  edges: { from: string; to: string; label: string }[];      // entry ids
+           entries: (Entry & { waitingOn?: string; since?: string;
+                               also?: { id: string; label: string }[] })[] }[];  // other records of the row's work
+  edges: { from: string; to: string; label: string }[];      // entry or `also` ids
 }
 ```
 
 | Lane | Orca | Weave |
 |---|---|---|
-| `owner` | Needs you; a running worker whose `waiting_on_human` says it waits on a human (`get_worker`; Orca gives a string, and only `unknown` has been observed) | an unfinished Action whose `references` name an Orca item in this lane: its bot asks the owner (F19) |
-| `external` | Waiting, with `wait.text` as `waitingOn` and `wait.at` as `since` | on-hold Actions not in the owner or agent lane |
-| `agent` | In progress with a running worker | an unfinished Action whose `references` name an Orca item in this lane: a worker of its bot is running (F19) |
-| `nobody` | In progress with no running worker and no change for three days (a starting value) | — |
+| `owner` | Needs you; a running worker whose `waiting_on_human` says it waits on a human (`get_worker`; Orca gives a string, and only `unknown` has been observed) | an unfinished Action whose `references` name an Orca item in this lane, on that item's row: its bot asks the owner (F19) |
+| `external` | Waiting, with `wait.text` as `waitingOn` and `wait.at` as `since` | the same for an item in this lane; and on-hold Actions that name no item with a lane, each on a row of its own |
+| `agent` | In progress with a running worker | the same for an item in this lane: a worker of its bot is running (F19) |
+| `nobody` | In progress with no running worker and no change for three days (a starting value) | the same for an item in this lane |
 
-A Weave Action a bot handles takes the owner or agent lane of an Orca item
-its `references` name. The Item store keeps no collaborations (F18); the
-bots' records take their place (F19). The BFF joins them with the
-`list_items` read the same view makes: for each Action, the Orca items its
-`references` name, by bot id and number, and the first of them in the owner
-lane, else the first in the agent lane. The entry keeps the Action's label and
-takes the item's tone and state, with the bot's name ("Needs you
-(Coordinator)", "Worker running (Developer)"). In the owner lane it also
-carries the item's ref (its question's, when it has one), so a selection and
-"Answer these" reach that question; the button sends each ref once. When the
-view shows Orca's items, the Orca item keeps its own entry; given `projects`
-alone, the view reads Orca only to place Weave's Actions and names its
-source (§6.6). The tags and the `判断待ち` lines are not read: on
-the owner's data they gave the bots' live turn for only 11 of the 27 Actions
-that had either (F19). An Action none of whose references names an item in
-the owner or agent lane (the item is in another lane, closed, on a bot the
-view did not read, or moved by `reassign` without its reference) keeps the
-Weave rule: on hold, it goes to external. bot-skills `project-tracking` has
-the bot that moves an item correct the reference. The external and nobody
-lanes do not take an item's lane.
+A Weave Action a bot handles and the Orca item its `references` name are
+one piece of work, so the board shows them as one row. The Item store keeps
+no collaborations (F18); the bots' records take their place (F19). The BFF
+joins them with the `list_items` read the same view makes: for each Action,
+the Orca items its `references` name, by bot id and number, and the first of
+them with a lane, the owner's lane first, then agent, external and nobody.
+The Action is named on that item's row as `also` (its title and project,
+"Also: …" under the row's label), in whichever lane the item stands. The row
+keeps the item's label, state, tone and ref, so a selection (which carries
+both labels) and "Answer these" reach the item's question. Containment edges
+name the Action's `also` id. Given `projects` alone, the view shows no Orca
+rows: it reads Orca only to place Weave's Actions and names its source
+(§6.6), and each such Action gets a row of its own in its item's lane, with
+the item's state (and the bot's name, "Needs you (Coordinator)"), tone, ref,
+`waitingOn` and `since`; "Answer these" sends a ref two Actions share once.
+The tags and the `判断待ち` lines are not read: on the owner's data they gave
+the bots' live turn for only 11 of the 27 Actions that had either (F19). An
+Action none of whose references names an item with a lane (closed, on a bot
+the view did not read, a failed read, or moved by `reassign` without its
+reference) keeps the Weave rule: on hold, it gets a row of its own in
+external. bot-skills `project-tracking` has a bot that cannot find the item
+under the reference's bot correct `bot` when the item's `reassigned` record
+names that bot.
 
 Edges: Weave parent → child when both are on the board, labelled "part of"
 (D3). The owner lane's button calls `show_decisions` with its refs and swaps
@@ -817,22 +821,38 @@ cases passed:
 - an unreadable Orca makes the approval wait, then one send;
 - a paired server that is down reads as not read.
 
-Weave work in the owner and agent lanes (§5.4), implemented and tested on
-2026-12-25, not deployed. Neither the Waiting tags nor the `判断待ち` lines
-carry the turn reliably on the owner's data (F19). The `references` the bots
-write give the link, and the bots' live items give the turn, so the BFF
-derives the two lanes from them. Weave needs no change: it already keeps the
-link, and a turn copied into Weave would drift as the tags and lines do.
-`show_blockers` now reads Orca also when given `projects` alone, to place
-those Actions, and then shows Orca's source but none of its items. The UX
-MCP's own code ran on the owner's Weave and Orca reads of that day (read only;
-the Orca CLI's answers shaped as `list_items` returns them): it placed the 8
-Actions whose bot asks the owner, each with that question's ref, and missed
-the one Action whose running item had been moved to another bot. With that
-reference corrected in memory, the Action showed in the agent lane. The
-bot-skills `project-tracking` rule now has the bot that moves an item correct
-`bot` in the reference, and a bot that finds the same item under another bot
-correct it too.
+Weave work on DependencyBoard (§5.4), implemented and tested on 2026-12-25,
+not deployed. Neither the Waiting tags nor the `判断待ち` lines carry the
+turn reliably on the owner's data (F19). The `references` the bots write give
+the link, and the bots' live items give the turn, so the BFF derives the
+lanes from them. Weave needs no change: it already keeps the link, and a turn
+copied into Weave would drift as the tags and lines do. `show_blockers` now
+reads Orca also when given `projects` alone, to place those Actions, and then
+shows Orca's source but none of its items.
+
+The first version gave each such Action a row of its own beside its item's
+row, and the owner's review saw the same work twice: 8 Actions in "You"
+repeated the 8 items they name. The board now shows one row per piece of
+work. The UX MCP's own `show_blockers` ran on the owner's Weave and Orca reads
+of that day (read only; the Orca CLI's answers shaped as `list_items`
+returns them), and an independent check built the expected rows from the raw
+reads:
+
+| View | Before | After |
+|---|---|---|
+| Default | 8 Weave rows repeating Orca rows in "You"; 2 Actions whose item is Waiting not shown | "You": 11 Orca rows, 8 naming their Action; "Someone else": 10 Orca rows, 2 naming their Action, and 4 on-hold Actions on rows of their own; "A bot or worker": 8 Orca rows; no duplicate, wrong or missing row |
+| `projects` alone | 2 Actions whose item is Waiting not shown | 8 Action rows in "You" and 6 in "Someone else"; none missing |
+| Orca not read | the 4 on-hold Actions | the same |
+
+Each of the 10 Actions named on an Orca row is also named by that item's own
+description, 8 in an `Action: <id>` line and 2 elsewhere in its text, so none
+sits on a wrong row. Three Actions an
+open item's description names are not on its row: one whose reference keeps
+the bot its item was moved away from (`reassign`), and two whose bot wrote
+the `Action:` lines on its item but no `references` in the Actions. Each item
+still shows once, without the Action's title. bot-skills `project-tracking`
+now has a bot that cannot find an item under the reference's bot correct
+`bot` when the item's `reassigned` record names that bot.
 
 Still open:
 
@@ -840,13 +860,13 @@ Still open:
   Claude.
 - The failure paths against the real Orca and Agent Auth: they need a
   disposable test bot again.
-- Weave work in the owner and agent lanes: deploying the UX MCP change, and
-  merging the bot-skills rule and pulling it on the bots' computers. Until a
-  bot corrects it, the moved item's Action stays out of the agent lane, and
-  its Orca item shows there on its own.
-- Outside that change, and not asked for: whether the external lane and
-  HorizonMatrix's tones should take an item's lane too (§5.2, §5.4), as the
-  original collaborations fed them.
+- Weave work on DependencyBoard: deploying the UX MCP change, and merging the
+  bot-skills rule and pulling it on the bots' computers. Until the bots'
+  records are corrected, the three Actions above are not named on their
+  items' rows.
+- Outside that change, and not asked for: whether HorizonMatrix's tones
+  should take an item's lane too (§5.2), as the original collaborations fed
+  them.
 - The owner lane for a worker waiting on a human (§5.4): Orca reports
   `waiting_on_human` only as `unknown`, so the BFF does not call `get_worker`
   for it, and such a worker stays in the agent lane.
@@ -867,8 +887,8 @@ through the `references` the bots already write, F19).
 | The item stays Needs you after a hand-off (U1, outcome B) | the same question could be decided twice | the device's per-question record closes the card and refuses a second `decide` (§4.2); an answer typed in Orca's own screen stays possible and is outside the record |
 | An approval made just before expiry, inside one poll interval plus the read time (more if reads fail), reads as `expired` | that commit is not sent, while the approval page shows it approved | the owner sees it at the next view or in Orca (Needs you remains) and commits again |
 | An approval page per commit (D1) | one more step than a single tap, in a browser, within 15 minutes | batching in DecisionDeck and BatchTriageList; no need to return to the conversation; D1 is the owner's call |
-| Only work a bot handles joins Weave and Orca (F19) | Actions without an Orca reference are not joined to bot work; on DependencyBoard, when both sources are shown, a Weave Action and its bot's item are two entries | the Action's state names the bot; a link convention for other work is a later change in Weave and the bots |
-| A reference keeps the bot an item was moved away from (F19) | unless another reference names an item in the owner or agent lane, that Action is not placed there (on hold, it stays in external); its Orca item still is, when the view shows Orca's items | bot-skills `project-tracking`: the bot that moves an item corrects the reference; a bot that finds the same item under another bot corrects it too |
+| Only work a bot handles joins Weave and Orca (F19) | Actions without an Orca reference are not joined to bot work | on DependencyBoard a joined Action is named on its item's row, one row per piece of work; a link convention for other work is a later change in Weave and the bots |
+| A bot's record does not name the item that does the work: a reference keeps the bot an item was moved away from, or the Action has no `references` although the item names it (F19) | unless another reference names an item with a lane, the Action is not named on that item's row (on hold, it keeps its own row in external); the item still shows once, when the view shows Orca's items | bot-skills `project-tracking`: a bot that cannot find the item under the reference's bot corrects `bot` from the item's `reassigned` record; writing `references` with an `Action:` line is already its rule |
 | A second copy of the relay's frame encoder in the UX MCP | the two can drift | fixture tests against this repository's `protocol/fixtures`; extract a shared package if a third consumer appears |
 | Host differences (side panel, consent prompts, sizes) | a part may not expand, or may ask before a call | parts work inline; P5 checks the owner's host |
 | The 256 KiB tool result cap | a large bot list is cut | the projection drops descriptions; `truncated` is shown |
