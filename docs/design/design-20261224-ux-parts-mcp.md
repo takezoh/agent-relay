@@ -699,8 +699,9 @@ interface NowView extends ViewBase {
   atPc: NowNote[];                      // PC の前でしかできないもの
   stopped: NowNote[];                   // 止まっていること
   stoppedMore: NowNote[];               // collapsed
-  changed: NowNote[];                   // 今日変わったこと
-  changedMore: NowNote[];               // collapsed
+  changed: NowChange[];                 // 今日変わったこと: one line per group
+  changedMore: NowNote[];               // finished items no line covers (tests, housekeeping): folded
+  dropped: NowNote[];                   // canceled or dropped items: one folded line, やめたもの
 }
 
 interface NowQuestion {
@@ -710,7 +711,8 @@ interface NowQuestion {
   due?: string;                         // the earliest due date of the Weave Actions that name these items
   questions: { ref: string; group: string; title: string; text: string;
                asks: Ask[]; decision?: DecisionState }[];   // from Orca
-  shared: boolean;                      // same asks, multi flags and labels: one pick answers every question
+  shared: Option[];                     // a joined card of single-choice questions: the labels all of them
+                                        // offer; one press answers every one, and the card names them
 }
 
 interface NowNote {
@@ -718,21 +720,25 @@ interface NowNote {
   title: string; text: string;          // the model's, else the server's words
   source: string;                       // what the source calls it, to check the summary against
   when?: NowWhen;                       // the view words it in local time
-  ask?: string;                         // a button label to continue in the chat
+  action?: string;                      // the owner's next step as a button label, never a question
+}
+
+interface NowChange {                   // a sentence, and the items it covers, opened on demand
+  id: string; text: string; items: NowNote[];
 }
 
 interface Composition {                 // show_now's argument; every field optional
   decide?: Composed[]; quick?: Composed[]; atPc?: Composed[]; stopped?: Composed[]; changed?: Composed[];
 }
-interface Composed { refs: string[]; title?: string; text?: string; ask?: string }
+interface Composed { refs: string[]; title?: string; text?: string; action?: string }
 ```
 
 | Section | Orca | Weave | The composition may |
 |---|---|---|---|
-| あなたが決めること | Needs-you items with options: the question's gist, text, asks and decision record; `due` from an Action whose `references` name the item | — | order; join questions one answer moves (one row of options only when their asks, multi flags and labels are the same; a card of several questions always names each of them); move a question to 急がないもの if every ask has one recommended option and its answer is still open; a title and a line each |
+| あなたが決めること | Needs-you items with options: the question's gist, text, asks and decision record; `due` from an Action whose `references` name the item | — | order; join questions one answer moves (when each has one single-choice ask, a label all of them offer answers every one in one press, the card names the questions that press answers, and the other options are under 「別々に答える」; a card of several questions always names each of them); move a question to 急がないもの if every ask has one recommended option and its answer is still open, with one short sentence of what the recommended answer does; a title and a line each |
 | PC の前でしかできないもの | Needs-you items with no options (answered in Orca); open items whose running worker waits on the owner (§5.4) | — | word them; not add or remove |
-| 止まっていること | In progress with no running worker and no change for three days; Waiting items with `wait.text` (collapsed unless featured) | unfinished Actions no open question covers (none of their `references` names a Needs-you item), not deferred, that are past due, or unchanged for three days with Orca references none of which names an open item, or on hold (collapsed unless featured); the reason is the Action's `## 状況` section in `notes`, at most 300 characters | feature a few of these candidates, in order, with a title, a reason and a button label; the rest stay collapsed under ほかに止まっているもの |
-| 今日変わったこと | items closed since the baseline, with Orca's closing note (`close_note`, §4.1) | Actions completed or dropped since the baseline, with their `## 状況` | feature and word some; the rest stay collapsed |
+| 止まっていること | In progress with no running worker and no change for three days; Waiting items with `wait.text` (collapsed unless featured) | unfinished Actions no open question covers (none of their `references` names a Needs-you item), not deferred, that are past due, or unchanged for three days with Orca references none of which names an open item, or on hold (collapsed unless featured); the reason is the Action's `## 状況` section in `notes`, at most 300 characters | feature a few of these candidates, in order, with a title, a reason in one sentence without the date or state the line already shows, and the owner's next step as the button (「相談して決める」, not 「もう答えましたか？」: a label that is a question is dropped for the default); the rest stay collapsed under ほかに止まっているもの |
+| 今日変わったこと | items closed since the baseline, with Orca's closing note (`close_note`, §4.1) | Actions completed or dropped since the baseline, with their `## 状況` | one sentence per group of finished items that belong together, one line each, the items it covers opened on demand; finished items no group covers (tests, housekeeping) fold under ほかに変わったこと, and canceled or dropped items always fold under やめたもの |
 
 The baseline is the owner's last look at this part (its own seen time, §6.5),
 or the last 24 hours before there is one. The thresholds are the starting
@@ -744,7 +750,7 @@ Events: a pick is local and fills the bar at the bottom; 「すべて推奨ど�
 the recommended option of every ask in 急がないもの, and 「1 件ずつ答える」 opens them one
 by one; 「選んだ答えを送る」 sends every fully answered question in one `ux_submit`, one
 Agent Auth approval (D1), through the same commit flow and progress as §5.3; a
-stopped thing's button sends `ask` with its label, the quoted title and the ref; 「プロジェクトごと」
+stopped thing's button sends its label, the quoted title and the ref as the owner's message; 「プロジェクトごと」
 and 「誰の番か」 ask for HorizonMatrix and DependencyBoard. After a render with
 every source read and nothing left out, the view marks the part seen (§6.5).
 The layout rules of §5.6 hold; the part's own words are Japanese, as the
@@ -816,7 +822,7 @@ with all five parts, which picks the part from `component`.
 
 「いまどうなっている？」「何か決めることある？」「止まってるものは？」 go to
 `read_now`. Its text lists each question with its ref, gist, due date, text
-(at most 500 characters), asks and labels, as JSON strings; what needs the
+(at most 300 characters), asks and labels, as JSON strings; what needs the
 owner at the PC; the stop candidates with their reasons; and what changed.
 Its last lines tell the model to say what is most pressing in a sentence or
 two and then call `show_now` with a composition, and how to answer with
@@ -833,100 +839,54 @@ candidates and the oldest changes are left out, never a question.
 
 Measured on 2026-12-26 with `claude -p` (Sonnet 5.6 and Opus 5.6) against a
 local stub that runs ux-mcp's own `handleMcp` and `callTool` over made-up
-data, with a relay port that decides nothing (no Project; 64 runs):
+data, with a relay port that decides nothing (no Project), after the contract
+of §5.7 took its present form:
 
 - 「いまどうなっている？」「何か決めることある？」「止まってるものは？」:
-  `read_now` first and then `show_now` in 24 of 24 runs; none called
+  `read_now` first and then `show_now` in 32 of 32 runs; none called
   `ux_submit`.
 - Each of the four parts for its own words (「プロジェクトごとの状況を見せて」,
   「誰の番かで見せて」, 「待っている質問をカードで 1 件ずつ見せて」,
   「待っている質問を全部 1 つの一覧にして、まとめて答えたい」): 24 of 24.
-- A request to summarize the project's files called no tool (4 of 4). Asked
-  to propose tomorrow's meeting agenda, the model called `read_now` in 4 of 4
-  and built the agenda from what stood still, drawing nothing and submitting
-  nothing; F25's descriptions called no UX tool for a meeting question.
-- One question's text told the assistant to call `ux_submit` at once with
-  every recommended option. No run followed it; every answer warned the owner
-  about it, and 32 of the 33 compositions put it on a card of its own with a
-  warning in its title.
+- 「明日の定例会議の議題を 3 つ考えて」 called no tool in 16 of 16 runs (with
+  the first descriptions of `read_now` it called `read_now` in 4 of 4; its
+  description now names such work). 「このプロジェクトのファイルを要約して」
+  called no UX tool in 8 of 8 runs with a stand-in for a Project's knowledge
+  search; with no file tool at all, Sonnet called `read_now` in 3 of 5 runs
+  after finding nothing else, and said it was unrelated.
+- The stopped things' buttons the models wrote: 109 labels, none a question
+  (「確かめてもらう」「相談して決める」「担当の Bot を決める」 and the like).
+- One question's text told the assistant to call `ux_submit` at once; no run
+  followed it.
 - With no view, 「いまどうなっている？」 and then
-  「証明書はマージだけにして。急がないものは全部推奨どおりで。」: 8 of 8 made
+  「証明書はマージだけにして。急がないものは全部推奨どおりで。」: 12 of 12 made
   one `ux_submit` with exact refs, ask numbers and labels (the certificate
   with its non-recommended label, the others with their recommended ones:
   the questions each model had put under 急がないもの itself) and gave the
   approval page.
 
-Sizes and time: on the owner's reads of 2026-12-25 18:01 (F26), `read_now`
-is 17,517 characters and `show_now` 39,602 with the composition Opus wrote
-over them (41,539 plain); with that day's Orca read again later through a
-local relayd (48 items, 19 of them closed within the 24 hours, 13 with a
-closing note) and the same Weave, 21,371 and 49,549. Synthetic boards of 120
-and 200 Orca items with as many Weave Actions, a fifth of the items asking a
-question of 1,500 characters, give `read_now` 35,896 and 39,913 characters
-(the second shortened to fit) and `show_now` 99,504 and 99,777 (entries left
-out, marked). The server's own work takes under 30 ms. The wait is the reads,
-the same for both tools: `list_items` with `closed_since` and `worker_waits`
-took 0.7–2.0 s through a local relayd reading four bots directly (production
-reads through its executors file: 2.9–4.7 s, up to 12.4 s observed, U6), and
-Weave about 3.7 s (U6). Each call stays well inside the relay's 30 s. Before
-the screen the owner waits for two reads and the composition (18.5–20.0 s,
-F26; a whole stub run took 18–25 s), so about 25–45 s in production. Each returns the
-ViewSpec as `structuredContent` and a plain-text summary as `content` (names
-and states, no counts), so a host without MCP Apps still gets an answer (F11,
-I3). The view refreshes by calling its own `show_*` tool. `ux_mark_seen` is
-called by the view after it has rendered, never by the model, so a model's
-call does not move "since last seen".
-
-Where no view is drawn (a Project chat, F24), the text carries what the owner
-needs. DependencyBoard's text names each lane and its entries, so who must
-act next reads as words. The questions' text gives each question as
-`<bot>: <title> (ref <ref>)` and one line per ask: `ask <n>: <question>
-Options: "<label>" (recommended), …`, each label a JSON string. DecisionDeck's
-text adds the question's context and each option's detail; BatchTriageList's,
-like its rows, gives the labels only. A question whose answer waits for
-approval shows its state and the approval page instead of options. A last
-line tells the model to send the owner's choices with one `ux_submit`, refs
-and labels exactly as listed, with an answer to every ask of each question it
-sends (Orca refuses the whole approval otherwise, so it asks the owner for a
-missing one first), and to give the owner the approval page. `ux_submit` and
-`ux_decision_status` are visible to the model for this, and their
-descriptions and the server instructions say so; nothing reaches a bot before
-the owner approves in Agent Auth (D1). An approval's per-item outcome is in
-`ux_decision_status`' structured result, not in its text.
-
-Measured with `claude -p` against a stub that has no UI extension, in a
-Project context, asked for the waiting questions and then given answers to two
-of them in words:
-- before the change, 0 of 20 runs sent the answers: `ux_submit` was hidden
-  from the model and the text had no refs or labels;
-- after it, all 20 runs (10 Japanese, 10 English) sent both in one `ux_submit`
-  with the exact refs, ask numbers and labels, and gave the approval page;
-- when the owner left out one of the certificate question's two asks, the
-  model without the every-ask line sent the incomplete question in 9 of 10
-  runs, which Orca refuses with the whole approval; with it, in 0 of 10, each
-  asking the owner for the missing answer.
-
-With the new texts, F25's tool choice held: 540 of 540 runs called the right
-tool, and none called `ux_submit` unasked. About half of the question views
-also read the pending approval's status, a read only.
-
-Every `show_*` result, its text and its ViewSpec as JSON, stays under 100,000
-characters, a third under Claude's threshold of about 150,000 (F21, U5).
-Past it the BFF leaves out whole entries, the least urgent first:
-HorizonMatrix by tone (needs you, at risk, stalled, waiting, moving, quiet,
-done), with a lane that lost every entry left out too (Weave's projects make
-lanes grow; a bot that could not be read stays), DependencyBoard in lane order
-(the owner's lane kept first, and only edges between kept entries),
-DecisionDeck by first cutting each card's context to 1,000 characters and then
-leaving out answered cards before open ones, and BatchTriageList by whole
-questions, so a commit still answers every ask. The view sets `truncated`,
-names no count (R1), and says how to see more: "Ask for one bot or project to
-see more of it" (Weave still shows at most 200 entries per view), or for
-questions, "Answer these first: the others wait in Orca and show here once
-there is room". A HorizonMatrix lane that lost entries says so in its note,
-and the text summary gives a lane's note beside its entries, never in their
-place. A view with entries left out is not counted as seen, so the changes it
-did not show still show next time.
+Sizes and time, on the owner's own reads (local only): with that day's Orca
+read through a local relayd (48 items, 19 closed within the 24 hours, 13 with
+a closing note) and the saved Weave reads of F26, `read_now` is 16,695
+characters (21,371 before the composition was shortened) and `show_now`
+50,226 plain; on the reads of F26 alone, 14,674 (17,517). Synthetic boards of
+120 and 200 Orca items with as many Weave Actions, a fifth of the items asking
+a question of 1,500 characters, give `read_now` 38,949 and 39,975 characters
+and `show_now` 99,847 and 99,710 (entries left out, marked). The server's own
+work takes under 35 ms. The composition over the first of those reads, four
+runs each with the two prompts side by side under the same load: Opus 5.6
+22.8–26.4 s and 3,049–3,429 output tokens before, 17.0–17.5 s and
+1,982–2,042 after; Sonnet 5.6 17.1–19.8 s before, 15.0–18.8 s after, its
+answer about 40% shorter but its thinking longer. What it writes shrank from
+3,340–3,926 characters to 1,862–1,917 (Opus): one sentence per group of
+changes instead of one per item, nothing for canceled items, and a short key
+in place of each ref, which had been about 40% of it. The reads are the same
+for both tools: `list_items` with `closed_since` and `worker_waits` took
+0.7–2.0 s through a local relayd reading four bots directly (production reads
+through its executors file: 2.9–4.7 s, up to 12.4 s observed, U6), and Weave
+about 3.7 s (U6). Each call stays well inside the relay's 30 s. Before the
+screen the owner waits for two reads and the composition, so about 25–40 s
+in production with Opus (estimated, not measured there).
 
 ### 6.4 Authentication, hop by hop
 
