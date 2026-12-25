@@ -113,6 +113,8 @@ may call them.
 | `get_worker` | `bot`, `dispatch` |
 | `decide` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask), or `approval_id` |
 
+A `list_items` (and `get_item`) item carries `close_note`, Orca's closing note, when a closed item has one.
+
 `get_worker` reads `orca orchestration worker-show --json --full` and returns
 `state`, `stage`, `liveness`, `activity` (the worker agent's status as Orca
 records it: `working`, `blocked`, `waiting` or `done`) and `waiting_on_human`:

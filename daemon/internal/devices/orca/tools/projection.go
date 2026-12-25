@@ -75,6 +75,7 @@ type ItemView struct {
 	CreatedAt   *string       `json:"created_at"`
 	UpdatedAt   *string       `json:"updated_at"`
 	ClosedAt    *string       `json:"closed_at"`
+	CloseNote   string        `json:"close_note,omitempty"`
 	Version     int           `json:"version"`
 	LastEventID string        `json:"last_event_id"`
 }
@@ -170,6 +171,7 @@ func ProjectItem(item orca.Item) ItemView {
 		CreatedAt:   formatMillis(item.CreatedAt),
 		UpdatedAt:   formatMillis(item.UpdatedAt),
 		ClosedAt:    formatMillis(item.ClosedAt),
+		CloseNote:   item.CloseNote,
 		Version:     item.Version,
 		LastEventID: item.LastEventID,
 	}

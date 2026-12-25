@@ -125,6 +125,25 @@ func TestProjectItemFromOrcaJSON(t *testing.T) {
 	}
 }
 
+func TestProjectItemCloseNote(t *testing.T) {
+	var closed orca.Item
+	closedJSON := `{"number":5,"title":"Done","status":"closed","closeNote":"Shipped in #7","version":2,"closedAt":1798100000000}`
+	if err := json.Unmarshal([]byte(closedJSON), &closed); err != nil {
+		t.Fatalf("decode closed item: %v", err)
+	}
+	if got := decodeMap(t, ProjectItem(closed))["close_note"]; got != "Shipped in #7" {
+		t.Fatalf("close_note = %v, want %q", got, "Shipped in #7")
+	}
+
+	var nullNote orca.Item
+	if err := json.Unmarshal([]byte(needsYouItemJSON), &nullNote); err != nil {
+		t.Fatalf("decode item with null closeNote: %v", err)
+	}
+	if _, has := decodeMap(t, ProjectItem(nullNote))["close_note"]; has {
+		t.Fatal("close_note must be absent when Orca returned null")
+	}
+}
+
 func TestProjectItemDeduplicatesPRsInLinkOrder(t *testing.T) {
 	item := orca.Item{
 		Number: 1,
