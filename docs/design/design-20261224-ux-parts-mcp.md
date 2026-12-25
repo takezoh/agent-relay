@@ -4,9 +4,10 @@ Status (2026-12-25): the owner took the recommendations of §0.2. P1 (the Orca
 device's read tools, §4.1) and P2 (`decide`, §4.2) are merged and running on
 the Orca computer; P0 gave outcome B; P3 (the UX MCP, in its own repository)
 is deployed, and the owner confirmed in production that the views render and
-that batch answering reaches the bots. Seen time and P4 (Weave) are
-implemented in the UX MCP repository and wait for review, the owner's Access
-and Weave steps, and deployment. What is still open is listed in §6.8.
+that batch answering reaches the bots. Seen time and P4 (Weave) are deployed
+too, and the views show Weave's lanes. Weave as deployed is its Item Worker
+(F18): §5.2, §5.4 and §6.6 follow it, not the earlier server F15 describes.
+What is still open is listed in §6.8.
 
 Scope, in the order the request lists it: (a) the tools the relay's Orca device
 adds, (b) the ViewSpec schemas of four generic UX parts and the AppBridge they
@@ -128,9 +129,10 @@ UX MCP server added to a host such as Claude.
 | F12 | Claude: an MCP App needs a remote server added as a custom connector; on the web and Desktop a view is inline, in the side panel (reported as `fullscreen`) or full screen; on mobile an inline card renders full width; Claude acts on a `ui/message` only with the user's agreement; a view's `callServerTool` to its own server runs without a prompt to the user; a tool marked as a global entry point lets people open the app from the Artifacts page and pin it. In custom connectors the side panel, entry points, app tools (tools a view registers for Claude to call, which this plan does not use) and embedded websites are not available in every organization; inline rendering carries no such condition. | claude.com/docs `connectors/building/mcp-apps/` getting-started ("Organization access"), design-guidelines, display-modes, send-messages, app-tools, entry-points |
 | F13 | Client matrix (community-maintained, revision of 2026-12-21): MCP Apps in Claude (web), Claude Desktop, VS Code GitHub Copilot, Microsoft 365 Copilot, Goose, ChatGPT, Cursor, Glean; Kiro partial; Claude Code not. | modelcontextprotocol `docs/extensions/client-matrix.mdx` |
 | F14 | Transport. 2025-11-25: the server MUST answer a request with `text/event-stream` or `application/json` and the client MUST accept both; a session id is optional. 2026-07-28: no sessions and no `initialize`; capabilities travel in each request's `_meta`; `server/discover`; a legacy client's `GET` gets 405; a modern client that gets a 400 without a modern error falls back to `initialize`. | modelcontextprotocol `docs/specification/2025-11-25/basic/transports.mdx`, `2026-07-28/changelog.mdx`, `2026-07-28/basic/transports/streamable-http.mdx` |
-| F15 | Weave: Remote MCP and HTTP API behind Access, separate MCP and browser audiences, owner email required; MCP callers are one shared AI actor; it serves 2026-07-28 and the 2025 revisions on one endpoint. Reads: `list_actions`, `query_actions`, `list_perspectives`, `query_perspective`, `get_changes`, `list_recent_changes`, `list_collaborations`, `list_assigned_collaborations`. Actions have lifecycle `active/on-hold/completed/dropped`, `due_at`, `defer_until`, `project_id`, `parent_id`; projects have name, description and parent. "There is no … dependencies table … Action relationships are parent-child containment only." Collaborations carry `next_actor` (`user` or `external`) and the reason `waiting_on_you`; acceptance "is not … proof of human approval". | syntoria-weave `ARCHITECTURE.md`, `docs/technical/mcp-api.md`, `docs/technical/data-model.md`, `docs/technical/access-deployment.md` |
+| F15 | Weave as first read, superseded by F18 for its tools and data: Remote MCP and HTTP API behind Access, separate MCP and browser audiences, owner email required; MCP callers are one shared AI actor; it serves 2026-07-28 and the 2025 revisions on one endpoint. Reads: `list_actions`, `query_actions`, `list_perspectives`, `query_perspective`, `get_changes`, `list_recent_changes`, `list_collaborations`, `list_assigned_collaborations`. Actions have lifecycle `active/on-hold/completed/dropped`, `due_at`, `defer_until`, `project_id`, `parent_id`; projects have name, description and parent. "There is no … dependencies table … Action relationships are parent-child containment only." Collaborations carry `next_actor` (`user` or `external`) and the reason `waiting_on_you`; acceptance "is not … proof of human approval". | syntoria-weave `ARCHITECTURE.md`, `docs/technical/mcp-api.md`, `docs/technical/data-model.md`, `docs/technical/access-deployment.md` |
 | F16 | The relay's MCP routes use Access as the OAuth server: client OAuth with dynamic client registration and one allowed callback URI per client. | `docs/operations/deploy-cloudflare.md` |
 | F17 | The three reference mocks (an MCP App host mock, a UX kit with switchable adapters, a command board) define the AppBridge as `updateModelContext`, `callServerTool(tool, webEndpoint, payload)`, `sendMessage` and `requestDisplayMode`; their ViewSpecs carry `commitTool` and `webEndpoint`; their dependency edges are written by hand; their project lanes show policy, review date and condition, which no source stores as fields. | the artifact HTML each shared mock page frames, whose script defines the adapters and the bridge (read, not reproduced) |
+| F18 | Weave as deployed (read 2026-12-25) is its Item Worker, which supersedes F15's server. On `/mcp` it publishes `open_items`, `list_items`, `list_item_comments`, `list_item_tags`, `list_item_perspectives`, `query_item_perspective`, `get_changes`, `get_item_operation`, `preview_item_change`, `apply_item_change` and `undo_item_change`, and answers "Unknown tool." to any other name. Actions and Projects are both Items (`type`), with `status`, `parent_id` (containment), `project_id` (explicit membership), `due_at`, `defer_until`, `created_at`, `updated_at`; a query's answer adds `is_deferred`. An unfinished Action without `project_id` is in the Inbox. A store holds at most 2,000 Items. The Item store keeps no collaborations: the migration excluded them. `get_changes` reads after an opaque cursor taken from a snapshot. | syntoria-weave `docs/technical/item-mcp-api.md`, `docs/technical/item-data-model.md`, `lib/mcp/item-dispatcher.ts`; the "Unknown tool." answer seen in production |
 
 ### 2.2 Inferences
 
@@ -149,9 +151,9 @@ UX MCP server added to a host such as Claude.
 | U3 | `worker-show` for a worker on a paired server. Still open: P1's harness read workers on this computer only. | one `get_worker` through the relay on a running worker of a bot on a paired server. |
 | U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. Partly open: the board renders inline in Claude, and the commit tools work from it. | the UX MCP logs the requested and negotiated revision on each `initialize` (`mcp_initialize`, once seen time is deployed); visibility, side panel and entry points need the owner's look in Claude. |
 | U5 | Size limits hosts put on a UI resource or a tool result. Partly settled: the 271 KiB board renders in Claude; the limit itself is unknown. | only if the board grows much. |
-| U6 | Latency of a per-request relay socket through Access from a Worker; Weave read latency. Partly measured: on 2026-12-25 the slow `POST /mcp` requests in the Worker's logs (6 of 23, presumably the tool calls) took 0.8 to 3.7 s, median 3.3 s, which the logs cannot split between the upgrade, the router and the Orca CLI. | the per-phase lines (`relay_call`, `weave_read`) the UX MCP logs once P4 is deployed. |
+| U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. | more samples only if the views feel slow |
 | U7 | Whether Claude Projects, or the client behind the relay's `/duet/mcp`, render MCP Apps. | P5, if the owner uses them. |
-| U8 | Whether Weave's Access OAuth server accepts the Worker as a client (registration with the BFF's callback, PKCE). Weave's own local consumer does this as a public client. Still open; the UX MCP implements it the way that consumer does. | the owner's first `/weave/connect`. |
+| U8 | Settled: the owner's first `/weave/connect` on 2026-12-25 completed. Weave's Access OAuth server took the BFF's registration with its callback, PKCE and the code exchange, and the reads use that token. | — |
 
 ## 3. Architecture
 
@@ -446,10 +448,10 @@ interface HorizonMatrix extends ViewBase {
 
 | Element | From Weave | From Orca |
 |---|---|---|
-| Lanes | projects with unfinished actions (note: first line of the description) | one lane per bot with open items |
+| Lanes | the Item an unfinished Action names in `project_id`, and the Inbox for Actions without one (note: first line of the description) | one lane per bot with open items |
 | Horizons | Past due, Now, Next 7 days, Next 30 days, Later, No date, from `due_at` and `defer_until` | open items go to Now and planned items to No date: items have no dates (F8) |
-| Tone | past due → `risk`; on-hold → `waiting`; a collaboration waiting on the owner → `decide`; a running run → `moving` | Needs you → `decide`; Waiting → `waiting` with `wait.text` as the state; In progress with a running worker → `moving`, without one → `stalled`; done → `done` |
-| Change | `list_recent_changes` after `since`, at most 50 per page; Weave keeps 30 days of operations, never fewer than the latest 100 nor more than 5000 | `created_at`, `updated_at`, `closed_at` after `since` (`list_items` with `closed_since`) |
+| Tone | past due → `risk`; on-hold → `waiting`; otherwise `quiet` (the Item store has no collaborations, F18) | Needs you → `decide`; Waiting → `waiting` with `wait.text` as the state; In progress with a running worker → `moving`, without one → `stalled`; done → `done` |
+| Change | the Items' `created_at` and `updated_at` after `since`, from one read of every Item (F18) | `created_at`, `updated_at`, `closed_at` after `since` (`list_items` with `closed_since`) |
 
 `since` is the time the owner last saw this view (§6.5). Events: a lane or an
 entry tap → `select`; open → `open(href)`; "ask about this" → `ask`; expand →
@@ -510,9 +512,9 @@ interface DependencyBoard extends ViewBase {
 
 | Lane | Orca | Weave |
 |---|---|---|
-| `owner` | Needs you; a running worker whose `waiting_on_human` says it waits on a human (`get_worker`; Orca gives a string, and only `unknown` has been observed) | collaborations waiting on the owner (`next_actor: user`) |
-| `external` | Waiting, with `wait.text` as `waitingOn` and `wait.at` as `since` | on-hold actions; collaborations with `next_actor: external` |
-| `agent` | In progress with a running worker | collaborations with a running run |
+| `owner` | Needs you; a running worker whose `waiting_on_human` says it waits on a human (`get_worker`; Orca gives a string, and only `unknown` has been observed) | — (no collaborations, F18) |
+| `external` | Waiting, with `wait.text` as `waitingOn` and `wait.at` as `since` | on-hold Actions |
+| `agent` | In progress with a running worker | — (no collaborations, F18) |
 | `nobody` | In progress with no running worker and no change for three days (a starting value) | — |
 
 Edges: Weave parent → child when both are on the board, labelled "part of"
@@ -650,9 +652,9 @@ opened per request (I2), so no alarm keeps anything alive.
 
 | Call | Relay (`call_device_tool` to the Orca device) | Weave |
 |---|---|---|
-| `show_status` | `list_items` with `closed_since` = seen time | `list_actions`, `list_recent_changes`, `list_collaborations` |
+| `show_status` | `list_items` with `closed_since` = seen time | `query_item_perspective` with a temporary query: the unfinished Items, or every Item once there is a seen time |
 | `show_decisions`, `show_triage` | `list_items` with `statuses: ["needs_you"]` | — |
-| `show_blockers` | `list_items`; `get_worker` for each running worker | `list_actions`, `list_collaborations` |
+| `show_blockers` | `list_items`; `get_worker` for each running worker | `query_item_perspective`, the unfinished Items |
 | `ux_submit`, `ux_decision_status` | `decide` | — |
 
 A relay call is: open `/device/ws`, send `hello` (Agent `ux`), wait for
@@ -742,17 +744,20 @@ application. P5, first part: the owner confirmed in production that the views
 render in Claude and that answering several questions in one approval reaches
 the bots (DecisionDeck and BatchTriageList commit → Agent Auth → hand-off).
 
-Seen time ("change since last view", §5.2, §6.5) and P4 are implemented in the
-UX MCP repository and wait for review and deployment:
+Seen time ("change since last view", §5.2, §6.5) and P4 are deployed. The
+owner connected Weave once, and on 2026-12-25 the views showed Weave's lanes:
 
 - `UxState` (one SQLite Durable Object) keeps one seen time per part,
   written by the app-only `ux_mark_seen` after a view rendered with every
   source read, and moved forward only. `show_status` passes it as Orca's
   `closed_since` and marks entries new, updated or closed.
-- Weave: `show_status` and `show_blockers` read `list_actions`, whose
-  answer holds the collaborations at the same revision, so the BFF does not
-  call `list_collaborations` as §6.6 lists. `show_status` also reads
-  `list_recent_changes` back to the seen time (at most four pages of 50).
+- Weave: `show_status` and `show_blockers` call `query_item_perspective`
+  once (§6.6). The first version called `list_actions` and
+  `list_recent_changes`, from F15's server, which the deployed Item Worker
+  does not publish (F18). The owner saw "Unknown tool.", and the read was
+  rewritten for Items. The tests had passed because their fixtures came from
+  that earlier server's source and their fake Weave answered any name; they
+  now use the Item Worker's published tool list.
   Lanes, horizons, tones and DependencyBoard lanes follow §5.2 and §5.4;
   entries show no dates, because an instant printed in UTC can name the wrong
   day. Both tools take `projects`; given `bots` or `projects` alone, only
@@ -771,12 +776,10 @@ UX MCP repository and wait for review and deployment:
 
 Still open:
 
-- The owner steps for P4: a human Access application for the BFF's
-  `/weave/*`; the BFF's callback in the dynamic client registration's
-  allowed URIs of Weave's MCP Access application; the sealing secret;
-  deployment (it adds the Durable Object); one `/weave/connect`. Then U8 and
-  P4's live read are settled.
-- U3, U4 (visibility, side panel, entry points), U6 (the split), U7 (§2.3).
+- U3, U4 (visibility, side panel, entry points), U7 (§2.3).
+- Weave adds nothing to DependencyBoard's owner and agent lanes while its
+  Item store keeps no collaborations (F18). Showing such work again needs a
+  Weave change, which this plan does not make (§6.9).
 - The owner lane for a worker waiting on a human (§5.4): Orca reports
   `waiting_on_human` only as `unknown`, so the BFF does not call `get_worker`
   for it, and such a worker stays in the agent lane.
