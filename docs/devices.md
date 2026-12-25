@@ -127,7 +127,10 @@ records it: `working`, `blocked`, `waiting` or `done`) and `waiting_on_human`:
 
 The concise `worker-show` is not used: it prints a background task or a stalled
 model in place of the agent's status, and its `waitingOnHuman` is `unknown` for
-every chat worker, because Orca's wait probe does not run for them.
+every chat worker, because Orca's wait probe does not run for them. A bot on
+this computer may run a worker on a paired server; this computer then keeps
+only a summary of it (no projection, the server's name), and the device reads
+the worker again with `--environment <server>`, except with an executors file.
 
 `decide` makes an answer to a Needs-you question the owner's before any bot
 gets it:

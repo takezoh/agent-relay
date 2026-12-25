@@ -124,6 +124,9 @@ type Worker struct {
 	AgentState string
 	// Wait is observation.agentWait.
 	Wait AgentWait
+	// Server names the paired server a worker runs on when this record is only
+	// Orca's summary of it (no projection): its state is read there.
+	Server string
 }
 
 // AgentWait is Orca's wait probe (observation.agentWait). Orca's own notes:
@@ -157,6 +160,9 @@ type workerRecord struct {
 	Observation *struct {
 		AgentWait json.RawMessage `json:"agentWait"`
 	} `json:"observation"`
+	Server *struct {
+		Name string `json:"name"`
+	} `json:"server"`
 }
 
 // ParseWorker reads a full worker-show result.
@@ -172,6 +178,8 @@ func ParseWorker(raw json.RawMessage) (Worker, error) {
 	if record.Projection != nil {
 		worker.Liveness = record.Projection.Liveness.Verdict
 		worker.AgentState = record.Projection.Stage.Activity
+	} else if record.Server != nil {
+		worker.Server = record.Server.Name
 	}
 	if record.Observation != nil && len(record.Observation.AgentWait) > 0 {
 		worker.Wait.Looked = true
@@ -240,9 +248,23 @@ func (c *OrcaCliAdapter) ItemShow(ctx context.Context, bot Bot, number int, afte
 }
 
 // WorkerShow runs `orca orchestration worker-show --dispatch <id> --json --full`.
+// A bot on this computer may run a worker on a paired server; this computer
+// then keeps only a summary of it, and the worker is read again on that server.
 func (c *OrcaCliAdapter) WorkerShow(ctx context.Context, bot Bot, dispatch string) (Worker, error) {
+	worker, err := c.workerShow(ctx, dispatch, c.environmentArgs(bot))
+	if err != nil || worker.Server == "" || c.DirectOnly || strings.TrimSpace(bot.Host) != "" {
+		return worker, err
+	}
+	there, err := c.workerShow(ctx, dispatch, []string{"--environment", worker.Server})
+	if err != nil {
+		return worker, nil
+	}
+	return there, nil
+}
+
+func (c *OrcaCliAdapter) workerShow(ctx context.Context, dispatch string, environment []string) (Worker, error) {
 	args := []string{"orchestration", "worker-show", "--dispatch", dispatch}
-	args = append(args, c.environmentArgs(bot)...)
+	args = append(args, environment...)
 	args = append(args, "--json", "--full")
 	raw, err := c.readResult(ctx, "orchestration worker-show", args)
 	if err != nil {

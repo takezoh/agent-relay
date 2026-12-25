@@ -140,7 +140,7 @@ UX MCP server added to a host such as Claude.
 | F19 | Whether a worker waits on a person. Orca's concise `waitingOnHuman` is `unknown` whenever its record has no `observation.agentWait` (Orca's wait probe did not run), and the probe does not run for chat workers: each running bot worker whose full record was read on 2026-12-25 (four on this computer, two on the paired server) is a Claude chat worker with no `agentWait`. The full record (`worker-show --json --full`) carries the agent's status as `projection.stage.activity`, one of Orca's agent states `working`, `blocked`, `waiting`, `done`; the concise `activity` prints a background task or a stalled model in its place. Orca's own rule for "needs a person" is that state: its bot sidebar marks an agent `blocked` or `waiting` as needing you (`botLineAgentNeedsYou`), and `orca agent list` notes "blocked and waiting both mean the agent needs a person". Produced on a throwaway Claude chat worker: at a permission prompt (`Bash(docker *)` asks every time) it read `blocked`, Orca sent its coordinator an escalation with `stopReason: needs-input` and an open approval, and `orca agent show` read `blocked`; after the prompt was denied it read `done` with `attention: ["input"]` while it waited on its coordinator's answer to an `orchestration ask`. The worker refused AskUserQuestion twice, citing Orca's worker rule, so a worker's wait on a person is in practice a permission prompt. Through relayd and a local router (`scripts/relay-orca-e2e.mjs --worker`), that worker read `blocked`, `waiting_on_human yes`, and nine running bot workers read `working`, `no`. `--full` takes the same time as the concise read (0.12 s here, 0.15–0.2 s on the paired server). | the Orca 1.4.321 CLI bundle (`worker-agent-views.js`, `shared/bots/bot-sidebar-workspaces.js`, `shared/agent-status/contracts/agent-status-types.js`), `orca orchestration worker-show --help`, `orca agent list --help`; read-only runs and one throwaway worker on the Orca computer, stopped afterwards |
 | F20 | Host limits and layout. Claude (web and Desktop): "When a tool result exceeds approximately 150,000 characters and Claude's code execution sandbox is active, Claude writes the result to the sandbox filesystem … Your app receives a pointer to the stored file rather than the structured content it needs, so it never hydrates"; Claude Code's limit is 25,000 tokens (`MAX_MCP_OUTPUT_TOKENS`). Mobile: Claude renders apps in a native WebView; inline cards render full width; "Make every tap target at least 44pt, and adapt content to narrower viewports without horizontal scrolling"; design "from 320px up to fullscreen"; apply `hostContext.safeAreaInsets`; on touch devices "The host also caps inline height and clips content that exceeds it"; the side panel resizes down to about 320px and reads as `fullscreen`. A resource with `prefersBorder: false` renders borderless, where the safe area is "essential". No published page says whether MCP Apps render in a Project; connectors there are available in private projects. | claude.com/docs `connectors/building/mcp-apps/` troubleshooting ("App doesn't render when tool results are large"), design-guidelines ("Mobile guidelines", "Safe areas"); support.claude.com "Use connectors" (read 2026-12-25) |
 | F21 | ChatGPT implements the MCP Apps standard (`_meta.ui.resourceUri`, `ui/notifications/tool-result`, `tools/call`, `ui/message`, `ui/update-model-context`) and says to use it for new apps. `structuredContent` is "concise data the model can inspect"; the model "reads them verbatim"; `_meta` is hidden from the model. Its pages document opening a link only through its own `window.openai.openExternal` with `redirect_domains`, not `ui/open-link`. A custom MCP server is added at chatgpt.com/plugins → "Add custom MCP server"; OAuth through DCR or CIMD, with the redirect URI `https://chatgpt.com/connector/oauth/{callback_id}` (or `https://chatgpt.com/connector_platform_oauth_redirect`) to allow. Display modes inline, fullscreen, pip; inline cards "expand their height … up to the height of the mobile display area", with no nested scrolling. `_meta.ui.domain` is required only for submitting a plugin. | developers.openai.com/apps-sdk `mcp-apps-in-chatgpt`, `build/mcp-server` ("Return useful results without UI"), `reference`, `build/auth` ("Redirect URL"), `deploy/testing`, `concepts/ui-guidelines` (read 2026-12-25) |
-| F22 | VS Code has MCP Apps since its January 2026 release ("the first major AI code editor with full MCP Apps support"). goose Desktop renders MCP Apps in chat or in its own windows, marked experimental. The relay's `/duet/mcp` client is a claude.ai chat with Duet as a custom connector, woken by a scheduled task over its API trigger: a claude.ai chat renders MCP Apps as Claude does (F12, F20), and a scheduled task runs as Claude Code, which does not (F13, F20). | code.visualstudio.com `blogs/2026/01/26/mcp-apps-support`; goose-docs.ai `docs/guides/interactive-chat/mcp-ui`; agent-relay `docs/operations/duet-fire.md` (branch `duet-fire-delivery`) |
+| F22 | VS Code has MCP Apps since its January 2026 release ("the first major AI code editor with full MCP Apps support"). Its editor renders a view inline only (not fullscreen or pip); `ui/message` fills the chat input without sending, and context updates appear as attachments. goose Desktop renders MCP Apps in chat or in its own windows, marked experimental. The relay's `/duet/mcp` client is a claude.ai chat with Duet as a custom connector, woken by a scheduled task over its API trigger: a claude.ai chat renders MCP Apps as Claude does (F12, F20), and a scheduled task runs as Claude Code, which does not (F13, F20). | code.visualstudio.com `blogs/2026/01/26/mcp-apps-support`, `api/extension-guides/ai/mcp` ("VS Code behavior and limitations"); goose-docs.ai `docs/guides/interactive-chat/mcp-ui`; agent-relay `docs/operations/duet-fire.md` (branch `duet-fire-delivery`) |
 
 ### 2.2 Inferences
 
@@ -210,7 +210,7 @@ on a paired server is read with `--environment <server>`.
 |---|---|---|---|---|
 | `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`; default all four); `closed_since?` (ISO time: also items closed, done or canceled, at or after it); `limit?` (1–100 per bot and per status group, default 50) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …] --limit <n> --json`, one per bot (a second one with `--status done,canceled` when `closed_since` is set), four bots at a time | none |
 | `get_item` | `bot`, `item`, `after_event?` | the item with its description, `events[]` (at most 50, oldest first) and `events_truncated`, cut to the same 240 KiB as `list_items` (events first, the description only if it alone does not fit: `description_truncated`); an item another bot owns is `not_found` | `bot item show <n> [--after <event>] [--environment <server>] --json` | none |
-| `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness` as Orca's strings; `activity`, the agent's status (`working`, `blocked`, `waiting`, `done`); `waiting_on_human`: `yes` when Orca's wait probe found a prompt or the live agent is `blocked` or `waiting` (Orca's own rule, F19), `no` when the live agent is `working` or `done` or the worker exited, otherwise `unknown` | `orchestration worker-show --dispatch <id> [--environment <server>] --json --full` | none |
+| `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness` as Orca's strings; `activity`, the agent's status (`working`, `blocked`, `waiting`, `done`); `waiting_on_human`: `yes` when Orca's wait probe found a prompt or the live agent is `blocked` or `waiting` (Orca's own rule, F19), `no` when the live agent is `working` or `done` or the worker exited, otherwise `unknown` | `orchestration worker-show --dispatch <id> [--environment <server>] --json --full`, read again with `--environment <server>` when this computer holds only a summary of a worker on the paired server (no projection) | none |
 | `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `approval_id` | with `decisions`: `approval_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `approval_id`: the stored record, `status` (`pending`, `sending`, `completed`, `denied`, `expired`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | with `decisions`: one `bot item list --status needs-you` per bot involved, then Agent Auth create. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type <send-type> --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item, with the daemon's `--send-type` (`question`, as for notifications; P0 tested `question`, and Orca refuses `handoff` from a worker) | none during the call; after approval the executor sends one mail per item |
 
 An item in `list_items` (synthetic values):
@@ -530,10 +530,14 @@ Edges: Weave parent → child when both are on the board, labelled "part of"
 the part to DecisionDeck: a bulk action that writes nothing.
 
 The BFF reads `get_worker` for each running worker of an open item that is not
-Needs you, once per dispatch: at most 16, four at a time (the device runs four
-calls at once), each with a 10 s timeout. A worker past the cap, or one whose
-read fails or answers anything but `yes` or `no`, is unknown, never "does not
-wait".
+Needs you, once per dispatch and every one of them, four at a time (the device
+runs four calls at once). It starts reads for 6 s, each with a 4 s timeout. A
+worker not read in that time, or one whose read fails or answers anything but
+`yes` or `no`, is unknown, never "does not wait", and its item's state says
+"not known whether its worker waits for you", in whichever lane the item is.
+A bot on the Orca computer may run its worker on the paired server; Orca there
+holds the worker's state and this computer only a summary, so the device reads
+it again on that server.
 
 ### 5.5 BatchTriageList
 
@@ -591,8 +595,10 @@ Layout, from the host context and the width (F20, F21):
 - `safeAreaInsets` become the root's padding, and on a touch or mobile host
   every control is at least 44px tall.
 - Every part offers Expand where the host's `availableDisplayModes` includes
-  `fullscreen` (or names none): on mobile an inline view is clipped at the
-  host's height cap, and full screen shows the rest.
+  `fullscreen`, and none where the host names no modes, as Claude's own
+  example reads it (VS Code offers only inline, F22): on mobile an inline view
+  is clipped at the host's height cap, and full screen shows the rest. A mode
+  or host context change draws nothing again, so the owner's picks stay.
 - No text names a host ("Ask about this"). The approval page's address is
   shown as text beside its button, for a host that does not open links from a
   view (F21).
@@ -663,14 +669,19 @@ Every `show_*` result, its text and its ViewSpec as JSON, stays under 100,000
 characters, a third under Claude's threshold of about 150,000 (F20, U5).
 Past it the BFF leaves out whole entries, the least urgent first:
 HorizonMatrix by tone (needs you, at risk, stalled, waiting, moving, quiet,
-done), DependencyBoard in lane order (the owner's lane kept first, and only
-edges between kept entries), DecisionDeck by first cutting each card's context
-to 1,000 characters and then leaving out answered cards before open ones, and
-BatchTriageList by whole questions, so a commit still answers every ask. The
-view sets `truncated`, names no count (R1), and says how to see the rest: "Ask
-for one bot or project to see all of its entries", or for questions, "Answer
-these first: the others wait in Orca and show here once there is room". A
-HorizonMatrix lane that lost entries says so in its note.
+done), with a lane that lost every entry left out too (Weave's projects make
+lanes grow; a bot that could not be read stays), DependencyBoard in lane order
+(the owner's lane kept first, and only edges between kept entries),
+DecisionDeck by first cutting each card's context to 1,000 characters and then
+leaving out answered cards before open ones, and BatchTriageList by whole
+questions, so a commit still answers every ask. The view sets `truncated`,
+names no count (R1), and says how to see more: "Ask for one bot or project to
+see more of it" (Weave still shows at most 200 entries per view), or for
+questions, "Answer these first: the others wait in Orca and show here once
+there is room". A HorizonMatrix lane that lost entries says so in its note,
+and the text summary gives a lane's note beside its entries, never in their
+place. A view with entries left out is not counted as seen, so the changes it
+did not show still show next time.
 
 ### 6.4 Authentication, hop by hop
 
@@ -848,17 +859,24 @@ Also on 2026-12-25, implemented and tested, not deployed:
   Orca's full worker record and answers `waiting_on_human` by Orca's own rule
   (F19); `show_blockers` reads it for each running worker. Through the real
   relayd, a local router and the real Orca CLI (read only), `show_blockers`
-  read every bot, called `get_worker` for the eight running workers in 0.14 to
-  0.26 s each, and finished in 0.96 s; all eight were `no`, so the
-  board showed them as running, and a throwaway worker held at a permission
-  prompt read `yes` (F19). That worker is linked to no item, so the owner lane
-  itself was checked with the device's answer in tests, not on a real item.
+  read every bot, called `get_worker` for the seven running workers in 0.19 to
+  0.38 s each, and finished in 1.3 s; all seven were `no`, one of them a local
+  bot's worker on the paired server, read there, so the board showed them as
+  running. A throwaway worker held at a permission prompt read `yes` (F19).
+  That worker is linked to no item, so the owner lane itself was checked with
+  the device's answer in tests, not on a real item.
 - The size budget (§6.3, U5), with the measurements in U5.
 - Narrow widths and other hosts (§5.6, §6.1). In headless Chrome through the
   SDK's own host, at 320, 375, 430 and 768px, every part had no sideways
   overflow and no control beyond the right edge; on a mobile, touch host with a
   34px bottom inset, every control was at least 44px tall and the inset was
   applied; a host that offers only inline showed no Expand.
+- An independent review (Codex) found seven faults in the first version, all
+  fixed: picks were lost on Expand, a Waiting item hid an unread worker, a cap
+  of 16 worker reads left later waits unreachable, many Weave projects kept
+  HorizonMatrix past the budget, a truncated view moved the seen time, the text
+  put a lane note in place of its entries, and the ChatGPT check could not reach
+  the approval page as written.
 
 Deploying them is the owner's step, relayd first: until relayd is updated, the
 UX MCP reads `unknown` for every worker and says so on the board.
@@ -872,22 +890,27 @@ Still open:
 - Weave adds nothing to DependencyBoard's owner and agent lanes while its
   Item store keeps no collaborations (F18). Showing such work again needs a
   Weave change, which this plan does not make (§6.9).
-- Checks only the owner can make, on a real device, after the deploy above:
-  1. Claude on a phone (iOS or Android app): ask for "Who must act next" and
-     "Questions waiting on you". The card fits the screen width without
-     sideways scrolling and its buttons are easy to tap; Expand opens full
-     screen, where the last card and Commit are reachable above the composer
-     (F20, U5).
-  2. A Claude Project (<https://claude.ai/projects>, a private project) with
-     the UX connector on: ask for "Where things stand". The board renders, or
-     only text comes back (U7).
-  3. The next time a bot's worker shows Allow/Deny in Orca: "Who must act
-     next" lists its item under You (§5.4).
-  4. Only if the owner uses ChatGPT: add ChatGPT's redirect URI to the UX MCP's
-     Access application, add the server at <https://chatgpt.com/plugins> →
-     "Add custom MCP server", and ask for "Who must act next". The board
-     renders, and "Open the approval page" opens, or its address can be copied
-     (F21).
+- Checks only the owner can make, on a real device, after the deploy above
+  (none of them answers a bot unless the owner presses Commit and approves):
+  1. Claude on a phone (the app from <https://claude.com/download>), in a chat
+     with the UX connector on: ask for "Questions waiting on you". The cards fit
+     the screen width without sideways scrolling and the buttons are easy to
+     tap. Pick one answer, tap Expand: the pick is still there, and the last
+     card and Commit are reachable above the composer (F20, U5).
+  2. A Claude Project: open <https://claude.ai/projects> (signed in), a private
+     project, turn the UX connector on in a chat there, and ask for "Where
+     things stand". The board renders, or only text comes back (U7).
+  3. The next time a bot's worker shows Allow/Deny in Orca: ask for "Who must
+     act next"; its item is under You (§5.4).
+  4. Only if the owner uses ChatGPT, following
+     <https://developers.openai.com/plugins/deploy/connect-chatgpt>: add the
+     redirect URI ChatGPT shows to the UX MCP's Access application
+     (`allowed_uris`); at <https://chatgpt.com/plugins> choose the plus button,
+     "Add custom MCP server", `https://<ux-host>/mcp`, sign in, "Create as a
+     plugin" and install it; in a new conversation type `@`, choose it, and ask
+     for "Questions waiting on you". The board renders. Only when the owner
+     commits a real answer there: "Open the approval page" opens it, or the
+     address under it can be copied into a browser (F21).
 
 ### 6.9 Not in this plan
 

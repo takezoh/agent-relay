@@ -204,3 +204,46 @@ func TestParseWorkerAgentWait(t *testing.T) {
 		t.Fatal("an agentWait that is not an object must be an error")
 	}
 }
+
+// A bot on this computer whose worker runs on a paired server: this computer
+// keeps only Orca's summary (no projection, the server's name, as read on
+// 2026-12-25), and the worker is read again there.
+func TestWorkerShowReadsASummarizedWorkerOnItsServer(t *testing.T) {
+	summary := `{"ok":true,"result":{"dispatch":{"id":"ctx_0000000000a1","status":"dispatched"},"worker":{"dispatchId":"ctx_0000000000a1","state":"ready","stage":"server_record"},"projection":null,"observation":{"status":"unverifiable","exactWorker":false},"server":{"name":"orca.sbx","reachable":true}}}`
+	full := `{"ok":true,"result":{"dispatch":{"id":"ctx_0000000000a1"},"worker":{"dispatchId":"ctx_0000000000a1","state":"ready","stage":"input_accepted"},"projection":{"liveness":{"verdict":"live"},"stage":{"activity":"blocked"}},"observation":{"status":"live"}}}`
+	local := Bot{ID: "00000000-0000-4000-8000-000000000001", Name: "Example Bot"}
+	cases := []struct {
+		name   string
+		bot    Bot
+		direct bool
+		remote string
+		want   Worker
+		calls  int
+	}{
+		{"read there", local, false, full, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "input_accepted", Liveness: "live", AgentState: "blocked"}, 2},
+		{"there unreadable: the summary", local, false, `{"ok":false,"error":{"code":"unreachable","message":"down"}}`, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "server_record", Server: "orca.sbx"}, 2},
+		{"executor mode never names a server", local, true, full, Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "server_record", Server: "orca.sbx"}, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			runner := &fakeRunner{onRun: func(_ context.Context, call call) (Result, error) {
+				if strings.Contains(strings.Join(call.args, " "), "--environment orca.sbx") {
+					return jsonResult(c.remote), nil
+				}
+				return jsonResult(summary), nil
+			}}
+			cli := newTestCLI(runner)
+			cli.DirectOnly = c.direct
+			worker, err := cli.WorkerShow(context.Background(), c.bot, "ctx_0000000000a1")
+			if err != nil || worker != c.want || len(runner.calls) != c.calls {
+				t.Fatalf("worker = %+v, %v after %d calls; want %+v after %d", worker, err, len(runner.calls), c.want, c.calls)
+			}
+			if c.calls == 2 {
+				want := []string{"orchestration", "worker-show", "--dispatch", "ctx_0000000000a1", "--environment", "orca.sbx", "--json", "--full"}
+				if strings.Join(runner.calls[1].args, "\x00") != strings.Join(want, "\x00") {
+					t.Fatalf("second read = %q", runner.calls[1].args)
+				}
+			}
+		})
+	}
+}
