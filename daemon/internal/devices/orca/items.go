@@ -255,12 +255,15 @@ func (c *OrcaCliAdapter) ItemShow(ctx context.Context, bot Bot, number int, afte
 // WorkerShow runs `orca orchestration worker-show --dispatch <id> --json --full`.
 // A bot on this computer may run a worker on a paired server; this computer
 // then keeps only a summary of it, and the worker is read again on that server.
+// That holds for an executor too (DirectOnly): DirectOnly is about the bots it
+// holds, and the worker is not held by its Orca, so the only way to it from
+// there is that Orca's pairing (`--environment <server>`).
 func (c *OrcaCliAdapter) WorkerShow(ctx context.Context, bot Bot, dispatch string) (Worker, error) {
 	if !cliValue.MatchString(dispatch) {
 		return Worker{}, fmt.Errorf("orca orchestration worker-show: dispatch %q is not a dispatch id", dispatch)
 	}
 	worker, err := c.workerShow(ctx, dispatch, c.environmentArgs(bot))
-	if err != nil || worker.Server == "" || !cliValue.MatchString(worker.Server) || c.DirectOnly || strings.TrimSpace(bot.Host) != "" {
+	if err != nil || worker.Server == "" || !cliValue.MatchString(worker.Server) || strings.TrimSpace(bot.Host) != "" {
 		return worker, err
 	}
 	there, err := c.workerShow(ctx, dispatch, []string{"--environment", worker.Server})

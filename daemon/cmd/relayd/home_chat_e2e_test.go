@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +114,53 @@ func TestAResentMessageIsReplayedNotDeliveredTwice(t *testing.T) {
 
 	if len(o.Sent()) != 1 || o.Replays() < 1 {
 		t.Fatalf("sent = %+v, replays = %d", o.Sent(), o.Replays())
+	}
+}
+
+// A bot's worker that runs on the paired server, read through the daemon
+// without executors and as production runs it, with an executors file (every
+// executor DirectOnly): this computer's Orca keeps only a summary of the
+// worker, so both read it again on the server, and get_worker and list_items
+// with worker_waits say it waits on a human.
+func TestAWorkerOnThePairedServerIsReadWithAndWithoutExecutors(t *testing.T) {
+	for _, executor := range []string{"local", "sbx"} {
+		t.Run(executor, func(t *testing.T) {
+			o := fake.NewOrca("")
+			o.SetItems("Developer", []orca.Item{{Number: 7, Title: "Fix", Status: "in_progress",
+				Links: []orca.ItemLink{{Kind: "dispatch", Ref: "ctx_0000000000c1", State: "working"}}}})
+			o.SetWorker("ctx_0000000000c1", orca.Worker{DispatchID: "ctx_0000000000c1", State: "ready", Stage: "input_accepted",
+				Liveness: "live", AgentState: "blocked", Server: "orca.sbx"})
+			vm := &fake.SbxVM{Name: "orca", OrcaBin: "/home/agent/.orca/cli/bin/orca", Orca: o}
+			setup := localExecutor(o)
+			if executor == "sbx" {
+				setup = sbxExecutor(t, vm)
+			}
+			d := startWith(t, o, setup)
+
+			d.router.ToolCall("tc_worker", "get_worker", "ws:test/"+fake.DeveloperBotID,
+				map[string]any{"bot": fake.DeveloperBotID, "dispatch": "ctx_0000000000c1"}, 5000)
+			d.router.ToolCall("tc_list", "list_items", "ws:test/"+fake.DeveloperBotID,
+				map[string]any{"bots": []string{fake.DeveloperBotID}, "worker_waits": true}, 5000)
+			if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.ToolResults()) == 2 }) {
+				t.Fatal("the device did not answer both tool calls")
+			}
+			answers := map[string]map[string]any{}
+			for _, result := range d.router.ToolResults() {
+				var call struct {
+					StructuredContent map[string]any `json:"structuredContent"`
+				}
+				if err := json.Unmarshal(result.Result, &call); err != nil || !result.OK {
+					t.Fatalf("tool_result = %+v (%v)", result, err)
+				}
+				answers[result.CallID] = call.StructuredContent
+			}
+			if got := answers["tc_worker"]; got["liveness"] != "live" || got["activity"] != "blocked" || got["waiting_on_human"] != "yes" {
+				t.Fatalf("get_worker = %v", got)
+			}
+			raw, _ := json.Marshal(answers["tc_list"])
+			if !strings.Contains(string(raw), `"dispatch":"ctx_0000000000c1"`) || !strings.Contains(string(raw), `"waiting_on_human":"yes"`) {
+				t.Fatalf("list_items with worker_waits = %s", raw)
+			}
+		})
 	}
 }

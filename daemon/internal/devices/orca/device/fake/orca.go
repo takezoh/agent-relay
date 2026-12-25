@@ -567,6 +567,17 @@ func (o *Orca) workerShow(args []string) orca.Result {
 	if !ok {
 		return orca.Result{Stdout: errorJSON("not_found", "No worker "+dispatch)}
 	}
+	// A worker set with Server runs on that paired server: this Orca keeps only
+	// its summary, and `--environment <server>` reads the worker there.
+	if worker.Server != "" && flagValue(args, "--environment") != worker.Server {
+		return okJSON(map[string]any{
+			"dispatch":    map[string]any{"id": worker.DispatchID},
+			"worker":      map[string]any{"dispatchId": worker.DispatchID, "state": worker.State, "stage": "server_record"},
+			"projection":  nil,
+			"observation": map[string]any{"status": "unverifiable", "exactWorker": false},
+			"server":      map[string]any{"name": worker.Server, "reachable": true},
+		})
+	}
 	return okJSON(fullWorkerRecord(worker))
 }
 

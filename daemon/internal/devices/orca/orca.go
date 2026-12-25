@@ -382,8 +382,10 @@ type OrcaCliAdapter struct {
 	// says, otherwise from a one-time retry hinted by the send error.
 	OrcaOn string
 	// DirectOnly says the bots this adapter sends to are held by the Orca it runs
-	// against. The adapter then never adds `--on` and never looks up a server:
-	// the fleet has already chosen the executor that holds the bot directly.
+	// against. The adapter then never adds `--on` or `--environment` for a bot
+	// and never looks up a server: the fleet has already chosen the executor that
+	// holds the bot directly. A worker of such a bot that runs on a paired
+	// server is still read there (WorkerShow): that Orca holds only its summary.
 	DirectOnly bool
 	// SanitizeEnvironment detaches CLI calls from the inherited Orca session.
 	SanitizeEnvironment bool

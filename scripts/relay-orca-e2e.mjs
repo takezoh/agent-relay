@@ -17,7 +17,7 @@ const testBotName = "Agent Relay E2E";
 const { values: options } = parseArgs({
   options: {
     orca: { type: "string", default: "orca" }, "test-bot": { type: "string" }, sender: { type: "string" },
-    worker: { type: "string" },
+    worker: { type: "string" }, "orca-targets": { type: "string" },
   },
 });
 const target = options["test-bot"]?.toLowerCase();
@@ -158,6 +158,8 @@ try {
   start("relayd", daemon, ["run", "--url", remote.replace("http:", "ws:") + "/device/ws",
     "--state-dir", join(state, "daemon"), "--mcp-addr", `127.0.0.1:${mcpPort}`,
     "--orca", options.orca, "--device-name", "relay-orca-e2e", "--register-tools=false",
+    // The executors file production uses, so reads go through the same executors.
+    ...(options["orca-targets"] ? ["--orca-targets", options["orca-targets"]] : []),
     ...(target ? ["--orca-from", options.sender, "--sanitize-orca-env"] : [])], {
     env: { ...env, AGENT_RELAY_CLIENT_ID: runID, AGENT_RELAY_CLIENT_SECRET: secret },
   });
