@@ -175,6 +175,10 @@ func ParseGetItem(raw json.RawMessage) (GetItemArgs, error) {
 	return args, nil
 }
 
+// ValidDispatch says whether a dispatch id has the shape get_worker accepts,
+// so no other value reaches the Orca CLI as one.
+func ValidDispatch(dispatch string) bool { return safeID.MatchString(dispatch) }
+
 // ParseGetWorker validates get_worker arguments.
 func ParseGetWorker(raw json.RawMessage) (GetWorkerArgs, error) {
 	props, err := objectProps(raw, ToolGetWorker, "bot", "dispatch")

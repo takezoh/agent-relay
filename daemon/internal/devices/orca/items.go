@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+// cliValue is the shape a dispatch id or a server name read from Orca must have
+// before it goes back to the Orca CLI as an argument: never a flag.
+var cliValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // Item is one Orca bot item as `orca bot item list/show --json` returns it.
 // Unknown fields are ignored by the decoder.
@@ -251,8 +256,11 @@ func (c *OrcaCliAdapter) ItemShow(ctx context.Context, bot Bot, number int, afte
 // A bot on this computer may run a worker on a paired server; this computer
 // then keeps only a summary of it, and the worker is read again on that server.
 func (c *OrcaCliAdapter) WorkerShow(ctx context.Context, bot Bot, dispatch string) (Worker, error) {
+	if !cliValue.MatchString(dispatch) {
+		return Worker{}, fmt.Errorf("orca orchestration worker-show: dispatch %q is not a dispatch id", dispatch)
+	}
 	worker, err := c.workerShow(ctx, dispatch, c.environmentArgs(bot))
-	if err != nil || worker.Server == "" || c.DirectOnly || strings.TrimSpace(bot.Host) != "" {
+	if err != nil || worker.Server == "" || !cliValue.MatchString(worker.Server) || c.DirectOnly || strings.TrimSpace(bot.Host) != "" {
 		return worker, err
 	}
 	there, err := c.workerShow(ctx, dispatch, []string{"--environment", worker.Server})

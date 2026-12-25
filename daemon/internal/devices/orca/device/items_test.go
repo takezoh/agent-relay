@@ -584,3 +584,55 @@ func (f *fakeItems) workerCalls() []workerCall {
 	defer f.mu.Unlock()
 	return append([]workerCall(nil), f.workers...)
 }
+
+// worker_waits reads only dispatch ids get_worker accepts, and every read
+// ends workerWaitMargin before the call's deadline, so the answer leaves in
+// time even when Orca hangs.
+func TestListItemsWorkerWaitsStaysInsideTheCall(t *testing.T) {
+	items := &fakeItems{}
+	items.list = func(_ context.Context, _ orca.Bot, _ []string, _ int) (orca.ItemPage, error) {
+		return orca.ItemPage{Items: []orca.Item{{Number: 1, Title: "A", Status: "in_progress", Links: []orca.ItemLink{
+			{Kind: "dispatch", Ref: "--environment=elsewhere", State: "working"},
+			{Kind: "dispatch", Ref: "ctx_hangs", State: "working"},
+		}}}}, nil
+	}
+	var deadlines []time.Time
+	var mu sync.Mutex
+	items.worker = func(ctx context.Context, _ orca.Bot, _ string) (orca.Worker, error) {
+		deadline, _ := ctx.Deadline()
+		mu.Lock()
+		deadlines = append(deadlines, deadline)
+		mu.Unlock()
+		<-ctx.Done()
+		return orca.Worker{}, ctx.Err()
+	}
+	d := newItemsDevice(t, items, orca.Bot{ID: itemsBotA, Name: "Developer"})
+	callDeadline := time.Now().Add(workerWaitMargin + 500*time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), callDeadline)
+	defer cancel()
+	result := d.ToolCall(ctx, callFrame("tc_1", "list_items", `{"worker_waits":true}`))
+	answered := time.Now()
+	_, got := decodeStructured[struct {
+		Bots []struct {
+			Items []struct {
+				Workers []tools.WorkerView `json:"workers"`
+			} `json:"items"`
+		} `json:"bots"`
+	}](t, result)
+	waits := []string{}
+	for _, worker := range got.Bots[0].Items[0].Workers {
+		waits = append(waits, worker.Dispatch+"="+worker.WaitingOnHuman)
+	}
+	if fmt.Sprint(waits) != "[--environment=elsewhere=unknown ctx_hangs=unknown]" {
+		t.Fatalf("waits = %v", waits)
+	}
+	if calls := items.workerCalls(); len(calls) != 1 || calls[0].dispatch != "ctx_hangs" {
+		t.Fatalf("worker reads = %+v, want only ctx_hangs", calls)
+	}
+	if len(deadlines) != 1 || deadlines[0].After(callDeadline.Add(-workerWaitMargin)) {
+		t.Fatalf("read deadline %v, want at most %v", deadlines, callDeadline.Add(-workerWaitMargin))
+	}
+	if answered.After(callDeadline) {
+		t.Fatalf("answered %v after the call's deadline", answered.Sub(callDeadline))
+	}
+}

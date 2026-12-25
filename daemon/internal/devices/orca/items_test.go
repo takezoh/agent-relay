@@ -247,3 +247,17 @@ func TestWorkerShowReadsASummarizedWorkerOnItsServer(t *testing.T) {
 		})
 	}
 }
+
+// Nothing that could read as a flag goes to the CLI: a dispatch id, or a
+// server name taken from Orca's own record.
+func TestWorkerShowRefusesValuesThatAreNotIDs(t *testing.T) {
+	runner := &fakeRunner{result: jsonResult(`{"ok":true,"result":{"worker":{"state":"ready"},"projection":null,"server":{"name":"--pairing-code=x"}}}`)}
+	cli := newTestCLI(runner)
+	if _, err := cli.WorkerShow(context.Background(), Bot{Name: "Example Bot"}, "--environment=x"); err == nil || len(runner.calls) != 0 {
+		t.Fatalf("a flag-like dispatch: err=%v after %d calls", err, len(runner.calls))
+	}
+	worker, err := cli.WorkerShow(context.Background(), Bot{Name: "Example Bot"}, "ctx_0000000000a1")
+	if err != nil || len(runner.calls) != 1 || worker.Server != "--pairing-code=x" {
+		t.Fatalf("a flag-like server name must not be read again: %+v, %v after %d calls", worker, err, len(runner.calls))
+	}
+}
