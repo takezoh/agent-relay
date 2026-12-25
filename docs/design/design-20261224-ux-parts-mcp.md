@@ -565,7 +565,8 @@ costs about 0.5 s before the call (U6), and the call's own timeout bounds the
 reads. A worker the device could not read in time, or whose answer is anything
 but `yes` or `no`, is unknown, never "does not wait", and its item's state
 says "not known whether its worker waits for you", in whichever lane the item
-is.
+is. A Weave Action a bot handles is placed by the same read, so it follows
+its item into the owner's lane when the item's worker waits on the owner.
 A bot on the Orca computer may run its worker on the paired server; Orca there
 holds the worker's state and this computer only a summary, so the device reads
 it again on that server.
