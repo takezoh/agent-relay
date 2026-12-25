@@ -710,7 +710,7 @@ interface NowQuestion {
   due?: string;                         // the earliest due date of the Weave Actions that name these items
   questions: { ref: string; group: string; title: string; text: string;
                asks: Ask[]; decision?: DecisionState }[];   // from Orca
-  shared: boolean;                      // same asks and labels: one pick answers every question
+  shared: boolean;                      // same asks, multi flags and labels: one pick answers every question
 }
 
 interface NowNote {
@@ -729,7 +729,7 @@ interface Composed { refs: string[]; title?: string; text?: string; ask?: string
 
 | Section | Orca | Weave | The composition may |
 |---|---|---|---|
-| あなたが決めること | Needs-you items with options: the question's gist, text, asks and decision record; `due` from an Action whose `references` name the item | — | order; join questions one answer moves (one row of options when their asks and labels are the same); move a question to 急がないもの if every ask has one recommended option and its answer is still open; a title and a line each |
+| あなたが決めること | Needs-you items with options: the question's gist, text, asks and decision record; `due` from an Action whose `references` name the item | — | order; join questions one answer moves (one row of options only when their asks, multi flags and labels are the same; a card of several questions always names each of them); move a question to 急がないもの if every ask has one recommended option and its answer is still open; a title and a line each |
 | PC の前でしかできないもの | Needs-you items with no options (answered in Orca); open items whose running worker waits on the owner (§5.4) | — | word them; not add or remove |
 | 止まっていること | In progress with no running worker and no change for three days; Waiting items with `wait.text` (collapsed unless featured) | unfinished Actions no open question covers (none of their `references` names a Needs-you item), not deferred, that are past due, or unchanged for three days with Orca references none of which names an open item, or on hold (collapsed unless featured); the reason is the Action's `## 状況` section in `notes`, at most 300 characters | feature a few of these candidates, in order, with a title, a reason and a button label; the rest stay collapsed under ほかに止まっているもの |
 | 今日変わったこと | items closed since the baseline, with Orca's closing note (`close_note`, §4.1) | Actions completed or dropped since the baseline, with their `## 状況` | feature and word some; the rest stay collapsed |
@@ -744,7 +744,7 @@ Events: a pick is local and fills the bar at the bottom; 「すべて推奨ど�
 the recommended option of every ask in 急がないもの, and 「1 件ずつ答える」 opens them one
 by one; 「選んだ答えを送る」 sends every fully answered question in one `ux_submit`, one
 Agent Auth approval (D1), through the same commit flow and progress as §5.3; a
-stopped thing's button sends `ask` with its title and the label; 「プロジェクトごと」
+stopped thing's button sends `ask` with its label, the quoted title and the ref; 「プロジェクトごと」
 and 「誰の番か」 ask for HorizonMatrix and DependencyBoard. After a render with
 every source read and nothing left out, the view marks the part seen (§6.5).
 The layout rules of §5.6 hold; the part's own words are Japanese, as the
@@ -857,13 +857,13 @@ data, with a relay port that decides nothing (no Project; 64 runs):
   approval page.
 
 Sizes and time: on the owner's reads of 2026-12-25 18:01 (F26), `read_now`
-is 17,517 characters and `show_now` 39,071 with the composition Opus wrote
-over them (41,020 plain); with that day's Orca read again later through a
+is 17,517 characters and `show_now` 39,602 with the composition Opus wrote
+over them (41,539 plain); with that day's Orca read again later through a
 local relayd (48 items, 19 of them closed within the 24 hours, 13 with a
-closing note) and the same Weave, 21,371 and 48,847. Synthetic boards of 120
+closing note) and the same Weave, 21,371 and 49,549. Synthetic boards of 120
 and 200 Orca items with as many Weave Actions, a fifth of the items asking a
 question of 1,500 characters, give `read_now` 35,896 and 39,913 characters
-(the second shortened to fit) and `show_now` 99,612 and 99,877 (entries left
+(the second shortened to fit) and `show_now` 99,504 and 99,777 (entries left
 out, marked). The server's own work takes under 30 ms. The wait is the reads,
 the same for both tools: `list_items` with `closed_since` and `worker_waits`
 took 0.7–2.0 s through a local relayd reading four bots directly (production
@@ -1209,7 +1209,11 @@ with a made-up dataset shaped like the mock's: the order, the cards with
 their own text on demand, 急がないもの with its one tap and one by one, the
 PC group, the stopped blocks with their buttons, the check list of changes,
 the bar that gathers the picks, and one `ux_submit` with the spec's refs and
-labels. Read only against this computer's Orca through a local relayd, the
+labels. An automated security review of the pushed branch found three
+ways bot text could reach the owner or the model unmarked, all fixed: a card
+could join questions with the same labels but different asks, `show_now`'s
+text carried bot text unquoted, and a stopped thing's button sent its title
+as the owner's words (it now sends its label, the quoted title and the ref). Read only against this computer's Orca through a local relayd, the
 change read 19 items closed within 24 hours, 13 with their note.
 With that read and the saved Weave reads of F26, Opus 5.6's composition drew
 the owner's own screen locally in 24.6 s: the two questions one sign-in
@@ -1229,11 +1233,6 @@ Still open:
   and answer one question from it. Not yet seen in a real host: the place of
   the model's sentence above the screen, the time to the screen, and how the
   host shows the second tool call.
-- NowView, two faults left after the second review round: a composed
-  `changed` entry with several refs repeats its text on each of their lines
-  (one line per entry, as `stopped` does, fixes it), and when a source could
-  not be read, 止まっていること and 今日変わったこと say so only when they are
-  empty; the notice at the top names the source either way (R4).
 - U4's rest (§2.3): whether Claude on the web hides `ux_mark_seen` from the
   model, and whether Expand opens the side panel; nothing depends on either.
 - Weave work on DependencyBoard: the bot-skills `project-tracking` rule is
