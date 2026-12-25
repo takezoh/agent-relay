@@ -913,8 +913,9 @@ Also on 2026-12-25, implemented and tested, not deployed:
   place of its entries, and the ChatGPT check could not reach the approval page
   as written.
 
-Deploying them is the owner's step, relayd first: until relayd is updated, the
-UX MCP reads `unknown` for every worker and says so on the board.
+Deploying them is the owner's step, relayd first: a relayd from before
+`worker_waits` refuses that argument, and "Who must act next" then shows Orca
+as not read (R4) until relayd is updated.
 
 Weave work on DependencyBoard (§5.4), implemented and tested on 2026-12-25,
 not deployed. Neither the Waiting tags nor the `判断待ち` lines carry the
