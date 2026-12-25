@@ -934,7 +934,8 @@ cases passed:
 
 The same day against the real Orca and Agent Auth: a question replaced before
 the owner approved ended `stale`, and nothing was sent; a denied approval ended
-`denied`, and nothing was sent. Expiry is still open (below).
+`denied`, and nothing was sent; an approval left unapproved past its expiry
+ended `expired` with no results, and no answer reached the item.
 
 Also on 2026-12-25, implemented and tested, then deployed the same day:
 
@@ -1032,8 +1033,6 @@ afterwards.
 
 Still open:
 
-- Expiry against the real Orca and Agent Auth: an approval left to expire;
-  its result is read after 22:19 JST on 2026-12-25.
 - U4's rest (§2.3): whether Claude on the web hides `ux_mark_seen` from the
   model, and whether Expand opens the side panel; nothing depends on either.
 - Weave work on DependencyBoard: the bot-skills `project-tracking` rule is
