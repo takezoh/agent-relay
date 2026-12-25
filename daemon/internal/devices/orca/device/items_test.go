@@ -636,3 +636,41 @@ func TestListItemsWorkerWaitsStaysInsideTheCall(t *testing.T) {
 		t.Fatalf("answered %v after the call's deadline", answered.Sub(callDeadline))
 	}
 }
+
+// A bot's workers are read as soon as its items are in, while a slower bot is
+// still being listed: production lists a sandbox VM's bots through `sbx exec`,
+// most of a second per call. Before, every worker waited for the last list.
+func TestListItemsWorkerWaitsOverlapTheOtherBotsLists(t *testing.T) {
+	items := &fakeItems{}
+	items.list = func(_ context.Context, bot orca.Bot, _ []string, _ int) (orca.ItemPage, error) {
+		if bot.ID == itemsBotA {
+			time.Sleep(20 * time.Millisecond)
+			return orca.ItemPage{Items: []orca.Item{{Number: 1, Title: "A", Status: "in_progress",
+				Links: []orca.ItemLink{{Kind: "dispatch", Ref: "ctx_fast", State: "working"}}}}}, nil
+		}
+		time.Sleep(300 * time.Millisecond)
+		return orca.ItemPage{}, nil
+	}
+	items.worker = func(_ context.Context, _ orca.Bot, dispatch string) (orca.Worker, error) {
+		time.Sleep(200 * time.Millisecond)
+		return orca.Worker{DispatchID: dispatch, Liveness: "live", AgentState: "blocked"}, nil
+	}
+	d := newItemsDevice(t, items, orca.Bot{ID: itemsBotA, Name: "Developer"}, orca.Bot{ID: itemsBotB, Name: "Coordinator"})
+	started := time.Now()
+	result := d.ToolCall(context.Background(), callFrame("tc_1", "list_items", `{"worker_waits":true}`))
+	took := time.Since(started)
+	_, got := decodeStructured[struct {
+		Bots []struct {
+			Items []struct {
+				Workers []tools.WorkerView `json:"workers"`
+			} `json:"items"`
+		} `json:"bots"`
+	}](t, result)
+	if wait := got.Bots[0].Items[0].Workers[0].WaitingOnHuman; wait != "yes" {
+		t.Fatalf("waiting_on_human = %q", wait)
+	}
+	// Overlapped: about max(20+200, 300) ms. One after the other: 300+200 ms.
+	if took >= 450*time.Millisecond {
+		t.Fatalf("list_items with worker_waits took %v: the worker read did not overlap the slower bot's list", took)
+	}
+}
