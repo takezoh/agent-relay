@@ -688,7 +688,7 @@ sources, and every ref is checked:
   nothing reaches a bot before the owner approves it in Agent Auth (D1).
 
 ```ts
-interface NowWhen { kind: "past_due" | "due" | "unmoved" | "waiting" | "done" | "dropped"; at: string }
+interface NowWhen { kind: "past_due" | "unmoved" | "waiting" | "done" | "dropped"; at: string }
 
 interface NowView extends ViewBase {
   component: "NowView";
@@ -737,7 +737,7 @@ interface Composed { refs: string[]; title?: string; text?: string; action?: str
 |---|---|---|---|
 | あなたが決めること | Needs-you items with options: the question's gist, text, asks and decision record; `due` from an Action whose `references` name the item | — | order; join questions one answer moves (when each has one single-choice ask, a label all of them offer answers every one in one press, the card names the questions that press answers, and the other options are under 「別々に答える」; a card of several questions always names each of them); move a question to 急がないもの if every ask has one recommended option and its answer is still open, with one short sentence of what the recommended answer does; a title and a line each |
 | PC の前でしかできないもの | Needs-you items with no options (answered in Orca); open items whose running worker waits on the owner (§5.4) | — | word them; not add or remove |
-| 止まっていること | In progress with no running worker and no change for three days; Waiting items with `wait.text` (collapsed unless featured) | unfinished Actions no open question covers (none of their `references` names a Needs-you item), not deferred, that are past due, or unchanged for three days with Orca references none of which names an open item, or on hold (collapsed unless featured); the reason is the Action's `## 状況` section in `notes`, at most 300 characters | feature a few of these candidates, in order, with a title, a reason in one sentence without the date or state the line already shows, and the owner's next step as the button (「相談して決める」, not 「もう答えましたか？」: a label that is a question is dropped for the default); the rest stay collapsed under ほかに止まっているもの |
+| 止まっていること | In progress with no running worker and no change for three days; Waiting items with `wait.text` (collapsed unless featured) | unfinished Actions no open question covers (none of their `references` names a Needs-you item), not deferred, that are past due, or unchanged for three days with Orca references none of which names an open item, or on hold (collapsed unless featured); the reason is the Action's `## 状況` section in `notes`, at most 300 characters | feature a few of these candidates, in order, with a title, a reason in one sentence without the date or state the line already shows, and the owner's next step as the button (「相談して決める」, not 「もう答えましたか？」: a label that is a question is dropped for the default); an entry features its first candidate, and any other it names keeps its own line, date and reason; the rest stay collapsed under ほかに止まっているもの |
 | 今日変わったこと | items closed since the baseline, with Orca's closing note (`close_note`, §4.1) | Actions completed or dropped since the baseline, with their `## 状況` | one sentence per group of finished items that belong together, one line each, the items it covers opened on demand; finished items no group covers (tests, housekeeping) fold under ほかに変わったこと, and canceled or dropped items always fold under やめたもの |
 
 The baseline is the owner's last look at this part (its own seen time, §6.5),
@@ -749,10 +749,14 @@ handled it and none of its items is still open.
 Events: a pick is local and fills the bar at the bottom; 「すべて推奨どおりにする」 picks
 the recommended option of every ask in 急がないもの, and 「1 件ずつ答える」 opens them one
 by one; 「選んだ答えを送る」 sends every fully answered question in one `ux_submit`, one
-Agent Auth approval (D1), through the same commit flow and progress as §5.3; a
+Agent Auth approval (D1), through the same commit flow and progress as §5.3, and
+the bar says before sending that a question answered in part will not be sent
+and which ask it is missing; a
 stopped thing's button sends its label, the quoted title and the ref as the owner's message; 「プロジェクトごと」
 and 「誰の番か」 ask for HorizonMatrix and DependencyBoard. After a render with
-every source read and nothing left out, the view marks the part seen (§6.5).
+every source read and nothing left out, by the size budget or by a source
+that cut its list (a bot's items truncated), the view marks the part seen
+(§6.5).
 The layout rules of §5.6 hold; the part's own words are Japanese, as the
 mock's.
 
@@ -832,10 +836,11 @@ no copy, §6.5), checks every ref of the composition, and returns NowView with
 a text that carries the same refs, asks and labels, and names the refs it
 could not place. The four parts open when the owner asks for them by what
 they show: by bot or project and horizon, who must act next, the questions
-as cards, or every question as one list. `read_now` stays under 40,000
+as cards, or every question as one list. `read_now` aims to stay under 40,000
 characters, because Claude Code hands a model at most 25,000 tokens of a tool
 result (F21): past it, question texts get shorter, then the collapsed stop
-candidates and the oldest changes are left out, never a question.
+candidates and the oldest changes are left out. A question is never left
+out, so a board with enough questions can still go over.
 
 Measured on 2026-12-26 with `claude -p` (Sonnet 5.6 and Opus 5.6) against a
 local stub that runs ux-mcp's own `handleMcp` and `callTool` over made-up
