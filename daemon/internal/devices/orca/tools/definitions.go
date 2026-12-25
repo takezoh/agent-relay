@@ -47,6 +47,10 @@ const listItemsDefinition = `{
         "maximum": 100,
         "default": 50,
         "description": "Items per bot and per status group."
+      },
+      "worker_waits": {
+        "type": "boolean",
+        "description": "Also say for each running worker whether it waits on a human (waiting_on_human: yes, no or unknown, as get_worker answers it)."
       }
     }
   },

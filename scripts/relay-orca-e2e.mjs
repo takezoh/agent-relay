@@ -218,6 +218,11 @@ try {
       for (const worker of item.workers.filter((entry) => entry.state === "working")) await readWorker(bot, worker.dispatch);
     }
   }
+  // The same waits in one call, as the UX MCP's DependencyBoard reads them.
+  const withWaits = await deviceTool("list_items", { worker_waits: true });
+  const inOneCall = withWaits.bots.flatMap((bot) => bot.items.flatMap((item) => item.workers.filter((entry) => entry.state === "working")));
+  for (const entry of inOneCall) assert.ok(["yes", "no", "unknown"].includes(entry.waiting_on_human), `list_items worker_waits: ${JSON.stringify(entry)}`);
+  waits.push(`list_items worker_waits: ${inOneCall.map((entry) => `${entry.dispatch} ${entry.waiting_on_human}`).join(", ") || "no worker is running"}`);
   if (probe) {
     const host = listed.bots.find((bot) => bot.bot.toLowerCase() === probe[1].toLowerCase());
     assert.ok(host, `--worker: no declared bot ${probe[1]}`);

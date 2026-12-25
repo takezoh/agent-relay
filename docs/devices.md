@@ -108,7 +108,7 @@ may call them.
 
 | Tool | Arguments |
 |---|---|
-| `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four), `closed_since?` (RFC 3339: also items closed at or after it), `limit?` (1–100 per bot, default 50) |
+| `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four), `closed_since?` (RFC 3339: also items closed at or after it), `limit?` (1–100 per bot, default 50), `worker_waits?` (also each running worker's `waiting_on_human`, read as `get_worker` reads it, four at a time; one not read before the call's deadline is `unknown`) |
 | `get_item` | `bot`, `item` (number), `after_event?` |
 | `get_worker` | `bot`, `dispatch` |
 | `decide` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask), or `approval_id` |

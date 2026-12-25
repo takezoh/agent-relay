@@ -579,3 +579,15 @@ func TestFailureResultShape(t *testing.T) {
 		t.Fatalf("failed bot items must be []: %v", entry["items"])
 	}
 }
+
+func TestParseListItemsWorkerWaits(t *testing.T) {
+	for raw, want := range map[string]bool{`{}`: false, `{"worker_waits":false}`: false, `{"worker_waits":true}`: true} {
+		args, err := ParseListItems(json.RawMessage(raw))
+		if err != nil || args.WorkerWaits != want {
+			t.Fatalf("%s: worker_waits = %v, %v", raw, args.WorkerWaits, err)
+		}
+	}
+	if _, err := ParseListItems(json.RawMessage(`{"worker_waits":"yes"}`)); err == nil {
+		t.Fatal("a worker_waits that is not a boolean must be refused")
+	}
+}

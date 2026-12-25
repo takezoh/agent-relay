@@ -56,6 +56,9 @@ type WorkerView struct {
 	State     string  `json:"state"`
 	StartedAt *string `json:"started_at"`
 	SettledAt *string `json:"settled_at"`
+	// WaitingOnHuman is set for a running worker when list_items is asked for
+	// worker_waits: yes, no or unknown (WaitingOnHuman).
+	WaitingOnHuman string `json:"waiting_on_human,omitempty"`
 }
 
 // ItemView is one item in the list shape.

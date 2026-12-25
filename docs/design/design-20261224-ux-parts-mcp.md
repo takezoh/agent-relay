@@ -208,7 +208,7 @@ on a paired server is read with `--environment <server>`.
 
 | Tool | Arguments | Result (`structuredContent`) | Orca CLI | Side effect |
 |---|---|---|---|---|
-| `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`; default all four); `closed_since?` (ISO time: also items closed, done or canceled, at or after it); `limit?` (1–100 per bot and per status group, default 50) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …] --limit <n> --json`, one per bot (a second one with `--status done,canceled` when `closed_since` is set), four bots at a time | none |
+| `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`; default all four); `closed_since?` (ISO time: also items closed, done or canceled, at or after it); `limit?` (1–100 per bot and per status group, default 50); `worker_waits?` (also each running worker's `waiting_on_human`, as `get_worker` answers it) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …] --limit <n> --json`, one per bot (a second one with `--status done,canceled` when `closed_since` is set), four bots at a time; with `worker_waits`, one `worker-show … --json --full` per running dispatch, four at a time, none started within 3 s of the call's deadline (such a worker is `unknown`) | none |
 | `get_item` | `bot`, `item`, `after_event?` | the item with its description, `events[]` (at most 50, oldest first) and `events_truncated`, cut to the same 240 KiB as `list_items` (events first, the description only if it alone does not fit: `description_truncated`); an item another bot owns is `not_found` | `bot item show <n> [--after <event>] [--environment <server>] --json` | none |
 | `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness` as Orca's strings; `activity`, the agent's status (`working`, `blocked`, `waiting`, `done`); `waiting_on_human`: `yes` when Orca's wait probe found a prompt or the live agent is `blocked` or `waiting` (Orca's own rule, F19), `no` when the live agent is `working` or `done` or the worker exited, otherwise `unknown` | `orchestration worker-show --dispatch <id> [--environment <server>] --json --full`, read again with `--environment <server>` when this computer holds only a summary of a worker on the paired server (no projection) | none |
 | `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `approval_id` | with `decisions`: `approval_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `approval_id`: the stored record, `status` (`pending`, `sending`, `completed`, `denied`, `expired`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | with `decisions`: one `bot item list --status needs-you` per bot involved, then Agent Auth create. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type <send-type> --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item, with the daemon's `--send-type` (`question`, as for notifications; P0 tested `question`, and Orca refuses `handoff` from a worker) | none during the call; after approval the executor sends one mail per item |
@@ -529,12 +529,14 @@ Edges: Weave parent → child when both are on the board, labelled "part of"
 (D3). The owner lane's button calls `show_decisions` with its refs and swaps
 the part to DecisionDeck: a bulk action that writes nothing.
 
-The BFF reads `get_worker` for each running worker of an open item that is not
-Needs you, once per dispatch and every one of them, four at a time (the device
-runs four calls at once). It starts reads for 6 s, each with a 4 s timeout. A
-worker not read in that time, or one whose read fails or answers anything but
-`yes` or `no`, is unknown, never "does not wait", and its item's state says
-"not known whether its worker waits for you", in whichever lane the item is.
+The BFF reads the waits with the items: one `list_items` with `worker_waits`,
+for which the device reads every running worker as `get_worker` does (§4.1).
+That is one relay call, not one socket per worker: through Access each socket
+costs about 0.5 s before the call (U6), and the call's own timeout bounds the
+reads. A worker the device could not read in time, or whose answer is anything
+but `yes` or `no`, is unknown, never "does not wait", and its item's state
+says "not known whether its worker waits for you", in whichever lane the item
+is.
 A bot on the Orca computer may run its worker on the paired server; Orca there
 holds the worker's state and this computer only a summary, so the device reads
 it again on that server.
@@ -716,14 +718,13 @@ opened per request (I2), so no alarm keeps anything alive.
 |---|---|---|
 | `show_status` | `list_items` with `closed_since` = seen time | `query_item_perspective` with a temporary query: the unfinished Items, or every Item once there is a seen time |
 | `show_decisions`, `show_triage` | `list_items` with `statuses: ["needs_you"]` | — |
-| `show_blockers` | `list_items`, then `get_worker` for each running worker (§5.4) | `query_item_perspective`, the unfinished Items |
+| `show_blockers` | `list_items` with `worker_waits` (§5.4) | `query_item_perspective`, the unfinished Items |
 | `ux_submit`, `ux_decision_status` | `decide` | — |
 
 A relay call is: open `/device/ws`, send `hello` (Agent `ux`), wait for
 `welcome`, send one `call` (`call_device_tool`), read its `call_result`, close.
-`show_blockers`' worker reads are such calls, four at once: the router keeps
-several open sockets per device and answers a `call` on the socket it came
-from. The `notify` frames the `ux` inbox may get are ignored. The frame encoder is
+The router keeps several open sockets per device and answers a `call` on the
+socket it came from, so views opened at once do not disturb each other. The `notify` frames the `ux` inbox may get are ignored. The frame encoder is
 small and tested against `protocol/fixtures` copied from this repository. A
 frame change is already a breaking change that updates every device in one
 window (`AGENTS.md`); the UX MCP becomes one of those devices (§7).
@@ -857,12 +858,13 @@ Also on 2026-12-25, implemented and tested, not deployed:
 
 - The owner lane for a worker waiting on a person (§5.4). `get_worker` reads
   Orca's full worker record and answers `waiting_on_human` by Orca's own rule
-  (F19); `show_blockers` reads it for each running worker. Through the real
-  relayd, a local router and the real Orca CLI (read only), `show_blockers`
-  read every bot, called `get_worker` for the seven running workers in 0.19 to
-  0.38 s each, and finished in 1.3 s; all seven were `no`, one of them a local
-  bot's worker on the paired server, read there, so the board showed them as
-  running. A throwaway worker held at a permission prompt read `yes` (F19).
+  (F19); `list_items` with `worker_waits` answers the same for every running
+  worker, and `show_blockers` reads that. Through the real relayd, a local
+  router and the real Orca CLI (read only), `show_blockers` made that one relay
+  call for every bot and finished in 0.9 s; every running worker read `no`
+  (one of them, read the first time, a local bot's worker on the paired server,
+  read there), so the board showed them as running. A throwaway worker held at a
+  permission prompt read `yes` through `get_worker` (F19).
   That worker is linked to no item, so the owner lane itself was checked with
   the device's answer in tests, not on a real item.
 - The size budget (§6.3, U5), with the measurements in U5.
@@ -871,12 +873,14 @@ Also on 2026-12-25, implemented and tested, not deployed:
   overflow and no control beyond the right edge; on a mobile, touch host with a
   34px bottom inset, every control was at least 44px tall and the inset was
   applied; a host that offers only inline showed no Expand.
-- An independent review (Codex) found seven faults in the first version, all
-  fixed: picks were lost on Expand, a Waiting item hid an unread worker, a cap
-  of 16 worker reads left later waits unreachable, many Weave projects kept
-  HorizonMatrix past the budget, a truncated view moved the seen time, the text
-  put a lane note in place of its entries, and the ChatGPT check could not reach
-  the approval page as written.
+- An independent review in two rounds (Codex) found nine faults, all fixed:
+  picks were lost on Expand, a Waiting item hid an unread worker, a cap of 16
+  worker reads and then a 6 s limit on them left later or slow waits unread
+  (hence the one `list_items` read), many Weave projects kept HorizonMatrix past
+  the budget, a truncated view moved the seen time and then a source's own cap
+  stopped it (hence only the budget narrows a view), the text put a lane note in
+  place of its entries, and the ChatGPT check could not reach the approval page
+  as written.
 
 Deploying them is the owner's step, relayd first: until relayd is updated, the
 UX MCP reads `unknown` for every worker and says so on the board.
@@ -908,9 +912,10 @@ Still open:
      (`allowed_uris`); at <https://chatgpt.com/plugins> choose the plus button,
      "Add custom MCP server", `https://<ux-host>/mcp`, sign in, "Create as a
      plugin" and install it; in a new conversation type `@`, choose it, and ask
-     for "Questions waiting on you". The board renders. Only when the owner
-     commits a real answer there: "Open the approval page" opens it, or the
-     address under it can be copied into a browser (F21).
+     for "Questions waiting on you". The board renders. If a card already
+     waits for approval, its "Open the approval page" opens the page, or the
+     address under it can be copied into a browser; with no such card, check
+     this the next time the owner commits a real answer there (F21).
 
 ### 6.9 Not in this plan
 

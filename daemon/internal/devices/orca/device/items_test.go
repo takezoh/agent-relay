@@ -512,3 +512,75 @@ func TestListItemsReadsAtMostFourBotsAtOnce(t *testing.T) {
 }
 
 func int64Ptr(v int64) *int64 { return &v }
+
+// list_items with worker_waits reads each running worker once and says
+// whether it waits on a human, by Orca's rule; without it no worker is read.
+func TestListItemsWorkerWaits(t *testing.T) {
+	working := func(dispatch string) orca.ItemLink {
+		return orca.ItemLink{Kind: "dispatch", Ref: dispatch, State: "working"}
+	}
+	items := &fakeItems{}
+	items.list = func(_ context.Context, _ orca.Bot, _ []string, _ int) (orca.ItemPage, error) {
+		return orca.ItemPage{Items: []orca.Item{
+			{Number: 1, Title: "A", Status: "in_progress", Links: []orca.ItemLink{working("ctx_blocked"), {Kind: "dispatch", Ref: "ctx_done", State: "completed"}}},
+			{Number: 2, Title: "B", Status: "waiting", Links: []orca.ItemLink{working("ctx_blocked")}},
+			{Number: 3, Title: "C", Status: "in_progress", Links: []orca.ItemLink{working("ctx_working"), working("ctx_broken")}},
+		}}, nil
+	}
+	items.worker = func(_ context.Context, _ orca.Bot, dispatch string) (orca.Worker, error) {
+		switch dispatch {
+		case "ctx_blocked":
+			return orca.Worker{DispatchID: dispatch, Liveness: "live", AgentState: "blocked"}, nil
+		case "ctx_working":
+			return orca.Worker{DispatchID: dispatch, Liveness: "live", AgentState: "working"}, nil
+		}
+		return orca.Worker{}, fmt.Errorf("orca orchestration worker-show: %w", orca.ErrTimeout)
+	}
+	d := newItemsDevice(t, items, orca.Bot{ID: itemsBotA, Name: "Developer"})
+	type workers struct {
+		Bots []struct {
+			Items []struct {
+				Workers []tools.WorkerView `json:"workers"`
+			} `json:"items"`
+		} `json:"bots"`
+	}
+	waits := func(result contract.ToolResult) [][]string {
+		_, got := decodeStructured[workers](t, result)
+		out := [][]string{}
+		for _, item := range got.Bots[0].Items {
+			row := []string{}
+			for _, worker := range item.Workers {
+				row = append(row, worker.Dispatch+"="+worker.WaitingOnHuman)
+			}
+			out = append(out, row)
+		}
+		return out
+	}
+	got := waits(d.ToolCall(context.Background(), callFrame("tc_1", "list_items", `{"worker_waits":true}`)))
+	want := [][]string{{"ctx_blocked=yes", "ctx_done="}, {"ctx_blocked=yes"}, {"ctx_working=no", "ctx_broken=unknown"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("waits = %v, want %v", got, want)
+	}
+	if calls := len(items.workerCalls()); calls != 3 {
+		t.Fatalf("worker reads = %d, want 3 (one per running dispatch)", calls)
+	}
+
+	plain := waits(d.ToolCall(context.Background(), callFrame("tc_2", "list_items", `{}`)))
+	if fmt.Sprint(plain) != fmt.Sprint([][]string{{"ctx_blocked=", "ctx_done="}, {"ctx_blocked="}, {"ctx_working=", "ctx_broken="}}) || len(items.workerCalls()) != 3 {
+		t.Fatalf("without worker_waits: %v after %d reads", plain, len(items.workerCalls()))
+	}
+
+	// Too close to the call's deadline, no read starts: every running worker is unknown.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	late := waits(d.ToolCall(ctx, callFrame("tc_3", "list_items", `{"worker_waits":true}`)))
+	if fmt.Sprint(late) != fmt.Sprint([][]string{{"ctx_blocked=unknown", "ctx_done="}, {"ctx_blocked=unknown"}, {"ctx_working=unknown", "ctx_broken=unknown"}}) || len(items.workerCalls()) != 3 {
+		t.Fatalf("near the deadline: %v after %d reads", late, len(items.workerCalls()))
+	}
+}
+
+func (f *fakeItems) workerCalls() []workerCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]workerCall(nil), f.workers...)
+}
