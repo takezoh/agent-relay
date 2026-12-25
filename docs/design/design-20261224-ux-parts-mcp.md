@@ -113,7 +113,7 @@ UX MCP server added to a host such as Claude.
 | C8. DecisionDeck (one question per card, recommended option, `sendMessage`) | Adopted | Orca's `question.decisions[].replies[].recommended` is exactly this shape (F8). Choices accumulate and commit together, so D1's approval is one page per commit, not per card. |
 | C9. DependencyBoard (dependency edges, blocker lanes by actor, bulk action) | Adopted in part | Lanes by actor have sources (F8, F15). Prerequisite edges have none (D3). The mock's bulk action drafts a message to a person, an outward send with no v1 caller; the v1 bulk action opens the owner lane's items in DecisionDeck. |
 | C10. BatchTriageList (provisional marks, one `callServerTool`, `spec.actions[]`) | Adopted without `spec.actions[]` | In v1 the only write is `decide`, whose options come from each question; no target takes a uniform action such as "done" or "drop" (those would be Weave writes, D4). Rows carry their own options. |
-| C11. Selection through `updateModelContext`; write tools with `visibility: ["app"]` | Adopted, not as a security boundary | Visibility is enforced by the host, and a host without MCP Apps lists every tool to the model (F11). The write is safe because of D1, not because of visibility. |
+| C11. Selection through `updateModelContext`; write tools with `visibility: ["app"]` | Selection adopted; the commit tools are visible to the model too (2026-12-25) | Visibility is enforced by the host, and Claude Code hides an app-only tool from the model even though it draws no view (F24), which left a Project chat no way to commit. The write is safe because of D1, not because of visibility; `ux_mark_seen` stays app-only, so a model's call never moves "since last seen". |
 | C12. Orca device tools: list and detail of bot items, Needs-you questions and options, running workers, reflecting owner-approved decisions | Adopted | §4. Needs-you questions arrive inside the item list (F8), so no separate tool. |
 
 ## 2. Evidence
@@ -145,6 +145,8 @@ UX MCP server added to a host such as Claude.
 | F21 | Host limits and layout. Claude (web and Desktop): "When a tool result exceeds approximately 150,000 characters and Claude's code execution sandbox is active, Claude writes the result to the sandbox filesystem … Your app receives a pointer to the stored file rather than the structured content it needs, so it never hydrates"; Claude Code's limit is 25,000 tokens (`MAX_MCP_OUTPUT_TOKENS`). Mobile: Claude renders apps in a native WebView; inline cards render full width; "Make every tap target at least 44pt, and adapt content to narrower viewports without horizontal scrolling"; design "from 320px up to fullscreen"; apply `hostContext.safeAreaInsets`; on touch devices "The host also caps inline height and clips content that exceeds it"; the side panel resizes down to about 320px and reads as `fullscreen`. A resource with `prefersBorder: false` renders borderless, where the safe area is "essential". No published page says whether MCP Apps render in a Project; connectors there are available in private projects. | claude.com/docs `connectors/building/mcp-apps/` troubleshooting ("App doesn't render when tool results are large"), design-guidelines ("Mobile guidelines", "Safe areas"); support.claude.com "Use connectors" (read 2026-12-25) |
 | F22 | ChatGPT implements the MCP Apps standard (`_meta.ui.resourceUri`, `ui/notifications/tool-result`, `tools/call`, `ui/message`, `ui/update-model-context`) and says to use it for new apps. `structuredContent` is "concise data the model can inspect"; the model "reads them verbatim"; `_meta` is hidden from the model. Its pages document opening a link only through its own `window.openai.openExternal` with `redirect_domains`, not `ui/open-link`. A custom MCP server is added at chatgpt.com/plugins → "Add custom MCP server"; OAuth through DCR or CIMD, with the redirect URI `https://chatgpt.com/connector/oauth/{callback_id}` (or `https://chatgpt.com/connector_platform_oauth_redirect`) to allow. Display modes inline, fullscreen, pip; inline cards "expand their height … up to the height of the mobile display area", with no nested scrolling. `_meta.ui.domain` is required only for submitting a plugin. | developers.openai.com/apps-sdk `mcp-apps-in-chatgpt`, `build/mcp-server` ("Return useful results without UI"), `reference`, `build/auth` ("Redirect URL"), `deploy/testing`, `concepts/ui-guidelines` (read 2026-12-25) |
 | F23 | VS Code has MCP Apps since its January 2026 release ("the first major AI code editor with full MCP Apps support"). Its editor renders a view inline only (not fullscreen or pip); `ui/message` fills the chat input without sending, and context updates appear as attachments. goose Desktop renders MCP Apps in chat or in its own windows, marked experimental. The relay's `/duet/mcp` client is a claude.ai chat with Duet as a custom connector, woken by a scheduled task over its API trigger: a claude.ai chat renders MCP Apps as Claude does (F12, F21), and a scheduled task runs as Claude Code, which does not (F13, F21). | code.visualstudio.com `blogs/2026/01/26/mcp-apps-support`, `api/extension-guides/ai/mcp` ("VS Code behavior and limitations"); goose-docs.ai `docs/guides/interactive-chat/mcp-ui`; agent-relay `docs/operations/duet-fire.md` (branch `duet-fire-delivery`) |
+| F24 | A Claude Project chat draws no view. Production log, 2026-12-25: a chat outside a Project initialized as client `claude-code` with the extensions `io.modelcontextprotocol/tasks` and `io.modelcontextprotocol/ui`, and showed the view; the Project chat initialized as `claude-code` with `io.modelcontextprotocol/tasks` only, called `show_blockers` (200, both sources read), and drew nothing. The owner confirmed it: the tool works in the Project, the view does not render. The server answered both alike (stateless, I3). Claude Code 2.1.358 (`claude -p`) also advertises no UI extension, and lists the model no tool whose `visibility` is `["app"]`. Anthropic's MCP Apps pages name no switch for Projects; an entry point opens an app from the Artifacts page in a new conversation, not inside a Project. With the connector, the Project chat initialized only seconds before the call (11:22:07, the call at 11:22:14). | production log lines read by the coordinator; the owner's report; claude.com/docs `connectors/building/mcp-apps/getting-started`, `entry-points`, `cowork/overview`; a local `claude -p` run against a stub that records `initialize` |
+| F25 | Which tool Claude picks for the owner's words. A real Claude (`claude -p`, Sonnet 5.6 and Opus 5.6), given ux-mcp main's own `initialize` (server instructions) and `tools/list` through a local stub, called the right `show_*` tool every time for "Where things stand", "Who must act next", "Questions waiting on you", 「今どうなってる？」, 「私が答えるものは？」 and 「次に誰が動く？」, and no UX tool for three look-alikes (「このプロジェクトのファイルを要約して」, a status-report question and a meeting question). 765 runs over six conditions: no Project; an empty Project; an empty Project with tools loaded on demand (ToolSearch); with stand-ins for claude.ai's own past-chat and project-knowledge tools; on demand among four other connectors' look-alike tools; and the last without the server instructions. It cannot show claude.ai's own Project prompt, built-in tools, connector search or how it presents connectors. | the stub and runner (outside the repository), 2026-12-25; one independent review of the runs |
 
 ### 2.2 Inferences
 
@@ -163,8 +165,8 @@ UX MCP server added to a host such as Claude.
 | U3 | Settled on 2026-12-25. The end-to-end harness, with the real Orca CLI and read only, read 6 of 6 bots through `call_device_tool`. `get_item` worked on a local bot and on three bots of the paired server. `get_worker` worked on a local bot's worker and on one of the paired server; both were `ready` with `waiting_on_human` "unknown" while it read the concise record. Since it reads the full record (F20), it answered for every running worker on both, and `yes` for a worker at a permission prompt. | — |
 | U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. The revision is settled for Claude on 2026-12-25, from the UX MCP's logs. Claude (web and Claude Code alike) first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. After the UX MCP's "Method not found", it uses 2025-11-25 (`initialize`, or the session it already has) and works. That happened for every one of the 17 `server/discover` requests in the logs. The board renders inline, and the commit tools work from it. | visibility, side panel and entry points need the owner's look in Claude; ChatGPT only if the owner uses it |
 | U5 | Settled on 2026-12-25. The resource: the 271 KiB board renders in Claude. The tool result: Claude's published threshold is about 150,000 characters (F21), so every view now stays under 100,000 (§6.3). Measured with synthetic boards: the show tools pass 150,000 characters at about 400 Orca items with long questions (DecisionDeck), sooner with Weave's 200 entries added (HorizonMatrix), while today's real boards are 5,175 to 14,382 characters. The view itself is not the limit: in headless Chrome through the SDK's own host, a 5.7 million-character board rendered in 1.3 s. | the owner's Claude on a phone, to see a long board inline and in full screen (§6.8) |
-| U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. | more samples only if the views feel slow |
-| U7 | Whether Claude Projects, or the client behind the relay's `/duet/mcp`, render MCP Apps. Partly settled from published pages: Duet's client is a claude.ai chat, which renders them as Claude does, and its scheduled task does not (F23); no page says whether a Project chat does (F21). | one look in a Project chat (§6.8) |
+| U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. Later the same day the owner's `show_blockers` read the relay in 12.4 s and 4.0 s. On production's path (an executors file: this computer's Orca, and the sandbox VM's through `sbx exec`), measured with a separate relayd on a local Worker, read only, on a busy computer: `list_items` for every bot took 1.3 to 2.0 s after its first call, and 2.9 to 4.7 s with `worker_waits`. A VM bot's CLI call costs about 0.8 to 1.5 s through `sbx exec`, and its worker reads barely run side by side (one VM bot with three running workers: 0.9 to 1.5 s for its list, 2.2 to 4.5 s with their waits), while a worker on this computer reads in about 0.1 s. Overlapping each bot's worker reads with the other bots' list reads took the median of four runs from 3.96 s to 3.59 s. Reading a VM bot's running workers in one `orchestration worker-list --json --full` call (about 0.9 s through `sbx exec` for all of them, where Orca's record carries the agent state of each chat worker) would cut more; it is not done. A first call after relayd starts also reads every executor's bot list. | the owner's sense of speed on the board |
+| U7 | Settled on 2026-12-25. A Project chat draws no view: it advertises no UI extension (F24), so the owner works from the tools' text there (§6.3). Duet's client is a claude.ai chat, which renders views as Claude does, and its scheduled task does not (F23). | — |
 | U8 | Settled: the owner's first `/weave/connect` on 2026-12-25 completed. Weave's Access OAuth server took the BFF's registration with its callback, PKCE and the code exchange, and the reads use that token. | — |
 
 ## 3. Architecture
@@ -565,7 +567,8 @@ The BFF reads the waits with the items: one `list_items` with `worker_waits`,
 for which the device reads every running worker as `get_worker` does (§4.1).
 That is one relay call, not one socket per worker: through Access each socket
 costs about 0.5 s before the call (U6), and the call's own timeout bounds the
-reads. A worker the device could not read in time, or whose answer is anything
+reads. The device starts a bot's worker reads as soon as that bot's items are
+in, so they overlap the other bots' list reads (U6). A worker the device could not read in time, or whose answer is anything
 but `yes` or `no`, is unknown, never "does not wait", and its item's state
 says "not known whether its worker waits for you", in whichever lane the item
 is. A Weave Action a bot handles is placed by the same read, so it follows
@@ -660,7 +663,10 @@ Layout, from the host context and the width (F21, F22):
 - **The client behind `/duet/mcp`**: a claude.ai chat, so as Claude, if the UX
   connector is on in that chat; its scheduled task runs as Claude Code and
   gets text (F23).
-- **Claude Projects**: no published page says (U7); one look settles it (§6.8).
+- **Claude Projects**: the chat runs as Claude Code without the UI extension
+  and draws no view (F24). The owner reads who must act next and the waiting
+  questions in the tools' text, and answers several questions in words in one
+  approval (§6.3).
 
 ### 6.2 Routes and transport
 
@@ -689,8 +695,8 @@ server is already stateless, so that is a dispatcher change only.
 | `show_decisions` | model, app | `refs?` | DecisionDeck |
 | `show_blockers` | model, app | `projects?`, `bots?` | DependencyBoard |
 | `show_triage` | model, app | `refs?` | BatchTriageList |
-| `ux_submit` | app | `decisions[]` | `approval_id`, `approval_url`, `expires_at` (Orca `decide` with `decisions`) |
-| `ux_decision_status` | app | `approval_id` | the stored `status` and `results[]` (Orca `decide` with `approval_id`; reads only) |
+| `ux_submit` | model, app | `decisions[]` | `approval_id`, `approval_url`, `expires_at` (Orca `decide` with `decisions`) |
+| `ux_decision_status` | model, app | `approval_id` | the stored `status` and `results[]` (Orca `decide` with `approval_id`; reads only) |
 | `ux_mark_seen` | app | `component` | nothing; stores the seen time |
 
 The four `show_*` tools share one resource, `ui://ux/board`: one HTML bundle
@@ -700,6 +706,25 @@ and states, no counts), so a host without MCP Apps still gets an answer (F11,
 I3). The view refreshes by calling its own `show_*` tool. `ux_mark_seen` is
 called by the view after it has rendered, never by the model, so a model's
 call does not move "since last seen".
+
+Where no view is drawn (a Project chat, F24), the text carries what the owner
+needs. DependencyBoard's text names each lane and its entries, so who must
+act next reads as words. The questions' text (DecisionDeck, BatchTriageList)
+gives each question as `<bot>: <title> (ref <ref>)`, its context, and one line
+per ask: `ask <n>: <question> Options: "<label>" (recommended; <detail>), …`;
+a question whose answer waits for approval shows its state and the approval
+page instead of options. A last line tells the model to send the owner's
+choices with one `ux_submit`, refs and labels exactly as listed, and to give
+the owner the approval page. `ux_submit` and `ux_decision_status` are visible
+to the model for this, and their descriptions and the server instructions
+say so; nothing reaches a bot before the owner approves in Agent Auth (D1).
+Measured with `claude -p` against a stub that has no UI extension, in a
+Project context: asked for the waiting questions and then given answers to
+two of them in words, the model sent both in one `ux_submit` with the exact
+refs, ask numbers and labels, and gave the approval page, in 20 of 20 runs
+(10 Japanese, 10 English); before the change, in 0 of 20, because
+`ux_submit` was hidden from it and the text had no refs or labels. With the
+new texts, F25's runs still picked the right tool every time.
 
 Every `show_*` result, its text and its ViewSpec as JSON, stays under 100,000
 characters, a third under Claude's threshold of about 150,000 (F21, U5).
@@ -963,10 +988,18 @@ still shows once, without the Action's title. bot-skills `project-tracking`
 now has a bot that cannot find an item under the reference's bot correct
 `bot` when the item's `reassigned` record names that bot.
 
+What the owner met in a Project chat, 2026-12-25. Asked "Where things stand",
+Claude answered about the empty Project, and the UX MCP saw no request. With
+the tools in hand, a real Claude picks the right one for the owner's words
+(F25), so the texts were not changed for that; a Project chat initializes the
+connector only when it calls it (F24), and whether that chat had the connector
+on is the owner's to say. Asked to call `show_blockers`, the Project chat got
+the answer and drew no view (F24). Implemented and tested, not deployed: the
+text path (§6.3; ux-mcp), and the overlapped worker reads (§5.4, U6; relayd).
+
 Still open:
 
-- U4 (visibility, side panel, entry points) and U7 (§2.3): the owner's look in
-  Claude.
+- U4 (visibility, side panel, entry points, §2.3): the owner's look in Claude.
 - The failure paths against the real Orca and Agent Auth: they need a
   disposable test bot again.
 - Weave work on DependencyBoard: deploying the UX MCP change, and merging the
@@ -983,9 +1016,11 @@ Still open:
      the screen width without sideways scrolling and the buttons are easy to
      tap. Pick one answer, tap Expand: the pick is still there, and the last
      card and Commit are reachable above the composer (F21, U5).
-  2. A Claude Project: open <https://claude.ai/projects> (signed in), a private
-     project, turn the UX connector on in a chat there, and ask for "Where
-     things stand". The board renders, or only text comes back (U7).
+  2. A Claude Project (<https://claude.ai/projects>), with the UX connector on
+     in a chat there: ask for "Questions waiting on you". The questions come
+     back as text, each with its options; answer two of them in words and ask
+     to send them for approval. Claude gives one approval page for both.
+     Approve it only to answer for real (§6.3, F24).
   3. The next time a bot's worker shows Allow/Deny in Orca: ask for "Who must
      act next"; its item is under You (§5.4).
   4. Only if the owner uses ChatGPT, following

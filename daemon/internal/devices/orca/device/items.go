@@ -134,9 +134,13 @@ func (d *Device) listItems(ctx context.Context, frame contract.Inbound) contract
 			bots = append(bots, bot)
 		}
 	}
-	results := d.listItemsForBots(ctx, bots, args)
+	var reads *workerReads
 	if args.WorkerWaits {
-		d.readWorkerWaits(ctx, bots, results)
+		reads = newWorkerReads(ctx, d.opts.Items)
+	}
+	results := d.listItemsForBots(ctx, bots, args, reads)
+	if reads != nil {
+		reads.finish(results)
 	}
 	readAt := tools.FormatTime(time.Now())
 	return toolCallResult(frame.CallID, tools.BuildListItemsResult(readAt, results))
@@ -146,74 +150,86 @@ func (d *Device) listItems(ctx context.Context, frame contract.Inbound) contract
 // worker read starts, so the answer still leaves in time.
 const workerWaitMargin = 3 * time.Second
 
-// readWorkerWaits sets waiting_on_human on every running worker of the read
-// bots: one worker-show per dispatch, four at a time, started only while the
-// call has time left. A worker that was not read, or whose read failed, is
-// unknown.
-func (d *Device) readWorkerWaits(ctx context.Context, bots []orca.Bot, results []tools.ListBot) {
-	type key struct {
-		bot      int
-		dispatch string
-	}
-	waits := map[key]string{}
-	var order []key
-	for i, result := range results {
-		for _, item := range result.Items {
-			for _, worker := range item.Workers {
-				k := key{i, worker.Dispatch}
-				if worker.State != "working" || worker.Dispatch == "" {
-					continue
-				}
-				// A dispatch id get_worker would refuse is not read: it stays unknown.
-				if !tools.ValidDispatch(worker.Dispatch) {
-					waits[k] = tools.WaitingUnknown
-					continue
-				}
-				if _, ok := waits[k]; !ok {
-					waits[k] = tools.WaitingUnknown
-					order = append(order, k)
-				}
-			}
-		}
-	}
-	// The reads end workerWaitMargin before the call's own deadline, so the
-	// answer still leaves in time; a read cut there leaves its worker unknown.
-	readCtx := ctx
+// workerReads sets waiting_on_human on every running worker of the read bots:
+// one worker-show per dispatch, four at a time. A bot's workers are queued as
+// soon as its items are in, so their reads overlap the other bots' list reads
+// (an executor in a sandbox VM takes most of a second per CLI call). Reads
+// start only while the call has time left; a worker that was not read, or
+// whose read failed, is unknown.
+type workerReads struct {
+	items  ItemsPort
+	ctx    context.Context // ends workerWaitMargin before the call's deadline
+	cancel context.CancelFunc
+	sem    chan struct{}
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	waits  map[workerKey]string
+}
+
+type workerKey struct {
+	bot      int
+	dispatch string
+}
+
+func newWorkerReads(ctx context.Context, items ItemsPort) *workerReads {
+	readCtx, cancel := context.WithCancel(ctx)
 	if deadline, ok := ctx.Deadline(); ok {
-		var cancel context.CancelFunc
 		readCtx, cancel = context.WithDeadline(ctx, deadline.Add(-workerWaitMargin))
-		defer cancel()
 	}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 4)
-	for _, k := range order {
-		select {
-		case sem <- struct{}{}:
-		case <-readCtx.Done():
-		}
-		if readCtx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		go func(k key) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			worker, err := d.opts.Items.WorkerShow(readCtx, bots[k.bot], k.dispatch)
-			if err != nil {
-				return
+	return &workerReads{items: items, ctx: readCtx, cancel: cancel, sem: make(chan struct{}, 4), waits: map[workerKey]string{}}
+}
+
+// start queues the running workers of one bot's items (bot i of the call).
+func (r *workerReads) start(i int, bot orca.Bot, result tools.ListBot) {
+	for _, item := range result.Items {
+		for _, worker := range item.Workers {
+			if worker.State != "working" || worker.Dispatch == "" {
+				continue
 			}
-			mu.Lock()
-			waits[k] = tools.WaitingOnHuman(worker)
-			mu.Unlock()
-		}(k)
+			k := workerKey{i, worker.Dispatch}
+			r.mu.Lock()
+			_, seen := r.waits[k]
+			if !seen {
+				r.waits[k] = tools.WaitingUnknown
+			}
+			r.mu.Unlock()
+			// A dispatch id get_worker would refuse is not read: it stays unknown.
+			if seen || !tools.ValidDispatch(worker.Dispatch) {
+				continue
+			}
+			r.wg.Add(1)
+			go func() {
+				defer r.wg.Done()
+				select {
+				case r.sem <- struct{}{}:
+				case <-r.ctx.Done():
+					return
+				}
+				defer func() { <-r.sem }()
+				if r.ctx.Err() != nil {
+					return
+				}
+				read, err := r.items.WorkerShow(r.ctx, bot, k.dispatch)
+				if err != nil {
+					return
+				}
+				r.mu.Lock()
+				r.waits[k] = tools.WaitingOnHuman(read)
+				r.mu.Unlock()
+			}()
+		}
 	}
-	wg.Wait()
+}
+
+// finish waits for every read and writes each answer onto its worker.
+func (r *workerReads) finish(results []tools.ListBot) {
+	r.wg.Wait()
+	r.cancel()
 	for i := range results {
 		for j := range results[i].Items {
 			for w := range results[i].Items[j].Workers {
 				worker := &results[i].Items[j].Workers[w]
-				if wait, ok := waits[key{i, worker.Dispatch}]; ok && worker.State == "working" {
+				if wait, ok := r.waits[workerKey{i, worker.Dispatch}]; ok && worker.State == "working" {
 					worker.WaitingOnHuman = wait
 				}
 			}
@@ -221,7 +237,9 @@ func (d *Device) readWorkerWaits(ctx context.Context, bots []orca.Bot, results [
 	}
 }
 
-func (d *Device) listItemsForBots(ctx context.Context, bots []orca.Bot, args tools.ListItemsArgs) []tools.ListBot {
+// listItemsForBots reads every bot, four at a time; with reads, each bot's
+// running workers are queued as soon as its items are in.
+func (d *Device) listItemsForBots(ctx context.Context, bots []orca.Bot, args tools.ListItemsArgs, reads *workerReads) []tools.ListBot {
 	results := make([]tools.ListBot, len(bots))
 	if len(bots) == 0 {
 		return results
@@ -241,6 +259,9 @@ func (d *Device) listItemsForBots(ctx context.Context, bots []orca.Bot, args too
 				return
 			}
 			results[i] = d.readListBot(ctx, bots[i], args)
+			if reads != nil && results[i].OK {
+				reads.start(i, bots[i], results[i])
+			}
 		}(i)
 	}
 	wg.Wait()
