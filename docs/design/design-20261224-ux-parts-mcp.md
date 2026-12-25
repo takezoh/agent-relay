@@ -1,8 +1,12 @@
 # Generic UX parts and a BFF UX MCP over Weave and the relay (2026-12-24)
 
-Status: the owner took the recommendations of §0.2. P1 (the Orca device's read
-tools, §4.1) is merged and running on the Orca computer; P0 gave outcome B
-(§6.8); P2 (`decide`, §4.2) is implemented, not deployed; the rest is plan.
+Status (2026-12-25): the owner took the recommendations of §0.2. P1 (the Orca
+device's read tools, §4.1) and P2 (`decide`, §4.2) are merged and running on
+the Orca computer; P0 gave outcome B; P3 (the UX MCP, in its own repository)
+is deployed, and the owner confirmed in production that the views render and
+that batch answering reaches the bots. Seen time and P4 (Weave) are
+implemented in the UX MCP repository and wait for review, the owner's Access
+and Weave steps, and deployment. What is still open is listed in §6.8.
 
 Scope, in the order the request lists it: (a) the tools the relay's Orca device
 adds, (b) the ViewSpec schemas of four generic UX parts and the AppBridge they
@@ -142,12 +146,12 @@ UX MCP server added to a host such as Claude.
 |---|---|---|
 | U1 | Settled by P0 (outcome B, §6.8): mail with `--item` leaves the item in Needs you with the same question, and the bot acted on the answer without asking the owner again. | — |
 | U2 | Settled by P0: `'<label> \| <detail>'` comes back as `replies[].detail`, `--multi` as `decisions[].multi: true`; each appears only when used. | — |
-| U3 | `worker-show` for a worker on a paired server. | P1, with `--environment`. |
-| U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. | P5 on the real host. |
-| U5 | Size limits hosts put on a UI resource or a tool result. | P5. |
-| U6 | Latency of a per-request relay socket through Access from a Worker; Weave read latency. | P3 and P4 measurements. |
+| U3 | `worker-show` for a worker on a paired server. Still open: P1's harness read workers on this computer only. | one `get_worker` through the relay on a running worker of a bot on a paired server. |
+| U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. Partly open: the board renders inline in Claude, and the commit tools work from it. | the UX MCP logs the requested and negotiated revision on each `initialize` (`mcp_initialize`, once seen time is deployed); visibility, side panel and entry points need the owner's look in Claude. |
+| U5 | Size limits hosts put on a UI resource or a tool result. Partly settled: the 271 KiB board renders in Claude; the limit itself is unknown. | only if the board grows much. |
+| U6 | Latency of a per-request relay socket through Access from a Worker; Weave read latency. Partly measured: on 2026-12-25 the slow `POST /mcp` requests in the Worker's logs (6 of 23, presumably the tool calls) took 0.8 to 3.7 s, median 3.3 s, which the logs cannot split between the upgrade, the router and the Orca CLI. | the per-phase lines (`relay_call`, `weave_read`) the UX MCP logs once P4 is deployed. |
 | U7 | Whether Claude Projects, or the client behind the relay's `/duet/mcp`, render MCP Apps. | P5, if the owner uses them. |
-| U8 | Whether Weave's Access OAuth server accepts the Worker as a client (registration with the BFF's callback, PKCE). Weave's own local consumer does this as a public client. | P4. |
+| U8 | Whether Weave's Access OAuth server accepts the Worker as a client (registration with the BFF's callback, PKCE). Weave's own local consumer does this as a public client. Still open; the UX MCP implements it the way that consumer does. | the owner's first `/weave/connect`. |
 
 ## 3. Architecture
 
@@ -727,8 +731,55 @@ its last line said the owner approved sending it, with no Agent Auth request; a
 fresh bot with a generic SOUL; one run. P2 therefore sends with the daemon's
 `--send-type`, `question`.
 
-P2 is implemented and tested with fakes of Agent Auth, Orca and the clock; it
-is not deployed and has not run against the real Agent Auth.
+P2 is implemented and tested with fakes of Agent Auth, Orca and the clock.
+
+Progress on 2026-12-25. P2 is deployed: `relayd` on the Orca computer runs
+with `--agent-auth-origin` and `--agent-auth-approver`, and a real approval
+went end to end on the disposable test bot. P3 is deployed: the UX MCP
+repository's Worker behind its own Access application (owner login, OAuth for
+the Claude connector), with a Service Token admitted by the relay's device
+application. P5, first part: the owner confirmed in production that the views
+render in Claude and that answering several questions in one approval reaches
+the bots (DecisionDeck and BatchTriageList commit → Agent Auth → hand-off).
+
+Seen time ("change since last view", §5.2, §6.5) and P4 are implemented in the
+UX MCP repository and wait for review and deployment:
+
+- `UxState` (one SQLite Durable Object) keeps one seen time per part,
+  written by the app-only `ux_mark_seen` after a view rendered with every
+  source read, and moved forward only. `show_status` passes it as Orca's
+  `closed_since` and marks entries new, updated or closed.
+- Weave: `show_status` and `show_blockers` read `list_actions`, whose
+  answer holds the collaborations at the same revision, so the BFF does not
+  call `list_collaborations` as §6.6 lists. `show_status` also reads
+  `list_recent_changes` back to the seen time (at most four pages of 50).
+  Lanes, horizons, tones and DependencyBoard lanes follow §5.2 and §5.4;
+  entries show no dates, because an instant printed in UTC can name the wrong
+  day. Both tools take `projects`; given `bots` or `projects` alone, only
+  that source is read.
+- `/weave/connect` and `/weave/callback`: a separate human Access application.
+  The BFF registers as a public client with PKCE and Weave's MCP URL as
+  `resource`, as Weave's local consumer does. `UxState` seals the
+  registration and tokens with AES-GCM under a Worker secret, and refreshes
+  them as the single writer. A missing or refused token shows as a failed
+  Weave source with a button to `/weave/connect` (§6.7).
+- Weave's repository now describes a later version whose authorization
+  server is "Gate"; the deployed Weave still names the Access team in its
+  public protected-resource metadata (read on 2026-12-25). The BFF takes the
+  issuer as a setting; whether Gate accepts the same registration is not
+  checked.
+
+Still open:
+
+- The owner steps for P4: a human Access application for the BFF's
+  `/weave/*`; the BFF's callback in the dynamic client registration's
+  allowed URIs of Weave's MCP Access application; the sealing secret;
+  deployment (it adds the Durable Object); one `/weave/connect`. Then U8 and
+  P4's live read are settled.
+- U3, U4 (visibility, side panel, entry points), U6 (the split), U7 (§2.3).
+- The owner lane for a worker waiting on a human (§5.4): Orca reports
+  `waiting_on_human` only as `unknown`, so the BFF does not call `get_worker`
+  for it, and such a worker stays in the agent lane.
 
 ### 6.9 Not in this plan
 
