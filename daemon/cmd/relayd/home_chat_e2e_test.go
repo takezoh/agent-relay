@@ -118,10 +118,11 @@ func TestAResentMessageIsReplayedNotDeliveredTwice(t *testing.T) {
 }
 
 // A bot's worker that runs on the paired server, read through the daemon
-// without executors and as production runs it, with an executors file (every
-// executor DirectOnly): this computer's Orca keeps only a summary of the
-// worker, so both read it again on the server, and get_worker and list_items
-// with worker_waits say it waits on a human.
+// without executors and through one executor built as buildFleet builds every
+// executor of an executors file (DirectOnly, as in production): the Orca keeps
+// only a summary of the worker, so both read it again on the server, and
+// get_worker and list_items with worker_waits say it waits on a human. Two
+// executors, as production has, are covered in internal/fleet.
 func TestAWorkerOnThePairedServerIsReadWithAndWithoutExecutors(t *testing.T) {
 	for _, executor := range []string{"local", "sbx"} {
 		t.Run(executor, func(t *testing.T) {
