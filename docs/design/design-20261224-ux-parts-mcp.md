@@ -148,8 +148,8 @@ UX MCP server added to a host such as Claude.
 |---|---|---|
 | U1 | Settled by P0 (outcome B, §6.8): mail with `--item` leaves the item in Needs you with the same question, and the bot acted on the answer without asking the owner again. | — |
 | U2 | Settled by P0: `'<label> \| <detail>'` comes back as `replies[].detail`, `--multi` as `decisions[].multi: true`; each appears only when used. | — |
-| U3 | `worker-show` for a worker on a paired server. Still open: P1's harness read workers on this computer only. | one `get_worker` through the relay on a running worker of a bot on a paired server. |
-| U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. Partly open: the board renders inline in Claude, and the commit tools work from it. | the UX MCP logs the requested and negotiated revision on each `initialize` (`mcp_initialize`, once seen time is deployed); visibility, side panel and entry points need the owner's look in Claude. |
+| U3 | Settled on 2026-12-25. The end-to-end harness, with the real Orca CLI and read only, read 6 of 6 bots through `call_device_tool`. `get_item` worked on a local bot and on three bots of the paired server. `get_worker` worked on a local bot's worker and on one of the paired server; both are `ready` with `waiting_on_human` "unknown". | — |
+| U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. The revision is settled for Claude on 2026-12-25, from the UX MCP's logs. Claude (web and Claude Code alike) first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. After the UX MCP's "Method not found", it uses 2025-11-25 (`initialize`, or the session it already has) and works. That happened for every one of the 17 `server/discover` requests in the logs. The board renders inline, and the commit tools work from it. | visibility, side panel and entry points need the owner's look in Claude; ChatGPT only if the owner uses it |
 | U5 | Size limits hosts put on a UI resource or a tool result. Partly settled: the 271 KiB board renders in Claude; the limit itself is unknown. | only if the board grows much. |
 | U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. | more samples only if the views feel slow |
 | U7 | Whether Claude Projects, or the client behind the relay's `/duet/mcp`, render MCP Apps. | P5, if the owner uses them. |
@@ -597,9 +597,10 @@ Methods: `initialize`, notifications (202, no body), `tools/list`,
 `GET` stream. The first version speaks the `initialize`-based revisions
 (2025-11-25, 2025-06-18, 2025-03-26), as slack-relay does. The 2026-07-28
 revision defines how its clients reach a server that speaks only those
-revisions (F14); P5 checks it on the owner's host (U4). The 2026-07-28 shape is
-added when a target host needs it; the server is already stateless, so that is
-a dispatcher change only.
+revisions (F14); P5 checks it on the owner's host (U4). Claude asks for
+2026-07-28 first (`server/discover`) and falls back to 2025-11-25 (U4), so no
+target host needs the 2026-07-28 shape yet. It is added when one does. The
+server is already stateless, so that is a dispatcher change only.
 
 ### 6.3 MCP tools
 
@@ -654,7 +655,7 @@ opened per request (I2), so no alarm keeps anything alive.
 |---|---|---|
 | `show_status` | `list_items` with `closed_since` = seen time | `query_item_perspective` with a temporary query: the unfinished Items, or every Item once there is a seen time |
 | `show_decisions`, `show_triage` | `list_items` with `statuses: ["needs_you"]` | — |
-| `show_blockers` | `list_items`; `get_worker` for each running worker | `query_item_perspective`, the unfinished Items |
+| `show_blockers` | `list_items` (the BFF does not call `get_worker` while Orca reports `waiting_on_human` only as `unknown`, §5.4, §6.8) | `query_item_perspective`, the unfinished Items |
 | `ux_submit`, `ux_decision_status` | `decide` | — |
 
 A relay call is: open `/device/ws`, send `hello` (Agent `ux`), wait for
@@ -774,9 +775,27 @@ owner connected Weave once, and on 2026-12-25 the views showed Weave's lanes:
   issuer as a setting; whether Gate accepts the same registration is not
   checked.
 
+decide's failure paths ran end to end on 2026-12-25 in an isolated
+environment (agent-relay `scripts/relay-decide-e2e.mjs`). Real parts: the
+router under Wrangler, `relayd` killed and restarted on its state dir, and
+Agent Auth's own approval rules. Access, the Durable Object runtime and Orca
+were stood in for; Orca because no test bot may take a decision. All seven
+cases passed:
+- a retried first call with the same `request_id` returns the same approval;
+- a restart while pending, then one send;
+- a restart mid-send resends with the same `--retry-request`, and Orca
+  replays it as one message;
+- an approval read one second after its expiry sends nothing;
+- three unknown sends keep the question closed;
+- an unreadable Orca makes the approval wait, then one send;
+- a paired server that is down reads as not read.
+
 Still open:
 
-- U3, U4 (visibility, side panel, entry points), U7 (§2.3).
+- U4 (visibility, side panel, entry points) and U7 (§2.3): the owner's look in
+  Claude.
+- The failure paths against the real Orca and Agent Auth: they need a
+  disposable test bot again.
 - Weave adds nothing to DependencyBoard's owner and agent lanes while its
   Item store keeps no collaborations (F18). Showing such work again needs a
   Weave change, which this plan does not make (§6.9).
