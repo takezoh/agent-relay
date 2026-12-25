@@ -252,23 +252,52 @@ func TestGetItemResultFitsTheBudget(t *testing.T) {
 func TestProjectWorkerOmitsEmptyFields(t *testing.T) {
 	got := ProjectWorker("bot-1", "ctx_arg", orca.Worker{
 		DispatchID: "ctx_0000000000a1", State: "ready", Stage: "input_accepted",
-		Liveness: "live", Activity: "working", LastActivity: "just now", WaitingOnHuman: "unknown",
+		Liveness: "live", AgentState: "blocked",
 	})
 	view := decodeMap(t, got)
 	want := jsonMap(t, `{
 	  "bot":"bot-1","dispatch":"ctx_0000000000a1","state":"ready","stage":"input_accepted",
-	  "liveness":"live","activity":"working","last_activity":"just now","waiting_on_human":"unknown"
+	  "liveness":"live","activity":"blocked","waiting_on_human":"yes"
 	}`)
 	if !reflect.DeepEqual(view, want) {
 		t.Fatalf("worker = %v, want %v", view, want)
 	}
 	settled := decodeMap(t, ProjectWorker("bot-1", "ctx_arg", orca.Worker{State: "settled"}))
-	if settled["dispatch"] != "ctx_arg" {
-		t.Fatalf("dispatch fallback = %v", settled)
+	if settled["dispatch"] != "ctx_arg" || settled["waiting_on_human"] != "unknown" {
+		t.Fatalf("dispatch fallback and unknown wait = %v", settled)
 	}
-	for _, key := range []string{"activity", "last_activity", "stage", "liveness", "waiting_on_human"} {
+	for _, key := range []string{"activity", "stage", "liveness"} {
 		if _, ok := settled[key]; ok {
 			t.Fatalf("%s must be omitted when empty: %v", key, settled)
+		}
+	}
+}
+
+// Orca's own rule: blocked or waiting needs a person; working or done does
+// not; only a live agent's state counts, except a wait Orca's probe proved.
+func TestWaitingOnHuman(t *testing.T) {
+	proved := orca.AgentWait{Looked: true, Waiting: true, Reason: "interactive prompt", Source: "hook"}
+	cases := []struct {
+		name   string
+		worker orca.Worker
+		want   string
+	}{
+		{"chat worker at a permission prompt", orca.Worker{Liveness: "live", AgentState: "blocked"}, WaitingYes},
+		{"agent that reports waiting", orca.Worker{Liveness: "live", AgentState: "waiting"}, WaitingYes},
+		{"working", orca.Worker{Liveness: "live", AgentState: "working"}, WaitingNo},
+		{"idle at its prompt, waiting for mail", orca.Worker{Liveness: "live", AgentState: "done"}, WaitingNo},
+		{"probe looked and found no wait", orca.Worker{Liveness: "live", AgentState: "working", Wait: orca.AgentWait{Looked: true}}, WaitingNo},
+		{"probe found a prompt", orca.Worker{Liveness: "live", AgentState: "working", Wait: proved}, WaitingYes},
+		{"probe found a prompt, liveness not proven", orca.Worker{Liveness: "unverifiable", Wait: proved}, WaitingYes},
+		{"exited", orca.Worker{Liveness: "exited", AgentState: "blocked"}, WaitingNo},
+		{"blocked but liveness not proven", orca.Worker{Liveness: "unverifiable", AgentState: "blocked"}, WaitingUnknown},
+		{"live with no agent state", orca.Worker{Liveness: "live"}, WaitingUnknown},
+		{"live with a state Orca may add later", orca.Worker{Liveness: "live", AgentState: "unknown"}, WaitingUnknown},
+		{"nothing read", orca.Worker{}, WaitingUnknown},
+	}
+	for _, c := range cases {
+		if got := WaitingOnHuman(c.worker); got != c.want {
+			t.Errorf("%s: WaitingOnHuman = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

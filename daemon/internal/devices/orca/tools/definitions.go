@@ -77,7 +77,7 @@ const getItemDefinition = `{
 const getWorkerDefinition = `{
   "name": "get_worker",
   "title": "Get worker state",
-  "description": "Read one Orca worker's state, stage, liveness and activity by dispatch id. Read-only.",
+  "description": "Read one Orca worker's state, stage, liveness, agent status and whether it waits on a human (waiting_on_human: yes, no or unknown), by dispatch id. Read-only.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,

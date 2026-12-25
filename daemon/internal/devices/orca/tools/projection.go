@@ -110,14 +110,49 @@ type GetItemResult struct {
 
 // GetWorkerResult is the get_worker structuredContent.
 type GetWorkerResult struct {
-	Bot            string `json:"bot"`
-	Dispatch       string `json:"dispatch"`
-	State          string `json:"state,omitempty"`
-	Stage          string `json:"stage,omitempty"`
-	Liveness       string `json:"liveness,omitempty"`
-	Activity       string `json:"activity,omitempty"`
-	LastActivity   string `json:"last_activity,omitempty"`
-	WaitingOnHuman string `json:"waiting_on_human,omitempty"`
+	Bot      string `json:"bot"`
+	Dispatch string `json:"dispatch"`
+	State    string `json:"state,omitempty"`
+	Stage    string `json:"stage,omitempty"`
+	Liveness string `json:"liveness,omitempty"`
+	// Activity is the worker agent's status as Orca records it: working,
+	// blocked, waiting or done.
+	Activity string `json:"activity,omitempty"`
+	// WaitingOnHuman is "yes", "no" or "unknown" (WaitingOnHuman).
+	WaitingOnHuman string `json:"waiting_on_human"`
+}
+
+// Whether a worker waits on a person, as WaitingOnHuman answers it.
+const (
+	WaitingYes     = "yes"
+	WaitingNo      = "no"
+	WaitingUnknown = "unknown"
+)
+
+// WaitingOnHuman applies Orca's own rule for a worker that needs a person.
+// Orca's bot sidebar marks an agent as needing you when its state is blocked
+// or waiting ("blocked and waiting both mean the agent needs a person; which
+// one appears depends on the agent", `orca agent list`); a Claude chat worker
+// at a permission prompt reads blocked. Orca's wait probe (agentWait), where
+// it ran, names such a prompt directly. A live agent that is working or done
+// (idle at its prompt, waiting for mail) does not wait on a person, and an
+// exited worker waits on nothing. Anything else is unknown, never no.
+func WaitingOnHuman(worker orca.Worker) string {
+	if worker.Wait.Waiting {
+		return WaitingYes
+	}
+	switch worker.Liveness {
+	case "exited":
+		return WaitingNo
+	case "live":
+		switch worker.AgentState {
+		case "blocked", "waiting":
+			return WaitingYes
+		case "working", "done":
+			return WaitingNo
+		}
+	}
+	return WaitingUnknown
 }
 
 // ProjectItem turns an Orca item into the tool's list shape.
@@ -241,9 +276,8 @@ func ProjectWorker(botID, dispatch string, worker orca.Worker) GetWorkerResult {
 		State:          worker.State,
 		Stage:          worker.Stage,
 		Liveness:       worker.Liveness,
-		Activity:       worker.Activity,
-		LastActivity:   worker.LastActivity,
-		WaitingOnHuman: worker.WaitingOnHuman,
+		Activity:       worker.AgentState,
+		WaitingOnHuman: WaitingOnHuman(worker),
 	}
 }
 

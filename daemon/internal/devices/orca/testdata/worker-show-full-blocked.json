@@ -1,0 +1,217 @@
+{
+  "ok": true,
+  "result": {
+    "dispatch": {
+      "id": "ctx_0000000000a1",
+      "runId": "x",
+      "taskId": "x",
+      "task_id": "x",
+      "contractVersion": 1,
+      "assigneeHandle": "x",
+      "assigneePaneKey": "x",
+      "processIncarnation": "x",
+      "capabilityRevokedAt": null,
+      "retryOfDispatchId": null,
+      "creatorDispatchId": null,
+      "followUpOf": null,
+      "hostScope": {
+        "kind": "local",
+        "hostId": "local"
+      },
+      "status": "dispatched",
+      "failureCount": 0,
+      "lastFailure": null,
+      "terminationReason": null,
+      "depth": 1,
+      "dispatchedAt": "x",
+      "completedAt": null,
+      "createdAt": "x",
+      "lastHeartbeatAt": null,
+      "progressNote": null,
+      "progressUpdatedAt": null
+    },
+    "worker": {
+      "dispatchId": "ctx_0000000000a1",
+      "runtimeEpoch": "x",
+      "state": "ready",
+      "stage": "input_accepted",
+      "worktreeId": "x",
+      "agentTerminalHandle": "x",
+      "setupState": "not_configured",
+      "effects": [
+        {
+          "kind": "worktree",
+          "action": "created_child",
+          "id": "x",
+          "name": "x",
+          "createdAt": 1798186074810,
+          "hostScope": "x"
+        },
+        {
+          "kind": "setup",
+          "action": "skip",
+          "requested": "inherit",
+          "effective": "skip",
+          "source": "orchestration_default",
+          "hookFound": false,
+          "startupPolicy": "x",
+          "state": "not_configured"
+        },
+        {
+          "kind": "terminal",
+          "role": "agent",
+          "action": "created",
+          "id": "x",
+          "sessionId": "x",
+          "surface": "background"
+        },
+        {
+          "kind": "dispatch_input",
+          "role": "agent",
+          "id": "x",
+          "state": "accepted"
+        }
+      ],
+      "residualResources": [
+        {
+          "kind": "worktree",
+          "action": "created_child",
+          "id": "x",
+          "name": "x",
+          "createdAt": 1798186074810,
+          "hostScope": "x"
+        },
+        {
+          "kind": "terminal",
+          "role": "agent",
+          "action": "created",
+          "id": "x",
+          "sessionId": "x",
+          "surface": "background"
+        }
+      ],
+      "startOptions": {
+        "worktree": "x",
+        "mode": {
+          "mode": "structured",
+          "preferred": "structured",
+          "reason": "chat_lineage",
+          "detail": "x"
+        },
+        "resolvedWorktreeId": null,
+        "name": null,
+        "repo": "x",
+        "baseBranch": null,
+        "terminal": null,
+        "agent": "claude",
+        "launch": {
+          "requested": {
+            "agent": "claude",
+            "model": "x",
+            "effort": "xhigh"
+          },
+          "effective": {
+            "agent": "claude",
+            "model": "x",
+            "effort": "xhigh"
+          }
+        },
+        "timeoutMs": 60000,
+        "setup": "run",
+        "setupSource": "orchestration_default",
+        "runtime": {
+          "source": "admitted",
+          "model": "x",
+          "effort": "xhigh"
+        }
+      },
+      "lastError": null,
+      "createdAt": "x",
+      "updatedAt": "x"
+    },
+    "projection": {
+      "id": "x",
+      "dispatchId": "x",
+      "taskId": "x",
+      "runId": "x",
+      "role": "worker",
+      "parent": null,
+      "provider": {
+        "id": "claude",
+        "model": "x"
+      },
+      "host": {
+        "kind": "local",
+        "id": "local"
+      },
+      "workspace": {
+        "id": "x",
+        "kind": "folder_or_worktree"
+      },
+      "stage": {
+        "worker": "ready",
+        "dispatch": "dispatched",
+        "detail": "input_accepted",
+        "activity": "blocked"
+      },
+      "outcome": "in_progress",
+      "liveness": {
+        "verdict": "live",
+        "observedAt": 1798186133247,
+        "source": "execution_host"
+      },
+      "evidence": {
+        "durable": true,
+        "liveStatus": "fresh",
+        "lastObservedAt": 1798186133144
+      },
+      "resource": {
+        "state": "owned",
+        "id": "x",
+        "ownerDispatchId": "x",
+        "releaseState": "not_requested",
+        "terminalState": "active"
+      },
+      "nextAction": {
+        "kind": "none",
+        "argv": []
+      },
+      "attention": {
+        "categories": [],
+        "requiresAction": false
+      }
+    },
+    "handedOnTo": null,
+    "terminalResource": {
+      "id": "x",
+      "ownershipState": "owned",
+      "releaseState": "not_requested",
+      "retainedReason": null,
+      "terminalHandle": "x",
+      "worktreeId": "x",
+      "endpointId": "x",
+      "endpointIncarnation": "x",
+      "originDispatchId": "x",
+      "ownerDispatchId": "x",
+      "priorOwnerDispatchIds": [],
+      "releaseRequestedAt": null,
+      "releaseCompletedAt": null,
+      "releaseError": null,
+      "recoveryAttemptCount": 0,
+      "lastRecoveryAt": null,
+      "autoReleaseAt": null,
+      "archive": {
+        "source": null,
+        "status": null
+      }
+    },
+    "terminal": null,
+    "observation": {
+      "status": "live",
+      "exactWorker": true,
+      "addressable": true
+    },
+    "autoReleaseAt": null,
+    "coordinatedFrom": null
+  }
+}

@@ -113,6 +113,22 @@ may call them.
 | `get_worker` | `bot`, `dispatch` |
 | `decide` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask), or `approval_id` |
 
+`get_worker` reads `orca orchestration worker-show --json --full` and returns
+`state`, `stage`, `liveness`, `activity` (the worker agent's status as Orca
+records it: `working`, `blocked`, `waiting` or `done`) and `waiting_on_human`:
+
+- `yes` when Orca's wait probe names a prompt only a human can answer, or the
+  live agent is `blocked` or `waiting`. That is Orca's own rule: its bot
+  sidebar marks such an agent as needing you, and a Claude chat worker at a
+  permission prompt reads `blocked`.
+- `no` when the live agent is `working` or `done` (idle at its prompt, waiting
+  for mail), or the worker has exited.
+- `unknown` otherwise, for example when Orca cannot prove the worker is live.
+
+The concise `worker-show` is not used: it prints a background task or a stalled
+model in place of the agent's status, and its `waitingOnHuman` is `unknown` for
+every chat worker, because Orca's wait probe does not run for them.
+
 `decide` makes an answer to a Needs-you question the owner's before any bot
 gets it:
 

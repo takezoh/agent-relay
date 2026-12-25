@@ -3,6 +3,8 @@ package orca
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -63,7 +65,7 @@ func TestReadArgv(t *testing.T) {
 			},
 			want: []string{
 				"orchestration", "worker-show", "--dispatch", "ctx_0000000000a1",
-				"--environment", "orca.sbx", "--json",
+				"--environment", "orca.sbx", "--json", "--full",
 			},
 		},
 		{
@@ -73,7 +75,7 @@ func TestReadArgv(t *testing.T) {
 				return err
 			},
 			want: []string{
-				"orchestration", "worker-show", "--dispatch", "ctx_0000000000a1", "--json",
+				"orchestration", "worker-show", "--dispatch", "ctx_0000000000a1", "--json", "--full",
 			},
 		},
 	}
@@ -148,5 +150,57 @@ func TestReadRefusalWithExitZeroIsACLIError(t *testing.T) {
 				t.Fatalf("CLIError = %+v", cliErr)
 			}
 		})
+	}
+}
+
+// ParseWorker reads the full record Orca prints: testdata holds a real
+// `worker-show --json --full` answer of a Claude chat worker at a permission
+// prompt, with its identifiers replaced. A chat worker's record has no
+// observation.agentWait at all: Orca's wait probe never ran for it.
+func TestParseWorkerReadsTheFullRecord(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "worker-show-full-blocked.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := ParseEnvelope(raw)
+	if err != nil || !envelope.OK {
+		t.Fatalf("envelope = %+v, %v", envelope, err)
+	}
+	worker, err := ParseWorker(envelope.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Worker{DispatchID: "ctx_0000000000a1", State: "ready", Stage: "input_accepted", Liveness: "live", AgentState: "blocked"}
+	if worker != want {
+		t.Fatalf("worker = %+v, want %+v", worker, want)
+	}
+}
+
+// agentWait: absent (never looked), null (looked, no wait) and a value.
+func TestParseWorkerAgentWait(t *testing.T) {
+	cases := []struct {
+		name        string
+		observation string
+		want        AgentWait
+	}{
+		{"absent", `{"status":"live"}`, AgentWait{}},
+		{"null", `{"status":"live","agentWait":null}`, AgentWait{Looked: true}},
+		{"value", `{"status":"live","agentWait":{"reason":"Allow Bash?","source":"hook"}}`,
+			AgentWait{Looked: true, Waiting: true, Reason: "Allow Bash?", Source: "hook"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw := `{"worker":{"dispatchId":"ctx_1","state":"ready"},"projection":{"liveness":{"verdict":"live"},"stage":{"activity":"working"}},"observation":` + c.observation + `}`
+			worker, err := ParseWorker([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if worker.Wait != c.want || worker.AgentState != "working" || worker.DispatchID != "ctx_1" {
+				t.Fatalf("worker = %+v, want wait %+v", worker, c.want)
+			}
+		})
+	}
+	if _, err := ParseWorker([]byte(`{"observation":{"agentWait":"yes"}}`)); err == nil {
+		t.Fatal("an agentWait that is not an object must be an error")
 	}
 }

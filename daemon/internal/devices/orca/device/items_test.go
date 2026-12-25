@@ -413,7 +413,7 @@ func TestGetWorkerProjectsAndTimesOut(t *testing.T) {
 		}
 		return orca.Worker{
 			DispatchID: dispatch, State: "ready", Stage: "input_accepted",
-			Liveness: "live", Activity: "working", LastActivity: "just now", WaitingOnHuman: "unknown",
+			Liveness: "live", AgentState: "blocked",
 		}, nil
 	}
 	d := newItemsDevice(t, items, orca.Bot{ID: itemsBotA, Name: "Developer"})
@@ -421,7 +421,7 @@ func TestGetWorkerProjectsAndTimesOut(t *testing.T) {
 		fmt.Sprintf(`{"bot":%q,"dispatch":"ctx_0000000000a1"}`, itemsBotA)))
 	_, structured := decodeStructured[tools.GetWorkerResult](t, result)
 	if structured.Bot != itemsBotA || structured.Dispatch != "ctx_0000000000a1" || structured.State != "ready" ||
-		structured.WaitingOnHuman != "unknown" || structured.LastActivity != "just now" {
+		structured.Activity != "blocked" || structured.WaitingOnHuman != "yes" {
 		t.Fatalf("worker = %+v", structured)
 	}
 	timedOut := d.ToolCall(context.Background(), callFrame("tc_2", "get_worker",

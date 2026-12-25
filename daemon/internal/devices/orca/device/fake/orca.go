@@ -567,7 +567,28 @@ func (o *Orca) workerShow(args []string) orca.Result {
 	if !ok {
 		return orca.Result{Stdout: errorJSON("not_found", "No worker "+dispatch)}
 	}
-	return okJSON(worker)
+	return okJSON(fullWorkerRecord(worker))
+}
+
+// fullWorkerRecord is the `worker-show --json --full` record of a worker, in
+// the nesting Orca uses, with only the fields orca.ParseWorker reads.
+func fullWorkerRecord(worker orca.Worker) map[string]any {
+	observation := map[string]any{"status": worker.Liveness, "exactWorker": true}
+	if worker.Wait.Looked {
+		observation["agentWait"] = nil
+		if worker.Wait.Waiting {
+			observation["agentWait"] = map[string]any{"reason": worker.Wait.Reason, "source": worker.Wait.Source}
+		}
+	}
+	return map[string]any{
+		"dispatch": map[string]any{"id": worker.DispatchID},
+		"worker":   map[string]any{"dispatchId": worker.DispatchID, "state": worker.State, "stage": worker.Stage},
+		"projection": map[string]any{
+			"liveness": map[string]any{"verdict": worker.Liveness},
+			"stage":    map[string]any{"worker": worker.State, "activity": worker.AgentState},
+		},
+		"observation": observation,
+	}
 }
 
 func okJSON(result any) orca.Result {
