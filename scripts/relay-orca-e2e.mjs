@@ -186,21 +186,25 @@ try {
   assert.deepEqual(listed.bots.map((bot) => bot.bot).sort(), agents.map((agent) => agent.agent_id).sort());
   const readable = listed.bots.filter((bot) => bot.ok);
   assert.ok(readable.length > 0, `no bot could be read: ${JSON.stringify(listed.bots.map((bot) => bot.error))}`);
-  const withItem = readable.find((bot) => bot.items.length > 0);
-  let detail = "no bot has an open item, so get_item and get_worker were not called";
-  if (withItem) {
-    const item = withItem.items[0];
-    const shown = await deviceTool("get_item", { bot: withItem.bot, item: item.number });
+  // get_item and get_worker for one item of every readable bot, so bots on a
+  // paired server are read through the daemon too (design U3).
+  const reads = [];
+  for (const bot of readable) {
+    const item = bot.items.find((entry) => entry.workers.length > 0) ?? bot.items[0];
+    if (!item) continue;
+    const shown = await deviceTool("get_item", { bot: bot.bot, item: item.number });
     assert.equal(shown.item.number, item.number);
     assert.equal(typeof shown.item.description, "string");
-    detail = `get_item #${item.number} (${shown.events.length} events)`;
+    let read = `${bot.name}: get_item #${item.number} (${shown.events.length} events)`;
     const worker = item.workers.at(-1);
     if (worker) {
-      const state = await deviceTool("get_worker", { bot: withItem.bot, dispatch: worker.dispatch });
+      const state = await deviceTool("get_worker", { bot: bot.bot, dispatch: worker.dispatch });
       assert.equal(typeof state.state, "string");
-      detail += `, get_worker (${state.state})`;
+      read += `, get_worker (${state.state}${state.waiting_on_human ? `, waiting_on_human ${state.waiting_on_human}` : ""})`;
     }
+    reads.push(read);
   }
+  const detail = reads.length === 0 ? "no bot has an open item, so get_item and get_worker were not called" : reads.join("; ");
   console.log(`PASS: get_device_tools lists the three read tools; list_items read ${readable.length} of ${listed.bots.length} bots; ${detail}.`);
 
   if (target === undefined) {
