@@ -172,9 +172,12 @@ type workerKey struct {
 }
 
 func newWorkerReads(ctx context.Context, items ItemsPort) *workerReads {
-	readCtx, cancel := context.WithCancel(ctx)
+	var readCtx context.Context
+	var cancel context.CancelFunc
 	if deadline, ok := ctx.Deadline(); ok {
 		readCtx, cancel = context.WithDeadline(ctx, deadline.Add(-workerWaitMargin))
+	} else {
+		readCtx, cancel = context.WithCancel(ctx)
 	}
 	return &workerReads{items: items, ctx: readCtx, cancel: cancel, sem: make(chan struct{}, 4), waits: map[workerKey]string{}}
 }

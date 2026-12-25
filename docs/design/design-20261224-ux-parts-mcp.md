@@ -165,7 +165,7 @@ UX MCP server added to a host such as Claude.
 | U3 | Settled on 2026-12-25. The end-to-end harness, with the real Orca CLI and read only, read 6 of 6 bots through `call_device_tool`. `get_item` worked on a local bot and on three bots of the paired server. `get_worker` worked on a local bot's worker and on one of the paired server; both were `ready` with `waiting_on_human` "unknown" while it read the concise record. Since it reads the full record (F20), it answered for every running worker on both, and `yes` for a worker at a permission prompt. | — |
 | U4 | Which MCP revision Claude and ChatGPT send today; how Claude enforces app-only visibility; whether the owner's organization has the side panel and entry points. The revision is settled for Claude on 2026-12-25, from the UX MCP's logs. Claude (web and Claude Code alike) first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. After the UX MCP's "Method not found", it uses 2025-11-25 (`initialize`, or the session it already has) and works. That happened for every one of the 17 `server/discover` requests in the logs. The board renders inline, and the commit tools work from it. | visibility, side panel and entry points need the owner's look in Claude; ChatGPT only if the owner uses it |
 | U5 | Settled on 2026-12-25. The resource: the 271 KiB board renders in Claude. The tool result: Claude's published threshold is about 150,000 characters (F21), so every view now stays under 100,000 (§6.3). Measured with synthetic boards: the show tools pass 150,000 characters at about 400 Orca items with long questions (DecisionDeck), sooner with Weave's 200 entries added (HorizonMatrix), while today's real boards are 5,175 to 14,382 characters. The view itself is not the limit: in headless Chrome through the SDK's own host, a 5.7 million-character board rendered in 1.3 s. | the owner's Claude on a phone, to see a long board inline and in full screen (§6.8) |
-| U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. Later the same day the owner's `show_blockers` read the relay in 12.4 s and 4.0 s. On production's path (an executors file: this computer's Orca, and the sandbox VM's through `sbx exec`), measured with a separate relayd on a local Worker, read only, on a busy computer: `list_items` for every bot took 1.3 to 2.0 s after its first call, and 2.9 to 4.7 s with `worker_waits`. A VM bot's CLI call costs about 0.8 to 1.5 s through `sbx exec`, and its worker reads barely run side by side (one VM bot with three running workers: 0.9 to 1.5 s for its list, 2.2 to 4.5 s with their waits), while a worker on this computer reads in about 0.1 s. Overlapping each bot's worker reads with the other bots' list reads took the median of four runs from 3.96 s to 3.59 s. Reading a VM bot's running workers in one `orchestration worker-list --json --full` call (about 0.9 s through `sbx exec` for all of them, where Orca's record carries the agent state of each chat worker) would cut more; it is not done. A first call after relayd starts also reads every executor's bot list. | the owner's sense of speed on the board |
+| U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. Later the same day the owner's `show_blockers` read the relay in 12.4 s and 4.0 s. On production's path (an executors file: this computer's Orca, and the sandbox VM's through `sbx exec`), measured with a separate relayd on a local Worker, read only, on a busy computer: `list_items` for every bot took 1.3 to 2.0 s after its first call, and 2.9 to 4.7 s with `worker_waits`. A VM bot's CLI call costs about 0.8 to 1.5 s through `sbx exec`, and its worker reads barely run side by side (one VM bot with three running workers: 0.9 to 1.5 s for its list, 2.2 to 4.5 s with their waits), while a worker on this computer reads in about 0.1 s. Overlapping each bot's worker reads with the other bots' list reads took the median of four runs from 3.97 s to 3.59 s. Reading a VM bot's running workers in one `orchestration worker-list --json --full` call (about 0.9 s through `sbx exec` for all of them, where Orca's record carries the agent state of each chat worker) would cut more; it is not done. A first call after relayd starts also reads every executor's bot list. | the owner's sense of speed on the board |
 | U7 | Settled on 2026-12-25. A Project chat draws no view: it advertises no UI extension (F24), so the owner works from the tools' text there (§6.3). Duet's client is a claude.ai chat, which renders views as Claude does, and its scheduled task does not (F23). | — |
 | U8 | Settled: the owner's first `/weave/connect` on 2026-12-25 completed. Weave's Access OAuth server took the BFF's registration with its callback, PKCE and the code exchange, and the reads use that token. | — |
 
@@ -709,22 +709,36 @@ call does not move "since last seen".
 
 Where no view is drawn (a Project chat, F24), the text carries what the owner
 needs. DependencyBoard's text names each lane and its entries, so who must
-act next reads as words. The questions' text (DecisionDeck, BatchTriageList)
-gives each question as `<bot>: <title> (ref <ref>)`, its context, and one line
-per ask: `ask <n>: <question> Options: "<label>" (recommended; <detail>), …`;
-a question whose answer waits for approval shows its state and the approval
-page instead of options. A last line tells the model to send the owner's
-choices with one `ux_submit`, refs and labels exactly as listed, and to give
-the owner the approval page. `ux_submit` and `ux_decision_status` are visible
-to the model for this, and their descriptions and the server instructions
-say so; nothing reaches a bot before the owner approves in Agent Auth (D1).
+act next reads as words. The questions' text gives each question as
+`<bot>: <title> (ref <ref>)` and one line per ask: `ask <n>: <question>
+Options: "<label>" (recommended), …`, each label a JSON string. DecisionDeck's
+text adds the question's context and each option's detail; BatchTriageList's,
+like its rows, gives the labels only. A question whose answer waits for
+approval shows its state and the approval page instead of options. A last
+line tells the model to send the owner's choices with one `ux_submit`, refs
+and labels exactly as listed, with an answer to every ask of each question it
+sends (Orca refuses the whole approval otherwise, so it asks the owner for a
+missing one first), and to give the owner the approval page. `ux_submit` and
+`ux_decision_status` are visible to the model for this, and their
+descriptions and the server instructions say so; nothing reaches a bot before
+the owner approves in Agent Auth (D1). An approval's per-item outcome is in
+`ux_decision_status`' structured result, not in its text.
+
 Measured with `claude -p` against a stub that has no UI extension, in a
-Project context: asked for the waiting questions and then given answers to
-two of them in words, the model sent both in one `ux_submit` with the exact
-refs, ask numbers and labels, and gave the approval page, in 20 of 20 runs
-(10 Japanese, 10 English); before the change, in 0 of 20, because
-`ux_submit` was hidden from it and the text had no refs or labels. With the
-new texts, F25's runs still picked the right tool every time.
+Project context, asked for the waiting questions and then given answers to two
+of them in words:
+- before the change, 0 of 20 runs sent the answers: `ux_submit` was hidden
+  from the model and the text had no refs or labels;
+- after it, all 20 runs (10 Japanese, 10 English) sent both in one `ux_submit`
+  with the exact refs, ask numbers and labels, and gave the approval page;
+- when the owner left out one of the certificate question's two asks, the
+  model without the every-ask line sent the incomplete question in 9 of 10
+  runs, which Orca refuses with the whole approval; with it, in 0 of 10, each
+  asking the owner for the missing answer.
+
+With the new texts, F25's tool choice held: 540 of 540 runs called the right
+tool, and none called `ux_submit` unasked. About half of the question views
+also read the pending approval's status, a read only.
 
 Every `show_*` result, its text and its ViewSpec as JSON, stays under 100,000
 characters, a third under Claude's threshold of about 150,000 (F21, U5).
