@@ -2,7 +2,8 @@
 
 Status (2026-12-25): the owner took the recommendations of §0.2, and every
 change planned here is deployed: `relayd` from agent-relay main through #14 on
-the Orca computer, and Agent Briefing (its own repository) through its #12. P0
+the Orca computer, and the server (its own repository; deployed under its
+former name, renamed Agent Briefing on 2026-12-26, §1.1) through its #12. P0
 gave outcome B. The owner confirmed in production that the views render and
 that batch answering reaches the bots; seen time and P4 (Weave) show Weave's
 lanes. Weave as deployed is its Item Worker (F18): §5.2, §5.4 and §6.6 follow
@@ -191,7 +192,7 @@ Agent Briefing Worker (BFF)
   ├─ MCP dispatcher: show_* tools, ui://agent-briefing/board, submit_answers, answer_status, mark_seen
   ├─ adapters (pure): Orca data → ViewSpec, Weave data → ViewSpec
   ├─ Durable Object BriefingState: Weave OAuth token (sealed), seen times
-  ├─ per request: WSS /device/ws (service token); device ws:<client id>:<briefing host>, Agent "briefing"
+  ├─ per request: WSS /device/ws (service token); device ws:<client id>:agent-briefing, Agent "briefing"
   │     └─▶ relay router ── tool_call ──▶ Orca device (relayd on the Orca computer)
   │                                         ├─ orca bot item list / show
   │                                         ├─ orca orchestration worker-show
@@ -208,7 +209,7 @@ Agent Briefing Worker (BFF)
   freezes them in Agent Auth through the Orca device; the owner approves on
   the Agent Auth page; the daemon, which watches the approval, sends them. The
   view only reports progress (§4.2, §6.6).
-- **What the relay sees.** One more device (`ws:<client id>:<briefing host>`) with one
+- **What the relay sees.** One more device (`ws:<client id>:agent-briefing`) with one
   Agent, `briefing`, that calls the Orca device's tools. No router operation, frame or
   edge change (F2, F4).
 
@@ -902,7 +903,7 @@ in production with Opus (estimated, not measured there).
 |---|---|---|
 | Host → `POST /mcp` | Access OAuth token for Agent Briefing's audience | owner only; the audience is exclusive to this route |
 | Owner → `/weave/connect` | interactive Access session, human audience | used once, and again only to reconnect |
-| BFF → relay `/device/ws` | an Access service token for the device application | device id `ws:<client id>:<briefing host>`; principal `machine`; declares Agent `briefing` |
+| BFF → relay `/device/ws` | an Access service token for the device application | device id `ws:<client id>:agent-briefing`; principal `machine`; declares Agent `briefing` |
 | BFF → Weave Remote MCP | OAuth bearer from the connection | Weave sees the shared AI actor (F15) |
 | Orca device → Agent Auth | the daemon's relay Service Token, admitted by the Access application in front of Agent Auth's `/device/*` (Agent Auth has no caller registry: that application's policy is its allowlist) | only the daemon can read the requests it created (F7) |
 | Owner → Agent Auth approval page | interactive Access session, human-only audience | the human decision (F7) |
@@ -1015,8 +1016,9 @@ P2 is implemented and tested with fakes of Agent Auth, Orca and the clock.
 
 Progress on 2026-12-25. P2 is deployed: `relayd` on the Orca computer runs
 with `--agent-auth-origin` and `--agent-auth-approver`, and a real approval
-went end to end on the disposable test bot. P3 is deployed: Agent Briefing
-repository's Worker behind its own Access application (owner login, OAuth for
+went end to end on the disposable test bot. P3 is deployed: the server's
+Worker (under its former name; renamed Agent Briefing on 2026-12-26, §1.1)
+behind its own Access application (owner login, OAuth for
 the Claude connector), with a Service Token admitted by the relay's device
 application. P5, first part: the owner confirmed in production that the views
 render in Claude and that answering several questions in one approval reaches
@@ -1197,11 +1199,12 @@ Still open:
 
 - The switch to the renamed Worker (§1.1, owner's steps): deploy
   `agent-briefing` beside the deployed Worker, with its own domain, Access
-  applications, Service Token, secrets and Durable Object; admit its Service
-  Token in the relay's device application and add its Weave callback to
-  Weave's allowed callbacks; switch the Claude connector to it and connect
-  Weave once; after the owner's approval, delete the old Worker, its Access
-  applications, Service Token and callback. The relay, the Orca device and
+  applications, Service Token, secrets and Durable Object (the relay's device
+  application admits any valid service token and is not edited), and add its
+  Weave callback to Weave's allowed callbacks, keeping the existing ones;
+  switch the Claude connector to it and connect Weave once; after the owner's
+  approval, detach the old Worker's custom domain, then delete the old Worker,
+  its Access applications, Service Token and callback. The relay, the Orca device and
   Agent Auth need no change: the new Worker is another device
   (`ws:<client id>:agent-briefing`) whose Agent `briefing` calls the same
   `list_items` and `decide`. The steps are in the agent-briefing README.
