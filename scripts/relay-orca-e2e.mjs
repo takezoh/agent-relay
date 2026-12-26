@@ -204,7 +204,7 @@ try {
     assert.equal(typeof shown.item.description, "string");
     reads.push(`${bot.name}: get_item #${item.number} (${shown.events.length} events)`);
   }
-  // get_worker for every running worker, as the UX MCP's DependencyBoard reads
+  // get_worker for every running worker, as Agent Briefing's DependencyBoard reads
   // them, and for --worker (a throwaway worker, read through a bot on the same
   // Orca host). Each answers whether it waits on a human.
   const waits = [];
@@ -220,7 +220,7 @@ try {
       for (const worker of item.workers.filter((entry) => entry.state === "working")) await readWorker(bot, worker.dispatch);
     }
   }
-  // The same waits in one call, as the UX MCP's DependencyBoard reads them.
+  // The same waits in one call, as Agent Briefing's DependencyBoard reads them.
   const withWaits = await deviceTool("list_items", { worker_waits: true });
   const inOneCall = withWaits.bots.flatMap((bot) => bot.items.flatMap((item) => item.workers.filter((entry) => entry.state === "working")));
   for (const entry of inOneCall) assert.ok(["yes", "no", "unknown"].includes(entry.waiting_on_human), `list_items worker_waits: ${JSON.stringify(entry)}`);
