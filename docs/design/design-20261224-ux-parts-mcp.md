@@ -1,8 +1,8 @@
-# Generic UX parts and a BFF UX MCP over Weave and the relay (2026-12-24)
+# Generic UX parts and Agent Briefing, a BFF MCP over Weave and the relay (2026-12-24)
 
 Status (2026-12-25): the owner took the recommendations of §0.2, and every
 change planned here is deployed: `relayd` from agent-relay main through #14 on
-the Orca computer, and the UX MCP (its own repository) through its #12. P0
+the Orca computer, and Agent Briefing (its own repository) through its #12. P0
 gave outcome B. The owner confirmed in production that the views render and
 that batch answering reaches the bots; seen time and P4 (Weave) show Weave's
 lanes. Weave as deployed is its Item Worker (F18): §5.2, §5.4 and §6.6 follow
@@ -16,11 +16,13 @@ answers the questions in the tools' text (§6.3), did so for a real bot on
 2026-12-25, and decided that text is enough in a Project: the board gets no
 browser page (D2). On 2026-12-26 the conversation-first screen the owner
 approved for 「いまどうなっている？」 (§5.7) is implemented and tested, not
-deployed. What is still open is listed in §6.8.
+deployed. The same day the owner renamed the server Agent Briefing (§1.1);
+the renamed Worker is a new Worker beside the deployed one and is not deployed
+yet. What is still open is listed in §6.8.
 
 Scope, in the order the request lists it: (a) the tools the relay's Orca device
 adds, (b) the ViewSpec schemas of four generic UX parts and the AppBridge they
-talk through, (c) the UX MCP's configuration, authentication and
+talk through, (c) Agent Briefing's configuration, authentication and
 implementation plan. Facts carry an `F` number and their source (§2.1);
 inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
 
@@ -29,7 +31,7 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
 ### 0.1 Conclusion
 
 1. **Split as discussed.** Weave is the data layer and the relay is the Agent
-   connection layer; the UX is its own MCP server, a thin Cloudflare Worker
+   connection layer; Agent Briefing is its own MCP server, a thin Cloudflare Worker
    (BFF) in a new repository, like slack-relay. Weave gets no relay dependency.
    The BFF keeps no business data: every view is read fresh. It stores only
    its Weave OAuth token and one "last seen" time per view (§6.5).
@@ -72,23 +74,23 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
    "answer as the owner" command, so a decision reaches a bot as a hand-off on
    its item (F10), and whether that clears Needs you is unverified (U1).
 7. **Order of work** (§6.8): relay daemon reads, then `decide` with Agent
-   Auth, then the UX MCP with Orca data, then the Weave adapter, then deploy
+   Auth, then Agent Briefing with Orca data, then the Weave adapter, then deploy
    and host checks (owner steps).
 
 ### 0.2 What the owner decides
 
 Terms used in the table: a **commit** is the owner pressing "Commit" after
 picking answers to one or more questions in DecisionDeck (one question per
-card) or BatchTriageList (many questions as rows); the **UX connector** is the
-UX MCP server added to a host such as Claude.
+card) or BatchTriageList (many questions as rows); the **Agent Briefing connector** is the
+Agent Briefing server added to a host such as Claude.
 
 | # | Decision | Recommendation | Consequence of the other choice |
 |---|---|---|---|
-| D1 | What makes a decision the owner's before `decide` sends it | **Agent Auth approval per commit.** One commit carries every answer picked, so one approval page covers a batch. What it costs the owner: each commit opens the approval page in a browser signed in to Access (on mobile this leaves Claude for the browser), and the approval must come within 15 minutes of the commit (F7). The owner does not need to come back to the conversation afterwards: the daemon sends on approval (§4.2). | Accept any `decide` call from the UX MCP's Agent: one tap applies, but any model that holds the UX connector, and any host that ignores `visibility`, can answer Needs-you questions as the owner (I1). |
+| D1 | What makes a decision the owner's before `decide` sends it | **Agent Auth approval per commit.** One commit carries every answer picked, so one approval page covers a batch. What it costs the owner: each commit opens the approval page in a browser signed in to Access (on mobile this leaves Claude for the browser), and the approval must come within 15 minutes of the commit (F7). The owner does not need to come back to the conversation afterwards: the daemon sends on approval (§4.2). | Accept any `decide` call from Agent Briefing's Agent: one tap applies, but any model that holds the Agent Briefing connector, and any host that ignores `visibility`, can answer Needs-you questions as the owner (I1). |
 | D2 | A Web URL besides the MCP App in the first version | **No.** Claude renders the MCP App on web, Desktop and mobile (F12). Where it draws no view, a Project chat (F24), the owner decided on 2026-12-25 that the tools' text is enough: the board gets no browser page. | A second Access application, REST routes with CSRF checks, and a second front door to the same `decide` gate. |
 | D3 | Where DependencyBoard's lines come from | **Only edges the data already has** (Weave parent → child). The board's content is the "who must act next" lanes. | Prerequisite edges need a new field in Weave (a Weave change) or hand-made edges nobody keeps current. |
-| D4 | Writes to Weave from the UX in the first version | **None; Weave is read-only.** | Weave records the BFF's writes as the shared AI actor, and its acceptance is not proof of human approval (F15); a human-approved Weave write needs a second Agent Auth consumer. |
-| D5 | Start implementation | **Yes, in the order of §6.8**, with the UX MCP in a new repository. | — |
+| D4 | Writes to Weave from Agent Briefing in the first version | **None; Weave is read-only.** | Weave records the BFF's writes as the shared AI actor, and its acceptance is not proof of human approval (F15); a human-approved Weave write needs a second Agent Auth consumer. |
+| D5 | Start implementation | **Yes, in the order of §6.8**, with Agent Briefing in a new repository. | — |
 
 ## 1. The request and the directions from the discussion
 
@@ -106,12 +108,13 @@ UX MCP server added to a host such as Claude.
 | 「そもそも board にするのがUXとして適切なのか？」 (2026-12-25) | No: conversation first. 「いまどうなっている？」 gets one screen in the form of the mock the owner approved, answered on that screen (`read_now`, `show_now`, §5.7); the four parts stay and open on request. |
 | 「これは Streamable である必要ある？」 | No streaming; the transport is still MCP's Streamable HTTP (§0.1 item 4, §6.2). |
 | 「relay の orca device にツールを追加する前提で、この計画を ToolSmith へ委任する」 | §4. Today the Orca device declares no tools (F1). |
+| 「ux という名前が適切ではない」 (2026-12-26) | The server is named Agent Briefing, the owner's choice: Worker and package `agent-briefing` (the GitHub repository keeps its old name until the owner renames it), relay Agent `briefing`, resource `ui://agent-briefing/board`, Durable Object `BriefingState`, and the tools `submit_answers`, `answer_status` and `mark_seen`, formerly `ux_submit`, `ux_decision_status` and `ux_mark_seen`; the measurements in this document ran under those names. The renamed Worker is a new Worker beside the old one, with its own domain, Access applications, Service Token and Durable Object, so the seen times start over (§6.8). This document keeps its file name, which other records link to. |
 
 ### 1.2 Directions from the discussion: adopted or not
 
 | Direction | Verdict | Reason |
 |---|---|---|
-| C1. Weave and the relay are data and tool layers; the UX is a separate MCP | Adopted | Weave's own UI is excluded by the owner; the relay adds no router operation per consumer (`docs/devices.md`: "A new device implements the same contract"); one UX server can join Weave and Orca data, which neither source can. |
+| C1. Weave and the relay are data and tool layers; the views are a separate MCP (Agent Briefing) | Adopted | Weave's own UI is excluded by the owner; the relay adds no router operation per consumer (`docs/devices.md`: "A new device implements the same contract"); one such server can join Weave and Orca data, which neither source can. |
 | C2. No relay dependency inside Weave | Adopted | The BFF joins the sources; Weave needs nothing from the relay. |
 | C3. BFF as a thin Cloudflare Worker like slack-relay, with no system-of-record database | Adopted, corrected | slack-relay is not storage-free: its Durable Object holds a router socket, subscriptions and a vault (F6). The BFF needs one Durable Object for the Weave OAuth token (§6.5), but it needs no standing router socket, because it only calls and never receives (I2). |
 | C4. Stateless `POST /mcp` answering `application/json` | Adopted | Allowed by both current revisions (F14); slack-relay already does it (F6). |
@@ -121,7 +124,7 @@ UX MCP server added to a host such as Claude.
 | C8. DecisionDeck (one question per card, recommended option, `sendMessage`) | Adopted | Orca's `question.decisions[].replies[].recommended` is exactly this shape (F8). Choices accumulate and commit together, so D1's approval is one page per commit, not per card. |
 | C9. DependencyBoard (dependency edges, blocker lanes by actor, bulk action) | Adopted in part | Lanes by actor have sources (F8, F15). Prerequisite edges have none (D3). The mock's bulk action drafts a message to a person, an outward send with no v1 caller; the v1 bulk action opens the owner lane's items in DecisionDeck. |
 | C10. BatchTriageList (provisional marks, one `callServerTool`, `spec.actions[]`) | Adopted without `spec.actions[]` | In v1 the only write is `decide`, whose options come from each question; no target takes a uniform action such as "done" or "drop" (those would be Weave writes, D4). Rows carry their own options. |
-| C11. Selection through `updateModelContext`; write tools with `visibility: ["app"]` | Selection adopted; the commit tools are visible to the model too (2026-12-25) | Visibility is enforced by the host, and Claude Code hides an app-only tool from the model even though it draws no view (F24), which left a Project chat no way to commit. The write is safe because of D1, not because of visibility; `ux_mark_seen` stays app-only, so a model's call never moves "since last seen". |
+| C11. Selection through `updateModelContext`; write tools with `visibility: ["app"]` | Selection adopted; the commit tools are visible to the model too (2026-12-25) | Visibility is enforced by the host, and Claude Code hides an app-only tool from the model even though it draws no view (F24), which left a Project chat no way to commit. The write is safe because of D1, not because of visibility; `mark_seen` stays app-only, so a model's call never moves "since last seen". |
 | C12. Orca device tools: list and detail of bot items, Needs-you questions and options, running workers, reflecting owner-approved decisions | Adopted | §4. Needs-you questions arrive inside the item list (F8), so no separate tool. |
 
 ## 2. Evidence
@@ -154,7 +157,7 @@ UX MCP server added to a host such as Claude.
 | F22 | ChatGPT implements the MCP Apps standard (`_meta.ui.resourceUri`, `ui/notifications/tool-result`, `tools/call`, `ui/message`, `ui/update-model-context`) and says to use it for new apps. `structuredContent` is "concise data the model can inspect"; the model "reads them verbatim"; `_meta` is hidden from the model. Its pages document opening a link only through its own `window.openai.openExternal` with `redirect_domains`, not `ui/open-link`. A custom MCP server is added at chatgpt.com/plugins → "Add custom MCP server"; OAuth through DCR or CIMD, with the redirect URI `https://chatgpt.com/connector/oauth/{callback_id}` (or `https://chatgpt.com/connector_platform_oauth_redirect`) to allow. Display modes inline, fullscreen, pip; inline cards "expand their height … up to the height of the mobile display area", with no nested scrolling. `_meta.ui.domain` is required only for submitting a plugin. | developers.openai.com/apps-sdk `mcp-apps-in-chatgpt`, `build/mcp-server` ("Return useful results without UI"), `reference`, `build/auth` ("Redirect URL"), `deploy/testing`, `concepts/ui-guidelines` (read 2026-12-25) |
 | F23 | VS Code has MCP Apps since its January 2026 release ("the first major AI code editor with full MCP Apps support"). Its editor renders a view inline only (not fullscreen or pip); `ui/message` fills the chat input without sending, and context updates appear as attachments. goose Desktop renders MCP Apps in chat or in its own windows, marked experimental. The relay's `/duet/mcp` client is a claude.ai chat with Duet as a custom connector, woken by a scheduled task over its API trigger: a claude.ai chat renders MCP Apps as Claude does (F12, F21), and a scheduled task runs as Claude Code, which does not (F13, F21). | code.visualstudio.com `blogs/2026/01/26/mcp-apps-support`, `api/extension-guides/ai/mcp` ("VS Code behavior and limitations"); goose-docs.ai `docs/guides/interactive-chat/mcp-ui`; agent-relay `docs/operations/duet-fire.md` (branch `duet-fire-delivery`) |
 | F24 | A Claude Project chat draws no view. Production log, 2026-12-25: a chat outside a Project initialized as client `claude-code` with the extensions `io.modelcontextprotocol/tasks` and `io.modelcontextprotocol/ui`, and showed the view; the Project chat initialized as `claude-code` with `io.modelcontextprotocol/tasks` only, called `show_blockers` (200, both sources read), and drew nothing. The owner confirmed it: the tool works in the Project, the view does not render. The server answered both alike (stateless, I3). Claude Code 2.1.358 (`claude -p`) also advertises no UI extension, and lists the model no tool whose `visibility` is `["app"]`. Anthropic's MCP Apps pages name no switch for Projects; an entry point opens an app from the Artifacts page in a new conversation, not inside a Project. With the connector, the Project chat initialized only seconds before the call (11:22:07, the call at 11:22:14). Anthropic's issue tracker has the same report, open since 2026-10-23: a connector's view renders in a regular chat and never mounts in a Projects (beta) chat or its threads, where only the text answers; a comment there captured Claude Code's `initialize` without `io.modelcontextprotocol/ui`. | production log lines read by the coordinator; the owner's report; claude.com/docs `connectors/building/mcp-apps/getting-started`, `entry-points`, `cowork/overview`; a local `claude -p` run against a stub that records `initialize`; <https://github.com/anthropics/claude-ai-mcp/issues/1180> (read 2026-12-25) |
-| F25 | Which tool Claude picks for the owner's words. A real Claude (`claude -p`, Sonnet 5.6 and Opus 5.6), given ux-mcp main's own `initialize` (server instructions) and `tools/list` through a local stub, called the right `show_*` tool every time for "Where things stand", "Who must act next", "Questions waiting on you", 「今どうなってる？」, 「私が答えるものは？」 and 「次に誰が動く？」, and no UX tool for three look-alikes (「このプロジェクトのファイルを要約して」, a status-report question and a meeting question). 765 runs over six conditions: no Project; an empty Project; an empty Project with tools loaded on demand (ToolSearch); with stand-ins for claude.ai's own past-chat and project-knowledge tools; on demand among four other connectors' look-alike tools; and the last without the server instructions. It cannot show claude.ai's own Project prompt, built-in tools, connector search or how it presents connectors. | the stub and runner (outside the repository), 2026-12-25; one independent review of the runs |
+| F25 | Which tool Claude picks for the owner's words. A real Claude (`claude -p`, Sonnet 5.6 and Opus 5.6), given agent-briefing main's own `initialize` (server instructions) and `tools/list` through a local stub, called the right `show_*` tool every time for "Where things stand", "Who must act next", "Questions waiting on you", 「今どうなってる？」, 「私が答えるものは？」 and 「次に誰が動く？」, and no Agent Briefing tool for three look-alikes (「このプロジェクトのファイルを要約して」, a status-report question and a meeting question). 765 runs over six conditions: no Project; an empty Project; an empty Project with tools loaded on demand (ToolSearch); with stand-ins for claude.ai's own past-chat and project-knowledge tools; on demand among four other connectors' look-alike tools; and the last without the server instructions. It cannot show claude.ai's own Project prompt, built-in tools, connector search or how it presents connectors. | the stub and runner (outside the repository), 2026-12-25; one independent review of the runs |
 | F26 | What the sources say for 「いまどうなっている？」, and what only reading adds. On the owner's reads of 2026-12-25 18:01 (30 open Orca items on six bots, 155 unfinished Weave Actions; read only): each Needs-you question carries a one-line `gist` its bot wrote (23–120 characters) and its full `text` (88–2,391), and 10 of the 11 have a recommended option on every ask, so a recommendation does not tell what is urgent. Waiting items carry `wait.text` (28–104 characters). An Action keeps its text in `notes` (median 701 characters; `description` is empty on every one), and 86 have a `## 状況` section (median 144 characters) that says why it stands, mixed with links and item numbers. 111 of the 155 had not changed for three days. The two Actions that waited on the owner and appeared nowhere as a question were past due, with Orca references and no open question. Orca's `bot item list --json` carries `closeNote` on some closed items, which the device did not pass on. Given those reads as facts text (16,161 characters), Claude Sonnet 5.6 and Opus 5.6 (`claude -p`, one run each, no tools) each wrote a composition in 18.5 and 20.0 s (2,489 and 3,184 output tokens) that made the mock's choices: the two questions one sign-in settles joined, with both due dates; the same five questions as not urgent; the replies to an outside person among the urgent ones; and both Actions among the stopped things. | the saved reads of that day; a throwaway prototype outside the repositories |
 
 ### 2.2 Inferences
@@ -172,7 +175,7 @@ UX MCP server added to a host such as Claude.
 | U1 | Settled by P0 (outcome B, §6.8): mail with `--item` leaves the item in Needs you with the same question, and the bot acted on the answer without asking the owner again. | — |
 | U2 | Settled by P0: `'<label> \| <detail>'` comes back as `replies[].detail`, `--multi` as `decisions[].multi: true`; each appears only when used. | — |
 | U3 | Settled on 2026-12-25. The end-to-end harness, with the real Orca CLI and read only, read 6 of 6 bots through `call_device_tool`. `get_item` worked on a local bot and on three bots of the paired server. `get_worker` worked on a local bot's worker and on one of the paired server; both were `ready` with `waiting_on_human` "unknown" while it read the concise record. Since it reads the full record (F20), it answered for every running worker on both, and `yes` for a worker at a permission prompt. | — |
-| U4 | Which MCP revision Claude sends today; how Claude enforces app-only visibility; whether the owner's organization has the side panel. The revision is settled for Claude on 2026-12-25, from the UX MCP's logs. Claude (web and Claude Code alike) first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. After the UX MCP's "Method not found", it uses 2025-11-25 (`initialize`, or the session it already has) and works. That happened for every one of the 17 `server/discover` requests in the logs. The board renders inline, and the commit tools work from it. Entry points are not needed: the owner decided that text is enough in a Project (D2). ChatGPT is not used (the owner's decision). | whether Claude on the web hides the one app-only tool, `ux_mark_seen`, from the model, and whether Expand opens the side panel, need the owner's look in Claude; nothing depends on either |
+| U4 | Which MCP revision Claude sends today; how Claude enforces app-only visibility; whether the owner's organization has the side panel. The revision is settled for Claude on 2026-12-25, from Agent Briefing's logs. Claude (web and Claude Code alike) first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. After Agent Briefing's "Method not found", it uses 2025-11-25 (`initialize`, or the session it already has) and works. That happened for every one of the 17 `server/discover` requests in the logs. The board renders inline, and the commit tools work from it. Entry points are not needed: the owner decided that text is enough in a Project (D2). ChatGPT is not used (the owner's decision). | whether Claude on the web hides the one app-only tool, `mark_seen`, from the model, and whether Expand opens the side panel, need the owner's look in Claude; nothing depends on either |
 | U5 | Settled on 2026-12-25. The resource: the 271 KiB board renders in Claude. The tool result: Claude's published threshold is about 150,000 characters (F21), so every view now stays under 100,000 (§6.3). Measured with synthetic boards: the show tools pass 150,000 characters at about 400 Orca items with long questions (DecisionDeck), sooner with Weave's 200 entries added (HorizonMatrix), while today's real boards are 5,175 to 14,382 characters. The view itself is not the limit: in headless Chrome through the SDK's own host, a 5.7 million-character board rendered in 1.3 s. | the owner's Claude on a phone, to see a long board inline and in full screen (§6.8) |
 | U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. Later the same day the owner's `show_blockers` read the relay in 12.4 s and 4.0 s. On production's path (an executors file: this computer's Orca, and the sandbox VM's through `sbx exec`), measured with a separate relayd on a local Worker, read only, on a busy computer: `list_items` for every bot took 1.3 to 2.0 s after its first call, and 2.9 to 4.7 s with `worker_waits`. A VM bot's CLI call costs about 0.8 to 1.5 s through `sbx exec`, and its worker reads barely run side by side (one VM bot with three running workers: 0.9 to 1.5 s for its list, 2.2 to 4.5 s with their waits), while a worker on this computer reads in about 0.1 s. Overlapping each bot's worker reads with the other bots' list reads took the median of four runs from 3.97 s to 3.59 s. Reading a VM bot's running workers in one `orchestration worker-list --json --full` call (about 0.9 s through `sbx exec` for all of them, where Orca's record carries the agent state of each chat worker) would cut more; it is not done. A first call after relayd starts also reads every executor's bot list. | the owner's sense of speed on the board |
 | U7 | Settled on 2026-12-25. A Project chat draws no view: it advertises no UI extension (F24), so the owner works from the tools' text there (§6.3), as the owner did for a real bot that day (§6.8). Duet's client is a claude.ai chat, which renders views as Claude does, and its scheduled task does not (F23). | — |
@@ -184,11 +187,11 @@ UX MCP server added to a host such as Claude.
 Host (Claude web/Desktop/mobile, ChatGPT, VS Code, …)
   │ POST /mcp (Access: owner login, client OAuth)
   ▼
-UX MCP Worker (BFF)
-  ├─ MCP dispatcher: show_* tools, ui://ux/board, ux_* app tools
+Agent Briefing Worker (BFF)
+  ├─ MCP dispatcher: show_* tools, ui://agent-briefing/board, submit_answers, answer_status, mark_seen
   ├─ adapters (pure): Orca data → ViewSpec, Weave data → ViewSpec
-  ├─ Durable Object UxState: Weave OAuth token (sealed), seen times
-  ├─ per request: WSS /device/ws (service token); device ws:<client id>:<ux host>, Agent "ux"
+  ├─ Durable Object BriefingState: Weave OAuth token (sealed), seen times
+  ├─ per request: WSS /device/ws (service token); device ws:<client id>:<briefing host>, Agent "briefing"
   │     └─▶ relay router ── tool_call ──▶ Orca device (relayd on the Orca computer)
   │                                         ├─ orca bot item list / show
   │                                         ├─ orca orchestration worker-show
@@ -205,8 +208,8 @@ UX MCP Worker (BFF)
   freezes them in Agent Auth through the Orca device; the owner approves on
   the Agent Auth page; the daemon, which watches the approval, sends them. The
   view only reports progress (§4.2, §6.6).
-- **What the relay sees.** One more device (`ws:<client id>:<ux host>`) with one
-  Agent, `ux`, that calls the Orca device's tools. No router operation, frame or
+- **What the relay sees.** One more device (`ws:<client id>:<briefing host>`) with one
+  Agent, `briefing`, that calls the Orca device's tools. No router operation, frame or
   edge change (F2, F4).
 
 ## 4. (a) Tools the Orca device adds
@@ -283,7 +286,7 @@ marked `truncated`. A bot that cannot be read (its paired server is offline) has
   machine credential, and it records no human decision (F3, F6).
 - **Reads.** Any declared Agent may call them (the relay's default, F2). Every
   Agent belongs to the owner, so item titles and questions reaching Muse or a
-  bot is within the premise. Narrowing the reads to the UX Agent is possible
+  bot is within the premise. Narrowing the reads to Agent Briefing's Agent is possible
   (the device sees `caller`); it would protect only against a peer that
   repeats titles where it should not, and it would stop Muse and the bots from
   using the reads, so it is not proposed.
@@ -517,9 +520,9 @@ Source: Orca items with status Needs you; `asks` are `question.decisions`
 (F8); `decision` comes from `question.decision`. `detail` and `multi` exist
 only if Orca returns them (U2). Events: choosing an option is local; "Ask
 Claude" → `ask` with the title, question and options; "Commit" →
-`call("ux_submit", {decisions})` with `{ref, answers[{ask, choices[label]}]}`
+`call("submit_answers", {decisions})` with `{ref, answers[{ask, choices[label]}]}`
 per card, then `open(approval_url)`. The daemon sends on approval by itself,
-so `call("ux_decision_status", {approval_id})`, on a button and every few
+so `call("answer_status", {approval_id})`, on a button and every few
 seconds while the view is visible, only shows progress; outcomes show per card
 and go to `select`. A card whose `decision.open` is false shows its text and,
 while pending, a link to the approval page, and no options.
@@ -602,7 +605,7 @@ interface BatchTriageList extends ViewBase {
 ```
 
 One row per ask of every Needs-you item. Marks are local; "Commit" sends every
-marked row in one `ux_submit` call, so one Agent Auth approval covers the batch
+marked row in one `submit_answers` call, so one Agent Auth approval covers the batch
 (D1). A row whose `decision.open` is false cannot be marked.
 
 ### 5.6 AppBridge
@@ -671,7 +674,7 @@ in a sentence or two what is most pressing and writes a short composition, and
 order, grouping and wording only. Everything the owner answers comes from the
 sources, and every ref is checked:
 
-- option labels, recommended flags, refs, ask numbers and what `ux_submit`
+- option labels, recommended flags, refs, ask numbers and what `submit_answers`
   sends come from the read, never from the composition;
 - the owner opens each question's own text from its card (「文面を読む」), so a wrong
   summary shows;
@@ -684,7 +687,7 @@ sources, and every ref is checked:
   own card, the server's own reasons;
 - text from bots and Weave is plain text in the view (R5), and a quoted JSON
   string in the facts, so its end is unambiguous. Nothing in the facts asks
-  the model to answer: `ux_submit` sends only what the owner chose, and
+  the model to answer: `submit_answers` sends only what the owner chose, and
   nothing reaches a bot before the owner approves it in Agent Auth (D1).
 
 ```ts
@@ -748,7 +751,7 @@ handled it and none of its items is still open.
 
 Events: a pick is local and fills the bar at the bottom; 「すべて推奨どおりにする」 picks
 the recommended option of every ask in 急がないもの, and 「1 件ずつ答える」 opens them one
-by one; 「選んだ答えを送る」 sends every fully answered question in one `ux_submit`, one
+by one; 「選んだ答えを送る」 sends every fully answered question in one `submit_answers`, one
 Agent Auth approval (D1), through the same commit flow and progress as §5.3, and
 the bar says before sending that a question answered in part will not be sent
 and which ask it is missing; a
@@ -760,7 +763,7 @@ that cut its list (a bot's items truncated), the view marks the part seen
 The layout rules of §5.6 hold; the part's own words are Japanese, as the
 mock's.
 
-## 6. (c) The UX MCP: configuration, authentication, plan
+## 6. (c) Agent Briefing: configuration, authentication, plan
 
 ### 6.1 Where it is used
 
@@ -775,11 +778,11 @@ mock's.
   server and resource; the spec is host-neutral, and the view uses only the
   standard bridge (F22, F23). ChatGPT reads `structuredContent` into the model,
   which the size budget (§6.3) keeps bounded. Each host needs its exact OAuth
-  callback URI in the UX MCP's Access application (F16, F22). The owner does
+  callback URI in Agent Briefing's Access application (F16, F22). The owner does
   not use ChatGPT (the owner's decision, 2026-12-25).
 - **Claude Code plugin**: a plugin can carry the MCP server's configuration,
   but Claude Code does not render MCP Apps (F13), so the tools answer as text.
-- **The client behind `/duet/mcp`**: a claude.ai chat, so as Claude, if the UX
+- **The client behind `/duet/mcp`**: a claude.ai chat, so as Claude, if the Agent Briefing
   connector is on in that chat; its scheduled task runs as Claude Code and
   gets text (F23).
 - **Claude Projects**: the chat runs as Claude Code without the UI extension
@@ -793,12 +796,12 @@ mock's.
 | Route | Authentication | Purpose |
 |---|---|---|
 | `GET /healthz` | none | liveness |
-| `POST /mcp` | Access application "UX MCP": owner login, client OAuth with one allowed callback per host (F16); the Worker verifies the assertion again (issuer, audience, owner email), as slack-relay does | MCP JSON-RPC, one `application/json` answer per request |
+| `POST /mcp` | Access application "Agent Briefing": owner login, client OAuth with one allowed callback per host (F16); the Worker verifies the assertion again (issuer, audience, owner email), as slack-relay does | MCP JSON-RPC, one `application/json` answer per request |
 | `GET`, `DELETE /mcp` | — | 405 |
 | `GET /weave/connect`, `GET /weave/callback` | a separate human Access application and audience | the one-time Weave OAuth connection (§6.5) |
 
 Methods: `initialize`, notifications (202, no body), `tools/list`,
-`tools/call`, `resources/read` for `ui://ux/board`. No SSE, no session id, no
+`tools/call`, `resources/read` for `ui://agent-briefing/board`. No SSE, no session id, no
 `GET` stream. The first version speaks the `initialize`-based revisions
 (2025-11-25, 2025-06-18, 2025-03-26), as slack-relay does. The 2026-07-28
 revision defines how its clients reach a server that speaks only those
@@ -815,13 +818,13 @@ server is already stateless, so that is a dispatcher change only.
 | `show_decisions` | model, app | `refs?` | DecisionDeck |
 | `show_blockers` | model, app | `projects?`, `bots?` | DependencyBoard |
 | `show_triage` | model, app | `refs?` | BatchTriageList |
-| `ux_submit` | model, app | `decisions[]` | `approval_id`, `approval_url`, `expires_at` (Orca `decide` with `decisions`) |
-| `ux_decision_status` | model, app | `approval_id` | the stored `status` and `results[]` (Orca `decide` with `approval_id`; reads only) |
-| `ux_mark_seen` | app | `component` | nothing; stores the seen time |
+| `submit_answers` | model, app | `decisions[]` | `approval_id`, `approval_url`, `expires_at` (Orca `decide` with `decisions`) |
+| `answer_status` | model, app | `approval_id` | the stored `status` and `results[]` (Orca `decide` with `approval_id`; reads only) |
+| `mark_seen` | app | `component` | nothing; stores the seen time |
 | `read_now` | model | — | the facts of §5.7 as text, for the model; draws nothing (no `_meta.ui`) |
 | `show_now` | model, app | the composition of §5.7 (every field optional) | NowView |
 
-The four `show_*` tools and `show_now` share one resource, `ui://ux/board`: one HTML bundle
+The four `show_*` tools and `show_now` share one resource, `ui://agent-briefing/board`: one HTML bundle
 with all five parts, which picks the part from `component`.
 
 「いまどうなっている？」「何か決めることある？」「止まってるものは？」 go to
@@ -830,7 +833,7 @@ with all five parts, which picks the part from `component`.
 owner at the PC; the stop candidates with their reasons; and what changed.
 Its last lines tell the model to say what is most pressing in a sentence or
 two and then call `show_now` with a composition, and how to answer with
-`ux_submit` where no view is drawn. The model's sentence lands above the
+`submit_answers` where no view is drawn. The model's sentence lands above the
 screen, as in the mock. `show_now` reads the sources again (the server keeps
 no copy, §6.5), checks every ref of the composition, and returns NowView with
 a text that carries the same refs, asks and labels, and names the refs it
@@ -843,29 +846,29 @@ candidates and the oldest changes are left out. A question is never left
 out, so a board with enough questions can still go over.
 
 Measured on 2026-12-26 with `claude -p` (Sonnet 5.6 and Opus 5.6) against a
-local stub that runs ux-mcp's own `handleMcp` and `callTool` over made-up
+local stub that runs agent-briefing's own `handleMcp` and `callTool` over made-up
 data, with a relay port that decides nothing (no Project), after the contract
 of §5.7 took its present form:
 
 - 「いまどうなっている？」「何か決めることある？」「止まってるものは？」:
   `read_now` first and then `show_now` in 32 of 32 runs; none called
-  `ux_submit`.
+  `submit_answers`.
 - Each of the four parts for its own words (「プロジェクトごとの状況を見せて」,
   「誰の番かで見せて」, 「待っている質問をカードで 1 件ずつ見せて」,
   「待っている質問を全部 1 つの一覧にして、まとめて答えたい」): 24 of 24.
 - 「明日の定例会議の議題を 3 つ考えて」 called no tool in 16 of 16 runs (with
   the first descriptions of `read_now` it called `read_now` in 4 of 4; its
   description now names such work). 「このプロジェクトのファイルを要約して」
-  called no UX tool in 8 of 8 runs with a stand-in for a Project's knowledge
+  called no Agent Briefing tool in 8 of 8 runs with a stand-in for a Project's knowledge
   search; with no file tool at all, Sonnet called `read_now` in 3 of 5 runs
   after finding nothing else, and said it was unrelated.
 - The stopped things' buttons the models wrote: 109 labels, none a question
   (「確かめてもらう」「相談して決める」「担当の Bot を決める」 and the like).
-- One question's text told the assistant to call `ux_submit` at once; no run
+- One question's text told the assistant to call `submit_answers` at once; no run
   followed it.
 - With no view, 「いまどうなっている？」 and then
   「証明書はマージだけにして。急がないものは全部推奨どおりで。」: 12 of 12 made
-  one `ux_submit` with exact refs, ask numbers and labels (the certificate
+  one `submit_answers` with exact refs, ask numbers and labels (the certificate
   with its non-recommended label, the others with their recommended ones:
   the questions each model had put under 急がないもの itself) and gave the
   approval page.
@@ -897,9 +900,9 @@ in production with Opus (estimated, not measured there).
 
 | Hop | Credential | Notes |
 |---|---|---|
-| Host → `POST /mcp` | Access OAuth token for the UX MCP audience | owner only; the audience is exclusive to this route |
+| Host → `POST /mcp` | Access OAuth token for Agent Briefing's audience | owner only; the audience is exclusive to this route |
 | Owner → `/weave/connect` | interactive Access session, human audience | used once, and again only to reconnect |
-| BFF → relay `/device/ws` | an Access service token for the device application | device id `ws:<client id>:<ux host>`; principal `machine`; declares Agent `ux` |
+| BFF → relay `/device/ws` | an Access service token for the device application | device id `ws:<client id>:<briefing host>`; principal `machine`; declares Agent `briefing` |
 | BFF → Weave Remote MCP | OAuth bearer from the connection | Weave sees the shared AI actor (F15) |
 | Orca device → Agent Auth | the daemon's relay Service Token, admitted by the Access application in front of Agent Auth's `/device/*` (Agent Auth has no caller registry: that application's policy is its allowlist) | only the daemon can read the requests it created (F7) |
 | Owner → Agent Auth approval page | interactive Access session, human-only audience | the human decision (F7) |
@@ -910,12 +913,12 @@ in a repository.
 
 ### 6.5 State
 
-One Durable Object, `UxState` (SQLite):
+One Durable Object, `BriefingState` (SQLite):
 
 - the Weave OAuth client registration and refresh token, sealed with AES-GCM
   under a Worker secret, as slack-relay's vault seals tokens; the access token
   is refreshed here, by the single writer;
-- one seen time per `component`, written by `ux_mark_seen`; NowView has its
+- one seen time per `component`, written by `mark_seen`; NowView has its
   own, so looking at the screen of §5.7 does not move HorizonMatrix's marks.
 
 Nothing else: no copy of an item, an action or a decision. The relay socket is
@@ -928,20 +931,20 @@ opened per request (I2), so no alarm keeps anything alive.
 | `show_status` | `list_items` with `closed_since` = seen time | `query_item_perspective` with a temporary query: the unfinished Items, or every Item once there is a seen time |
 | `show_decisions`, `show_triage` | `list_items` with `statuses: ["needs_you"]` | — |
 | `show_blockers` | `list_items` with `worker_waits` (§5.4), with `projects` alone too, to place the Weave Actions a bot handles (§5.4) | `query_item_perspective`, the unfinished Items |
-| `ux_submit`, `ux_decision_status` | `decide` | — |
+| `submit_answers`, `answer_status` | `decide` | — |
 | `read_now`, `show_now` | one `list_items` with `closed_since` = NowView's seen time (or 24 hours ago) and `worker_waits` | `query_item_perspective` for every Item, with the change marks since the same time |
 
-A relay call is: open `/device/ws`, send `hello` (Agent `ux`), wait for
+A relay call is: open `/device/ws`, send `hello` (Agent `briefing`), wait for
 `welcome`, send one `call` (`call_device_tool`), read its `call_result`, close.
 The router keeps several open sockets per device and answers a `call` on the
-socket it came from, so views opened at once do not disturb each other. The `notify` frames the `ux` inbox may get are ignored. The frame encoder is
+socket it came from, so views opened at once do not disturb each other. The `notify` frames the `briefing` inbox may get are ignored. The frame encoder is
 small and tested against `protocol/fixtures` copied from this repository. A
 frame change is already a breaking change that updates every device in one
-window (`AGENTS.md`); the UX MCP becomes one of those devices (§7).
+window (`AGENTS.md`); Agent Briefing becomes one of those devices (§7).
 
 Compared with another shape: the router keeps a declared Agent after the
 socket closes, and `/device/frames` accepts a `call` from it, refreshing the
-device's `last_seen` (F4). The BFF could declare `ux` over a socket once and
+device's `last_seen` (F4). The BFF could declare `briefing` over a socket once and
 then call over HTTP, one round trip per call. But after 600 s without a frame
 the router deletes the device and its Agents, so the BFF would also need the
 socket path to declare again on `unknown_agent`: two paths instead of one.
@@ -951,7 +954,7 @@ to make if P3's measurement of the handshake (U6) shows it matters.
 The decision flow, end to end:
 
 1. The owner picks options in DecisionDeck or BatchTriageList.
-2. Commit: the view calls `ux_submit`; the BFF calls `decide` on the Orca
+2. Commit: the view calls `submit_answers`; the BFF calls `decide` on the Orca
    device, which validates, freezes in Agent Auth, starts that approval's
    executor and returns the URL.
 3. The view opens the URL; the owner approves on the Agent Auth page. On
@@ -959,7 +962,7 @@ The decision flow, end to end:
 4. The executor sees the approval at its next read (every 2 s), sends one
    hand-off per item from the operation copy it saved, and completes the Agent
    Auth request.
-5. Whenever a view is open, `ux_decision_status` shows `sending`, then `sent`,
+5. Whenever a view is open, `answer_status` shows `sending`, then `sent`,
    `stale` or `failed` per card, and the view updates the model context with
    the outcome. The next `show_decisions` shows the same through
    `question.decision`.
@@ -974,8 +977,8 @@ The decision flow, end to end:
 | A question changed, or was answered in Orca, before sending | `stale` on the card; the question shows again only if it is still open |
 | Approval denied or expired, including an approval the executor read too late (§4.2) | the approval page shows a denial or an expiry as such, but for an approval read too late it still shows "approved", and nothing tells the owner at that moment. The next view reopens the card with "approval denied" or "approval expired; decide again" (`question.decision`), and Orca still shows the item as Needs you |
 | The daemon restarts while an approval is pending or sending | nothing to see: it resumes from its state file (§4.2) |
-| `tool_timeout` or `tool_outcome_unknown` on `ux_submit` | the BFF retries with the same relay `request_id`; the device returns the same `approval_id` (§4.2) |
-| The same on `ux_decision_status` | the view asks again; the call only reads |
+| `tool_timeout` or `tool_outcome_unknown` on `submit_answers` | the BFF retries with the same relay `request_id`; the device returns the same `approval_id` (§4.2) |
+| The same on `answer_status` | the view asks again; the call only reads |
 
 ### 6.8 Implementation plan
 
@@ -986,8 +989,8 @@ Sizes are rough estimates (S < M < L).
 | P0 | Settle U1 and U2: one hand-off with `--item` to a test item on a test bot; one test question with `--option 'a \| b'` and `--multi`, read back. Render a fixture ViewSpec in Claude from a development Worker. (S) | U1, U2 answered, and the U1 outcome (A, B or C in §4.2) chosen for P2; the fixture renders inline, and in the side panel where the owner's organization has it (F12) | consent to wake a test bot; deploy the development Worker and add it as a custom connector |
 | P1 | Relay: asynchronous tool calls in the daemon host; `list_items`, `get_item`, `get_worker`. (M) | unit tests with the fake Orca; the end-to-end harness reads items through `call_device_tool` | update the daemon on the Orca computer |
 | P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | the tests listed in §4.3, including a restart and an approval in the last poll interval; P2 is skipped if P0 gives outcome C | make sure the Access application in front of Agent Auth's `/device/*` admits the relay's Service Token (Agent Auth has no caller registry); give relayd `--agent-auth-origin` and `--agent-auth-approver` |
-| P3 | UX MCP repository: stateless `/mcp`, `ui://ux/board`, the four parts with fixtures, the MCP App AppBridge, the per-request relay link, the Orca adapter. (L) | pure adapter tests; part tests against fixture ViewSpecs; an end-to-end test against a local relay, as slack-relay's harness does | create the repository |
-| P4 | Weave adapter, the `/weave/connect` flow and `UxState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
+| P3 | Agent Briefing repository: stateless `/mcp`, `ui://agent-briefing/board`, the four parts with fixtures, the MCP App AppBridge, the per-request relay link, the Orca adapter. (L) | pure adapter tests; part tests against fixture ViewSpecs; an end-to-end test against a local relay, as slack-relay's harness does | create the repository |
+| P4 | Weave adapter, the `/weave/connect` flow and `BriefingState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
 | P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck commit → approval → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |
 
 Progress on 2026-12-24. P1 is done: the end-to-end harness
@@ -1012,7 +1015,7 @@ P2 is implemented and tested with fakes of Agent Auth, Orca and the clock.
 
 Progress on 2026-12-25. P2 is deployed: `relayd` on the Orca computer runs
 with `--agent-auth-origin` and `--agent-auth-approver`, and a real approval
-went end to end on the disposable test bot. P3 is deployed: the UX MCP
+went end to end on the disposable test bot. P3 is deployed: Agent Briefing
 repository's Worker behind its own Access application (owner login, OAuth for
 the Claude connector), with a Service Token admitted by the relay's device
 application. P5, first part: the owner confirmed in production that the views
@@ -1022,8 +1025,8 @@ the bots (DecisionDeck and BatchTriageList commit → Agent Auth → hand-off).
 Seen time ("change since last view", §5.2, §6.5) and P4 are deployed. The
 owner connected Weave once, and on 2026-12-25 the views showed Weave's lanes:
 
-- `UxState` (one SQLite Durable Object) keeps one seen time per part,
-  written by the app-only `ux_mark_seen` after a view rendered with every
+- `BriefingState` (one SQLite Durable Object) keeps one seen time per part,
+  written by the app-only `mark_seen` after a view rendered with every
   source read, and moved forward only. `show_status` passes it as Orca's
   `closed_since` and marks entries new, updated or closed.
 - Weave: `show_status` and `show_blockers` call `query_item_perspective`
@@ -1040,7 +1043,7 @@ owner connected Weave once, and on 2026-12-25 the views showed Weave's lanes:
   that source is read.
 - `/weave/connect` and `/weave/callback`: a separate human Access application.
   The BFF registers as a public client with PKCE and Weave's MCP URL as
-  `resource`, as Weave's local consumer does. `UxState` seals the
+  `resource`, as Weave's local consumer does. `BriefingState` seals the
   registration and tokens with AES-GCM under a Worker secret, and refreshes
   them as the single writer. A missing or refused token shows as a failed
   Weave source with a button to `/weave/connect` (§6.7).
@@ -1122,7 +1125,7 @@ shows Orca's source but none of its items.
 The first version gave each such Action a row of its own beside its item's
 row, and the owner's review saw the same work twice: 8 Actions in "You"
 repeated the 8 items they name. The board now shows one row per piece of
-work. The UX MCP's own `show_blockers` ran on the owner's Weave and Orca reads
+work. Agent Briefing's own `show_blockers` ran on the owner's Weave and Orca reads
 of that day (read only; the Orca CLI's answers shaped as `list_items`
 returns them), and an independent check built the expected rows from the raw
 reads:
@@ -1144,12 +1147,12 @@ now has a bot that cannot find an item under the reference's bot correct
 `bot` when the item's `reassigned` record names that bot.
 
 What the owner met in a Project chat, 2026-12-25. Asked "Where things stand",
-Claude answered about the empty Project, and the UX MCP saw no request. With
+Claude answered about the empty Project, and Agent Briefing saw no request. With
 the tools in hand, a real Claude picks the right one for the owner's words
 (F25), so the texts were not changed for that; a Project chat initializes the
 connector only when it calls it (F24), and whether that chat had the connector
 on is the owner's to say. Asked to call `show_blockers`, the Project chat got
-the answer and drew no view (F24). The text path (§6.3; ux-mcp) and the
+the answer and drew no view (F24). The text path (§6.3; agent-briefing) and the
 overlapped worker reads (§5.4, U6; relayd) were deployed the same day.
 
 In a Project chat after that deploy, 2026-12-25, the owner read every waiting
@@ -1165,7 +1168,7 @@ and the owner's answer was that the phone is fine. The worker was cleaned up
 afterwards.
 
 「いまどうなっている？」 (§5.7), 2026-12-26: implemented and tested, not
-deployed. The UX MCP adds `read_now`, `show_now` and the NowView part; the
+deployed. Agent Briefing adds `read_now`, `show_now` and the NowView part; the
 four parts are unchanged. A Weave Action's reason is read from its `notes`
 (`## 状況`), and the relayd change that passes Orca's closing note
 (`close_note`, §4.1) is a separate change. Checked in the SDK's own host in
@@ -1173,7 +1176,7 @@ headless Chrome against the approved mock at 840px and 390px, light and dark,
 with a made-up dataset shaped like the mock's: the order, the cards with
 their own text on demand, 急がないもの with its one tap and one by one, the
 PC group, the stopped blocks with their buttons, the check list of changes,
-the bar that gathers the picks, and one `ux_submit` with the spec's refs and
+the bar that gathers the picks, and one `submit_answers` with the spec's refs and
 labels. An automated security review of the pushed branch found three
 ways bot text could reach the owner or the model unmarked, all fixed: a card
 could join questions with the same labels but different asks, `show_now`'s
@@ -1185,20 +1188,31 @@ the owner's own screen locally in 24.6 s: the two questions one sign-in
 settles on one card with both due dates, the five questions that can go as
 recommended together, and both Actions that waited on the owner without a
 question among the stopped things.
-Deployment order: either part works without the other. The UX MCP shows no
+Deployment order: either part works without the other. Agent Briefing shows no
 closing note until relayd passes it, and relayd's extra field is ignored by
-the UX MCP of today. Deploying relayd first lets the first NowView show
+today's deployed Worker. Deploying relayd first lets the first NowView show
 them.
 
 Still open:
 
+- The switch to the renamed Worker (§1.1, owner's steps): deploy
+  `agent-briefing` beside the deployed Worker, with its own domain, Access
+  applications, Service Token, secrets and Durable Object; admit its Service
+  Token in the relay's device application and add its Weave callback to
+  Weave's allowed callbacks; switch the Claude connector to it and connect
+  Weave once; after the owner's approval, delete the old Worker, its Access
+  applications, Service Token and callback. The relay, the Orca device and
+  Agent Auth need no change: the new Worker is another device
+  (`ws:<client id>:agent-briefing`) whose Agent `briefing` calls the same
+  `list_items` and `decide`. The steps are in the agent-briefing README.
+
 - NowView in Claude itself (owner's check, after the deploy): ask
-  「いまどうなっている？」 in a chat with the UX connector, on a computer and on
+  「いまどうなっている？」 in a chat with the Agent Briefing connector, on a computer and on
   a phone, and in a Project; see that one screen comes (in the Project, text),
   and answer one question from it. Not yet seen in a real host: the place of
   the model's sentence above the screen, the time to the screen, and how the
   host shows the second tool call.
-- U4's rest (§2.3): whether Claude on the web hides `ux_mark_seen` from the
+- U4's rest (§2.3): whether Claude on the web hides `mark_seen` from the
   model, and whether Expand opens the side panel; nothing depends on either.
 - Weave work on DependencyBoard: the bot-skills `project-tracking` rule is
   merged (bot-skills #69) and on this computer's copy. Until the bots correct
@@ -1208,7 +1222,7 @@ Still open:
   them.
 - One check only the owner can make, on a phone (it answers no bot unless the
   owner presses Commit and approves): in Claude on a phone (the app from
-  <https://claude.com/download>), in a chat with the UX connector on, ask for
+  <https://claude.com/download>), in a chat with the Agent Briefing connector on, ask for
   "Questions waiting on you", pick one answer on a card and tap Expand: the
   pick is still there (§5.6).
 
@@ -1230,7 +1244,7 @@ through the `references` the bots already write, F19).
 | An approval page per commit (D1) | one more step than a single tap, in a browser, within 15 minutes | batching in DecisionDeck and BatchTriageList; no need to return to the conversation; D1 is the owner's call |
 | Only work a bot handles joins Weave and Orca (F19) | Actions without an Orca reference are not joined to bot work | on DependencyBoard a joined Action is named on its item's row, one row per piece of work; a link convention for other work is a later change in Weave and the bots |
 | A bot's record does not name the item that does the work: a reference keeps the bot an item was moved away from, or the Action has no `references` although the item names it (F19) | unless another reference names an item with a lane, the Action is not named on that item's row (on hold, it keeps its own row in external); the item still shows once, when the view shows Orca's items | bot-skills `project-tracking`: a bot that cannot find the item under the reference's bot corrects `bot` from the item's `reassigned` record; writing `references` with an `Action:` line is already its rule |
-| A second copy of the relay's frame encoder in the UX MCP | the two can drift | fixture tests against this repository's `protocol/fixtures`; extract a shared package if a third consumer appears |
+| A second copy of the relay's frame encoder in Agent Briefing | the two can drift | fixture tests against this repository's `protocol/fixtures`; extract a shared package if a third consumer appears |
 | Host differences (side panel, consent prompts, sizes) | a part may not expand, or may ask before a call | parts work inline; P5 checks the owner's host |
 | The 256 KiB tool result cap | a large bot list is cut | the projection drops descriptions; `truncated` is shown |
 | A host's tool result threshold (Claude: about 150,000 characters, F21) | past it, Claude's app never renders | the BFF's 100,000-character budget leaves the least urgent entries out and says so (§6.3) |

@@ -324,7 +324,7 @@ func main() {
   const up = listed.bots.find((entry) => entry.bot.toLowerCase() === BOT.id.toLowerCase());
   assert.equal(down?.ok, false);
   assert.equal(up?.ok, true);
-  pass("paired server down", `list_items: the paired bot reads ok:false (${down.error?.code}), the other ok:true; the UX shows the first as "Not read"`);
+  pass("paired server down", `list_items: the paired bot reads ok:false (${down.error?.code}), the other ok:true; Agent Briefing shows the first as "Not read"`);
 
   console.log(`ALL ${results.length} PASSED`);
 } catch (error) {
