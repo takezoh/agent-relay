@@ -194,6 +194,11 @@ with no Agent Auth approval:
   on restart) and never calls Agent Auth for it. The mail is the one `decide`
   sends, except that its last line says the owner chose the answer on Agent
   Briefing's screen.
+- **Nothing sent, said only when certain.** A first call holds its
+  `request_id` from the check for a record until it has made the record or
+  failed; another first call with it meanwhile gets `busy`. A first call that
+  cannot read Orca has made no record and no other call could, so it answers
+  `not_sent`.
 - **A repeat is a read.** A call with the same `request_id` returns that
   record's status (`sending` or `completed`) and per-question results for as
   long as the record is kept, and never sends: this is how a retry after a lost
