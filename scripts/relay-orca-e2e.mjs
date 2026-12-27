@@ -15,7 +15,10 @@ const wrangler = join(server, "node_modules", "wrangler", "bin", "wrangler.js");
 const windows = process.platform === "win32";
 const testBotName = "Agent Relay E2E";
 const { values: options } = parseArgs({
-  options: { orca: { type: "string", default: "orca" }, "test-bot": { type: "string" }, sender: { type: "string" } },
+  options: {
+    orca: { type: "string", default: "orca" }, "test-bot": { type: "string" }, sender: { type: "string" },
+    "orca-targets": { type: "string" },
+  },
 });
 const target = options["test-bot"]?.toLowerCase();
 assert.ok((target === undefined) === (options.sender === undefined), "Pass --test-bot and --sender together.");
@@ -153,25 +156,47 @@ try {
   start("relayd", daemon, ["run", "--url", remote.replace("http:", "ws:") + "/device/ws",
     "--state-dir", join(state, "daemon"), "--mcp-addr", `127.0.0.1:${mcpPort}`,
     "--orca", options.orca, "--device-name", "relay-orca-e2e", "--register-tools=false",
+    // The executors file production uses, so reads go through the same executors.
+    ...(options["orca-targets"] ? ["--orca-targets", options["orca-targets"]] : []),
     ...(target ? ["--orca-from", options.sender, "--sanitize-orca-env"] : [])], {
     env: { ...env, AGENT_RELAY_CLIENT_ID: runID, AGENT_RELAY_CLIENT_SECRET: secret },
   });
-  // The E2E client is an MCP client of the Remote MCP device, as Muse is.
-  const mcp = remote + "/mcp/e2e";
+  // The E2E client is an MCP client of the Remote MCP device on the Duet mount
+  // (the generic /mcp/<agent> route is retired).
+  const mcp = remote + "/duet/mcp";
   const initialized = await call(mcp, "initialize", { protocolVersion: "2025-06-18",
     capabilities: {}, clientInfo: { name: "relay-orca-e2e", version: "1" } });
   assert.equal(initialized.serverInfo.name, "agent-relay");
-  const daemonDevice = `ws:${runID}`;
+  // The daemon is the only WebSocket device this isolated Worker has.
   const agents = await waitFor("real Orca bots declared by the daemon, seen through the Remote MCP device", async () => {
     const listed = await tool(mcp, "list_agents");
-    const fromDaemon = listed.agents.filter((agent) => agent.device.device_id.startsWith(daemonDevice));
-    return fromDaemon.some((agent) => agent.device.connected) ? fromDaemon : null;
+    const fromDaemon = listed.agents.filter((agent) => agent.device_id.startsWith("ws:"));
+    return fromDaemon.length > 0 ? fromDaemon : null;
   });
-  const deviceId = agents[0].device.device_id;
+  const deviceId = agents[0].device_id;
   await tool(mcp, "send_message", { to: `${deviceId}/${randomUUID()}`, body: "Unknown E2E agent" }, "unknown_agent");
   await tool(mcp, "send_message", { to: "ws:nowhere/x", body: "Unknown E2E device" }, "device_unreachable");
   assert.deepEqual((await tool(mcp, "list_messages", { box: "sent" })).messages, []);
   console.log(`PASS: real Wrangler/workerd, Remote MCP device, daemon, WebSocket, Orca CLI inventory (${agents.length} agents), and both refusals.`);
+
+  // The Orca device's read tool, through call_device_tool. It only reads Orca.
+  const declaredTools = (await tool(mcp, "get_device_tools", { device: deviceId })).tools.map((entry) => entry.name);
+  assert.deepEqual(declaredTools, ["list_items"]);
+  const listItems = async (args) => {
+    const answer = (await tool(mcp, "call_device_tool", { device: deviceId, tool: "list_items", arguments: args })).result;
+    assert.notEqual(answer.isError, true, `list_items: ${answer.content?.[0]?.text}`);
+    return answer.structuredContent;
+  };
+  const listed = await listItems({});
+  assert.deepEqual(listed.bots.map((bot) => bot.bot).sort(), agents.map((agent) => agent.agent_id).sort());
+  const readable = listed.bots.filter((bot) => bot.ok);
+  assert.ok(readable.length > 0, `no bot could be read: ${JSON.stringify(listed.bots.map((bot) => bot.error))}`);
+  // Every running worker says whether it waits on a human, in one call.
+  const withWaits = await listItems({ worker_waits: true });
+  const running = withWaits.bots.flatMap((bot) => bot.items.flatMap((item) => item.workers.filter((entry) => entry.state === "working")));
+  for (const entry of running) assert.ok(["yes", "no", "unknown"].includes(entry.waiting_on_human), `list_items worker_waits: ${JSON.stringify(entry)}`);
+  const waits = running.map((entry) => `${entry.dispatch} ${entry.waiting_on_human}`).join(", ") || "no worker is running";
+  console.log(`PASS: get_device_tools lists list_items; list_items read ${readable.length} of ${listed.bots.length} bots; worker_waits: ${waits}.`);
 
   if (target === undefined) {
     console.log("STOPPED BEFORE DELIVERY: no dedicated test Bot and test sender were supplied.");
@@ -194,11 +219,12 @@ try {
     assert.equal(second.message.message_id, id);
     await tool(mcp, "send_message", { ...args, body: marker }, "idempotency_conflict");
 
-    // The daemon reads the bot's inbox, hands the message to Orca, and then
-    // acknowledges it: the sender sees it read.
-    await waitFor("hand-over to the test Bot (message read)", async () => {
+    // The daemon reads the bot's inbox, hands the notification to Orca, and then
+    // records it with mark_notified; it never acknowledges, so the sender sees
+    // the message notified (read only once the bot acknowledges it).
+    await waitFor("hand-over to the test Bot (message notified)", async () => {
       const current = await tool(mcp, "get_message", { message_id: id });
-      return current.message.state === "read" ? current : null;
+      return ["notified", "read"].includes(current.message.state) ? current : null;
     }, 180_000);
     assert.equal((await tool(mcp, "list_messages", { box: "sent" })).messages.length, 1);
     console.log(`PASS: one hand-over of ${id} to the test Bot, including replay and conflict checks.`);
