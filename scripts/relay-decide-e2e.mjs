@@ -112,7 +112,7 @@ const item = (number) => ({
   description: "", createdAt: now, updatedAt: now, lastActivityAt: now,
   question: { eventId: `e${number}`, gist: `Pick for case ${number}`, text: `Pick for case ${number}.`, decisions: [{ question: "Which one?", replies: [{ label: "Alpha", recommended: true }, { label: "Beta", recommended: false }] }] },
 });
-const orcaState = { bots: [BOT, DOWN], items: { [BOT.name]: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(item), [DOWN.name]: [item(50)] }, modes: { downBots: [DOWN.name] } };
+const orcaState = { bots: [BOT, DOWN], items: { [BOT.name]: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(item), [DOWN.name]: [item(50)] }, modes: { downBots: [DOWN.name] } };
 const writeOrca = () => writeFileSync(join(orcaDir, "state.json"), JSON.stringify(orcaState));
 writeOrca();
 const setMode = (modes) => {
@@ -483,6 +483,20 @@ func main() {
   assert.equal(sendsFor(9).length, 0);
   assert.equal((await authCall("/_test/records")).length, recordsBaseline, "a stale/sent batch creates no Agent Auth record");
   pass("answer changed event", "one batch with item 9's event changed and item 10 good gave one stale result and one sent; only item 10 was sent, with no Agent Auth record");
+
+  // 10b. Orca unreadable on a first call: not_sent and no record; the same key sends once later.
+  const key14 = newKey();
+  setMode({ reads: "fail" });
+  const unread14 = await answerCall(briefing, directArgs(14, "e14"), key14);
+  setMode({ reads: "ok" });
+  assert.equal(unread14.ok, true, `answer 14: ${unread14.error?.message}`);
+  assert.equal(unread14.result?.isError, true, "an unreadable Orca must refuse the call");
+  assert.equal(unread14.result?.structuredContent?.error?.code, "not_sent");
+  assert.equal(sendsFor(14).length, 0, "nothing sent while Orca could not be read");
+  const settled14 = await pollAnswer(briefing, directArgs(14, "e14"), key14);
+  assert.equal(settled14.structured.results.find((entry) => entry.item === 14)?.outcome, "sent");
+  assert.equal(sendsFor(14).length, 1, "the same key sent once after Orca came back");
+  pass("answer Orca unreadable", "a first call that could not read Orca answered not_sent with nothing sent and no record; the same key then sent item 14 once");
 
   // 11. Held in both orders against decide.
   const pending11 = await decide(11);

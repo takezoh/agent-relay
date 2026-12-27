@@ -890,9 +890,26 @@ const (
 	directKey    = "0123456789abcdef0123456789abcdef"
 )
 
+// submitDirect runs a direct first call as the device does: claim the
+// request_id (or get the repeat), then submit and release the claim.
 func (h *harness) submitDirect(requestID string, request []tools.DecisionArg, candidates []tools.Decision, stale []Result) (DirectStatus, error) {
 	h.t.Helper()
-	return h.svc.SubmitDirect(directCaller, requestID, request, candidates, stale)
+	status, found, release, err := h.svc.StartDirect(requestID, request)
+	if found || err != nil {
+		return status, err
+	}
+	defer release()
+	return h.svc.SubmitDirect(directCaller, requestID, candidates, stale)
+}
+
+// repeatDirect asks for request_id's record; a claim it takes is released.
+func (h *harness) repeatDirect(requestID string, request []tools.DecisionArg) (DirectStatus, bool, error) {
+	h.t.Helper()
+	status, found, release, err := h.svc.StartDirect(requestID, request)
+	if release != nil {
+		release()
+	}
+	return status, found, err
 }
 
 func directRequest(ds ...tools.Decision) []tools.DecisionArg {
@@ -977,7 +994,7 @@ func TestDirectSendCreatesASendingRecordAndNeverCallsAgentAuth(t *testing.T) {
 		t.Fatalf("question decision while sending = %+v", q)
 	}
 	// A repeat while sending returns the current status and sends nothing.
-	repeat, ok, err := h.svc.RepeatDirect(directCaller, directKey, directRequest(d))
+	repeat, ok, err := h.repeatDirect(directKey, directRequest(d))
 	if err != nil || !ok || repeat.Status != Sending || len(repeat.Results) != 0 {
 		t.Fatalf("repeat while sending = %+v ok=%v err=%v", repeat, ok, err)
 	}
@@ -1012,7 +1029,7 @@ func TestDirectRepeatSurvivesRequestMemoryAndRestart(t *testing.T) {
 	id := "direct-" + directKey
 	h.waitStatus(id, Completed)
 	h.clock.Advance(RequestMemory + time.Minute)
-	repeat, ok, err := h.svc.RepeatDirect(directCaller, directKey, directRequest(d))
+	repeat, ok, err := h.repeatDirect(directKey, directRequest(d))
 	if err != nil || !ok || repeat.Status != Completed || len(repeat.Results) != 1 || repeat.Results[0].Outcome != OutcomeSent {
 		t.Fatalf("repeat after RequestMemory = %+v ok=%v err=%v", repeat, ok, err)
 	}
@@ -1020,7 +1037,7 @@ func TestDirectRepeatSurvivesRequestMemoryAndRestart(t *testing.T) {
 		t.Fatalf("repeat sent again: %d sends", got)
 	}
 	h.restart()
-	repeat, ok, err = h.svc.RepeatDirect(directCaller, directKey, directRequest(d))
+	repeat, ok, err = h.repeatDirect(directKey, directRequest(d))
 	if err != nil || !ok || repeat.Status != Completed || len(repeat.Results) != 1 || repeat.Results[0].Outcome != OutcomeSent {
 		t.Fatalf("repeat after restart = %+v ok=%v err=%v", repeat, ok, err)
 	}
@@ -1032,7 +1049,7 @@ func TestDirectRepeatSurvivesRequestMemoryAndRestart(t *testing.T) {
 	}
 }
 
-func TestDirectRepeatRefusesAnotherCallerAndOtherDecisions(t *testing.T) {
+func TestDirectRepeatRefusesOtherDecisions(t *testing.T) {
 	h := newHarness(t)
 	d := decision(botA, 12, "e100", "Yes")
 	id := "direct-" + directKey
@@ -1040,17 +1057,13 @@ func TestDirectRepeatRefusesAnotherCallerAndOtherDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.waitStatus(id, Completed)
-	repeat, ok, err := h.svc.RepeatDirect("cf:duet/duet", directKey, directRequest(d))
-	if !ok || !errors.Is(err, ErrDirectCaller) {
-		t.Fatalf("other caller repeat = %+v ok=%v err=%v", repeat, ok, err)
-	}
 	other := decision(botA, 14, "e140", "Yes")
-	repeat, ok, err = h.svc.RepeatDirect(directCaller, directKey, directRequest(other))
+	repeat, ok, err := h.repeatDirect(directKey, directRequest(other))
 	if !ok || !errors.Is(err, ErrDirectMismatch) || err.Error() != "this send key already sent other answers; read the screen again" {
 		t.Fatalf("other decision repeat = %+v ok=%v err=%v", repeat, ok, err)
 	}
 	changedEvent := decision(botA, 12, "e099", "Yes")
-	if _, _, err := h.svc.RepeatDirect(directCaller, directKey, directRequest(changedEvent)); !errors.Is(err, ErrDirectMismatch) {
+	if _, _, err := h.repeatDirect(directKey, directRequest(changedEvent)); !errors.Is(err, ErrDirectMismatch) {
 		t.Fatalf("changed event repeat = %v", err)
 	}
 	if got := len(h.orca.sent()); got != 1 {
@@ -1077,10 +1090,10 @@ func TestDirectRepeatRefusesAnotherCallerAndOtherDecisions(t *testing.T) {
 	otherStaleEvent := append([]tools.DecisionArg(nil), request...)
 	otherStaleEvent[1] = tools.DecisionArg{Bot: botA, Item: 14, QuestionEvent: "e140",
 		Answers: []tools.AnswerArg{{Ask: 0, Choices: []string{"Yes"}}}}
-	if _, ok, err := h2.svc.RepeatDirect(directCaller, "1123456789abcdef0123456789abcdef", otherStaleEvent); err != nil || !ok {
+	if _, ok, err := h2.repeatDirect("1123456789abcdef0123456789abcdef", otherStaleEvent); err != nil || !ok {
 		t.Fatalf("pre-filled card must match by bot and item: ok=%v err=%v", ok, err)
 	}
-	if _, _, err := h2.svc.RepeatDirect(directCaller, "1123456789abcdef0123456789abcdef", directRequest(good)); !errors.Is(err, ErrDirectMismatch) {
+	if _, _, err := h2.repeatDirect("1123456789abcdef0123456789abcdef", directRequest(good)); !errors.Is(err, ErrDirectMismatch) {
 		t.Fatalf("a repeat missing the pre-filled card must be refused: %v", err)
 	}
 }
@@ -1100,13 +1113,21 @@ func TestTwoDirectFirstCallsAtOnceMakeOneRecord(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	accepted := 0
 	for i, err := range errs {
+		if errors.Is(err, ErrInFlight) {
+			continue
+		}
 		if err != nil {
 			t.Fatalf("call %d: %v", i, err)
 		}
 		if stats[i].Status != Sending && stats[i].Status != Completed {
 			t.Fatalf("call %d status = %q", i, stats[i].Status)
 		}
+		accepted++
+	}
+	if accepted == 0 {
+		t.Fatal("no call made or read the record")
 	}
 	h.waitStatus(id, Completed)
 	file := readState(t, h.path)
@@ -1118,6 +1139,36 @@ func TestTwoDirectFirstCallsAtOnceMakeOneRecord(t *testing.T) {
 	}
 	if creates, results, completes := h.auth.counts(); creates != 0 || results != 0 || completes != 0 {
 		t.Fatalf("Agent Auth calls = create %d, result %d, complete %d; want zero", creates, results, completes)
+	}
+}
+
+// A first call holds its request_id until it releases it: a second first
+// call is refused meanwhile, and a call that released without submitting left
+// no record, so the next one starts afresh. This is what lets the device say
+// that a first call which could not read Orca sent nothing.
+func TestDirectClaimKeepsOtherFirstCallsOut(t *testing.T) {
+	h := newHarness(t)
+	d := decision(botA, 12, "e100", "Yes")
+	_, found, release, err := h.svc.StartDirect(directKey, directRequest(d))
+	if found || err != nil || release == nil {
+		t.Fatalf("first claim: found=%v err=%v", found, err)
+	}
+	if _, found, second, err := h.svc.StartDirect(directKey, directRequest(d)); found || second != nil || !errors.Is(err, ErrInFlight) {
+		t.Fatalf("second first call while claimed: found=%v err=%v", found, err)
+	}
+	release()
+	if file := readState(t, h.path); len(file.Approvals) != 0 {
+		t.Fatalf("a released claim left %d record(s)", len(file.Approvals))
+	}
+	if got := len(h.orca.sent()); got != 0 {
+		t.Fatalf("a released claim sent %d", got)
+	}
+	if _, err := h.submitDirect(directKey, directRequest(d), []tools.Decision{d}, nil); err != nil {
+		t.Fatalf("a later first call: %v", err)
+	}
+	h.waitStatus("direct-"+directKey, Completed)
+	if got := len(h.orca.sent()); got != 1 {
+		t.Fatalf("sends = %d, want 1", got)
 	}
 }
 
@@ -1189,7 +1240,7 @@ func TestDirectBatchWithNothingSendableCreatesNoRecord(t *testing.T) {
 	if err != nil || st.Status != Completed || len(st.Results) != 1 || st.Results[0].Outcome != OutcomeStale {
 		t.Fatalf("stale-only batch = %+v %v", st, err)
 	}
-	if _, ok, err := h.svc.RepeatDirect(directCaller, directKey, request); ok || err != nil {
+	if _, ok, err := h.repeatDirect(directKey, request); ok || err != nil {
 		t.Fatalf("stale-only batch must create no record: ok=%v err=%v", ok, err)
 	}
 	if file := readState(t, h.path); len(file.Approvals) != 0 {
@@ -1321,7 +1372,7 @@ func TestDirectRecordIsPrunedAfterRetention(t *testing.T) {
 	h.waitStatus(id, Completed)
 	h.clock.Advance(Retention + time.Minute)
 	h.restart()
-	if _, ok, err := h.svc.RepeatDirect(directCaller, reqID, directRequest(d)); ok || err != nil {
+	if _, ok, err := h.repeatDirect(reqID, directRequest(d)); ok || err != nil {
 		t.Fatalf("repeat after retention = ok=%v err=%v, want gone", ok, err)
 	}
 	if _, ok := h.svc.Status(id); ok {

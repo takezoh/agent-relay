@@ -175,6 +175,8 @@ type Service struct {
 	approvals map[string]*Approval
 	requests  map[string]requestRef
 	running   map[string]bool
+	// claimed holds the request ids of direct first calls in progress.
+	claimed map[string]bool
 	ctx       context.Context
 	wg        sync.WaitGroup
 }
@@ -191,11 +193,8 @@ func (e *AlreadyDecided) Error() string {
 }
 
 // ErrInFlight is a retried first call that arrived while the first was still
-// creating its approval.
-var ErrInFlight = errors.New("the first call with this request_id is still creating its approval; retry")
-
-// ErrDirectCaller refuses a repeat of a direct send from another caller.
-var ErrDirectCaller = errors.New("this send key belongs to another caller")
+// creating its approval or its direct record.
+var ErrInFlight = errors.New("the first call with this request_id is still in progress; retry")
 
 // ErrDirectMismatch refuses a repeat of a direct send with other decisions.
 var ErrDirectMismatch = errors.New("this send key already sent other answers; read the screen again")
@@ -230,7 +229,7 @@ func New(opts Options) (*Service, error) {
 	if opts.Log == nil {
 		opts.Log = func(string, ...any) {}
 	}
-	s := &Service{opts: opts, approvals: map[string]*Approval{}, requests: map[string]requestRef{}, running: map[string]bool{}}
+	s := &Service{opts: opts, approvals: map[string]*Approval{}, requests: map[string]requestRef{}, running: map[string]bool{}, claimed: map[string]bool{}}
 	raw, err := os.ReadFile(opts.Path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -381,35 +380,41 @@ func (s *Service) Submit(ctx context.Context, caller, requestID string, decision
 // Direct record ids cannot collide with an Agent Auth request id.
 func directID(requestID string) string { return "direct-" + requestID }
 
-// RepeatDirect returns the direct record of request_id, if one exists. The
-// caller and the request's cards must match the record; it never re-validates
-// against Orca, sends, or changes the record.
-func (s *Service) RepeatDirect(caller, requestID string, request []tools.DecisionArg) (DirectStatus, bool, error) {
+// StartDirect begins a direct call. When request_id already has a record,
+// it returns that record's status (found): a repeat, which never re-validates
+// against Orca, sends, or changes the record; the request's cards must match
+// it. Otherwise it claims request_id for this call until release is called, so
+// no other call can create its record meanwhile, and a call that fails before
+// SubmitDirect has sent nothing under that request_id. A second first call
+// while the claim is held gets ErrInFlight.
+func (s *Service) StartDirect(requestID string, request []tools.DecisionArg) (status DirectStatus, found bool, release func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	a, ok := s.approvals[directID(requestID)]
-	if !ok {
-		return DirectStatus{}, false, nil
+	if a, ok := s.approvals[directID(requestID)]; ok {
+		st, err := repeatDirectLocked(a, request)
+		return st, true, nil, err
 	}
-	st, err := repeatDirectLocked(a, caller, request)
-	return st, true, err
+	if s.claimed[requestID] {
+		return DirectStatus{}, false, nil, ErrInFlight
+	}
+	s.claimed[requestID] = true
+	return DirectStatus{}, false, func() {
+		s.mu.Lock()
+		delete(s.claimed, requestID)
+		s.mu.Unlock()
+	}, nil
 }
 
-// SubmitDirect creates one direct record and starts its send, or behaves as
-// a repeat when the record already exists. checked are the live-checked cards;
-// stale are the per-card stale results found before the lock. Under the lock
-// it rechecks the request record, turns cards held by another record into
-// failed results, persists the new record before sending, and returns the
-// pre-filled results as the sending status. With nothing sendable it creates
-// no record and returns completed.
-func (s *Service) SubmitDirect(caller, requestID string, request []tools.DecisionArg, checked []tools.Decision, stale []Result) (DirectStatus, error) {
+// SubmitDirect creates the direct record of request_id and starts its send.
+// The caller holds request_id's claim from StartDirect. checked are the
+// live-checked cards; stale are the per-card stale results found before the
+// lock. Under the lock it turns cards held by another record into failed
+// results, persists the new record before sending, and returns the pre-filled
+// results as the sending status. With nothing sendable it creates no record
+// and returns completed.
+func (s *Service) SubmitDirect(caller, requestID string, checked []tools.Decision, stale []Result) (DirectStatus, error) {
 	id := directID(requestID)
 	s.mu.Lock()
-	if existing, ok := s.approvals[id]; ok {
-		st, err := repeatDirectLocked(existing, caller, request)
-		s.mu.Unlock()
-		return st, err
-	}
 	results := make([]Result, 0, len(stale)+len(checked))
 	for _, r := range stale {
 		results = append(results, Result{Bot: r.Bot, Item: r.Item, Outcome: r.Outcome, Error: r.Error})
@@ -451,10 +456,7 @@ func (s *Service) SubmitDirect(caller, requestID string, request []tools.Decisio
 	return out, nil
 }
 
-func repeatDirectLocked(a *Approval, caller string, request []tools.DecisionArg) (DirectStatus, error) {
-	if a.Caller != caller {
-		return DirectStatus{}, ErrDirectCaller
-	}
+func repeatDirectLocked(a *Approval, request []tools.DecisionArg) (DirectStatus, error) {
 	if !sameDirectRequest(a, request) {
 		return DirectStatus{}, ErrDirectMismatch
 	}

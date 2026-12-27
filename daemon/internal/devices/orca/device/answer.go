@@ -19,11 +19,13 @@ var sendKeyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // answer sends the owner's answers from Agent Briefing's screen directly to
 // the bots. Only the configured BriefingCaller may call it; every other caller
-// is refused before anything is read or kept. The first call validates the
-// live items, turns stale and held cards into per-card results, creates one
-// direct record for the sendable rest under the service lock, and starts the
-// shared executor. A repeat with the same request_id returns the record's
-// current status and results without re-validating or sending again.
+// is refused before anything is read or kept. The first call claims its
+// request_id, validates the live items, turns stale and held cards into
+// per-card results, creates one direct record for the sendable rest under the
+// service lock, and starts the shared executor. A first call that cannot read
+// Orca answers not_sent: it held the claim and made no record, so nothing was
+// sent under that request_id. A repeat with the same request_id returns the
+// record's current status and results without re-validating or sending again.
 func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.ToolResult {
 	if d.opts.BriefingCaller == "" || frame.Caller != d.opts.BriefingCaller {
 		return contract.NewToolResultError(frame.CallID, "forbidden", "Only Agent Briefing's device may call answer.")
@@ -35,9 +37,14 @@ func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.To
 	if err != nil {
 		return invalidArguments(frame.CallID, err)
 	}
-	if status, ok, err := d.opts.Decisions.RepeatDirect(frame.Caller, frame.RequestID, request); ok {
+	status, found, release, err := d.opts.Decisions.StartDirect(frame.RequestID, request)
+	switch {
+	case found:
 		return directResult(frame.CallID, status, err)
+	case errors.Is(err, decisions.ErrInFlight):
+		return contract.NewToolResultError(frame.CallID, "busy", err.Error())
 	}
+	defer release()
 
 	live := map[string]tools.LiveBot{}
 	var involved []orca.Bot
@@ -53,7 +60,7 @@ func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.To
 		}
 	}
 	if err := d.readNeedsYou(ctx, involved, live); err != nil {
-		return toolCallResult(frame.CallID, tools.Failure(failureCode(err), err.Error()))
+		return toolCallResult(frame.CallID, tools.Failure("not_sent", fmt.Sprintf("Nothing was sent: Orca could not be read (%v).", err)))
 	}
 	checked := make([]tools.Decision, 0, len(request))
 	stale := make([]decisions.Result, 0)
@@ -71,7 +78,7 @@ func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.To
 			Bot: strings.ToLower(bot.ID), Item: arg.Item, Outcome: decisions.OutcomeStale, Error: problem.Message,
 		})
 	}
-	status, err := d.opts.Decisions.SubmitDirect(frame.Caller, frame.RequestID, request, checked, stale)
+	status, err = d.opts.Decisions.SubmitDirect(frame.Caller, frame.RequestID, checked, stale)
 	if err != nil {
 		return directResult(frame.CallID, decisions.DirectStatus{}, err)
 	}
@@ -80,10 +87,7 @@ func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.To
 
 func directResult(callID string, status decisions.DirectStatus, err error) contract.ToolResult {
 	if err != nil {
-		switch {
-		case errors.Is(err, decisions.ErrDirectCaller):
-			return contract.NewToolResultError(callID, "forbidden", err.Error())
-		case errors.Is(err, decisions.ErrDirectMismatch):
+		if errors.Is(err, decisions.ErrDirectMismatch) {
 			return invalidArguments(callID, err)
 		}
 		var tooLarge *decisions.TooLargeError

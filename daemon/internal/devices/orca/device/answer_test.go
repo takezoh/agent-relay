@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -277,9 +278,11 @@ func TestAnswerWholeCallRefusalsAndStaleCard(t *testing.T) {
 		if len(rig.orca.sent()) != 0 {
 			t.Fatalf("sends = %+v, want none", rig.orca.sent())
 		}
-		if _, ok, _ := rig.svc.RepeatDirect(briefingCaller, briefingKey, nil); ok {
-			t.Fatal("an invalid call must reserve nothing")
+		_, found, release, err := rig.svc.StartDirect(briefingKey, nil)
+		if found || err != nil {
+			t.Fatalf("an invalid call must reserve nothing: found=%v err=%v", found, err)
 		}
+		release()
 	})
 	t.Run("wrong ask count", func(t *testing.T) {
 		rig := newAnswerRig(t, briefingCaller, true)
@@ -331,6 +334,41 @@ func TestAnswerWholeCallRefusalsAndStaleCard(t *testing.T) {
 			t.Fatalf("completed results = %+v", status.Results)
 		}
 	})
+}
+
+// A first call that cannot read Orca has made no record and still holds its
+// request_id, so nothing was sent under it: it says so (not_sent), and the
+// same request_id sends once when Orca can be read again.
+func TestAnswerSaysNotSentWhenOrcaCannotBeRead(t *testing.T) {
+	rig := newAnswerRig(t, briefingCaller, true)
+	readable := rig.items.list
+	rig.items.list = func(context.Context, orca.Bot, []string, int) (orca.ItemPage, error) {
+		return orca.ItemPage{}, errors.New("orca is not readable")
+	}
+	frame := answerFrame("tc_1", briefingKey, briefingCaller, answerArgs(12, "e100", "Merge"))
+	isError, _, toolErr := decodeAnswer(t, rig.d.ToolCall(context.Background(), frame))
+	if !isError || toolErr.Code != "not_sent" || !strings.Contains(toolErr.Message, "Nothing was sent") || !strings.Contains(toolErr.Message, "orca is not readable") {
+		t.Fatalf("unreadable Orca = isError %v, %+v", isError, toolErr)
+	}
+	if len(rig.orca.sent()) != 0 {
+		t.Fatalf("sends = %+v, want none", rig.orca.sent())
+	}
+	if raw, err := os.ReadFile(rig.path); err == nil && strings.Contains(string(raw), "direct-"+briefingKey) {
+		t.Fatalf("the state file holds a record after not_sent:\n%s", raw)
+	}
+
+	rig.items.list = readable
+	isError, status, toolErr := decodeAnswer(t, rig.d.ToolCall(context.Background(), answerFrame("tc_2", briefingKey, briefingCaller, answerArgs(12, "e100", "Merge"))))
+	if isError || (status.Status != decisions.Sending && status.Status != decisions.Completed) {
+		t.Fatalf("retry after Orca came back = isError %v %+v %+v", isError, status, toolErr)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(rig.orca.sent()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := len(rig.orca.sent()); got != 1 {
+		t.Fatalf("sends after the retry = %d, want 1", got)
+	}
 }
 
 func TestAnswerIsDeclaredOnlyWithDecideAndBriefingCaller(t *testing.T) {
