@@ -52,6 +52,8 @@ for the route and serves the Agent-facing MCP. Muse, Duet and Dots run here.
 with `tools/list` authoritative. A device additionally publishes its own tools
 to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
 `tools/list` and are reached with `get_device_tools` and `call_device_tool`.
+The Orca device declares one read-only device tool, `list_items`; any declared
+Agent may call it.
 
 | Relay operation | Orca device | Muse | Duet | Dots |
 |---|---|---|---|---|
@@ -95,6 +97,41 @@ the daemon host. It declares the Orca bots it can reach as Agents.
   default. The token names the calling bot. The listener is loopback only; a
   sandbox VM reaches it through `host.docker.internal` or `relayd mcp-stdio`.
   See [`daemon/README.md`](../daemon/README.md).
+
+### Orca device tool
+
+When configured with an Orca reader, the Orca device declares one read-only
+tool in `hello.tools`. Any declared Agent may call it.
+
+| Tool | Arguments |
+|---|---|
+| `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four; at most 50 items per bot and status group), `closed_since?` (RFC 3339: also items closed at or after it), `worker_waits?` (also each running worker's `waiting_on_human`, four reads at a time; one not read before the call's deadline is `unknown`) |
+
+Each item carries Orca's own fields: number, title, status, assignee,
+`done_means`, wait, the Needs-you question with its asks and reply labels, the
+dispatch links as `workers`, the pull requests, the times, `version`,
+`last_event_id`, and `close_note` when a closed item has one. A bot Orca could
+not read is listed with `ok: false` and its error; a bot whose items did not
+all fit is `truncated`.
+
+`worker_waits` reads `orca orchestration worker-show --json --full` for each
+running worker and says `waiting_on_human`:
+
+- `yes` when Orca's wait probe names a prompt only a human can answer, or the
+  live agent is `blocked` or `waiting`. That is Orca's own rule: its bot
+  sidebar marks such an agent as needing you, and a Claude chat worker at a
+  permission prompt reads `blocked`.
+- `no` when the live agent is `working` or `done` (idle at its prompt, waiting
+  for mail), or the worker has exited.
+- `unknown` otherwise, for example when Orca cannot prove the worker is live.
+
+The concise `worker-show` is not used: it prints a background task or a stalled
+model in place of the agent's status, and its `waitingOnHuman` is `unknown` for
+every chat worker, because Orca's wait probe does not run for them. A bot on
+this computer may run a worker on a paired server; this computer then keeps
+only a summary of it (no projection, the server's name), and the device reads
+the worker again with `--environment <server>`, with an executors file too:
+the executor that holds the bot reads it through its Orca's pairing.
 
 ### How a message reaches an Orca bot
 

@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +114,46 @@ func TestAResentMessageIsReplayedNotDeliveredTwice(t *testing.T) {
 
 	if len(o.Sent()) != 1 || o.Replays() < 1 {
 		t.Fatalf("sent = %+v, replays = %d", o.Sent(), o.Replays())
+	}
+}
+
+// A bot's worker that runs on the paired server, read through the daemon
+// without executors and through one executor built as buildFleet builds every
+// executor of an executors file (DirectOnly, as in production): the Orca keeps
+// only a summary of the worker, so both read it again on the server, and
+// list_items with worker_waits says it waits on a human. Two executors, as
+// production has, are covered in internal/fleet.
+func TestAWorkerOnThePairedServerIsReadWithAndWithoutExecutors(t *testing.T) {
+	for _, executor := range []string{"local", "sbx"} {
+		t.Run(executor, func(t *testing.T) {
+			o := fake.NewOrca("")
+			o.SetItems("Developer", []orca.Item{{Number: 7, Title: "Fix", Status: "in_progress",
+				Links: []orca.ItemLink{{Kind: "dispatch", Ref: "ctx_0000000000c1", State: "working"}}}})
+			o.SetWorker("ctx_0000000000c1", orca.Worker{DispatchID: "ctx_0000000000c1", State: "ready", Stage: "input_accepted",
+				Liveness: "live", AgentState: "blocked", Server: "orca.sbx"})
+			vm := &fake.SbxVM{Name: "orca", OrcaBin: "/home/agent/.orca/cli/bin/orca", Orca: o}
+			setup := localExecutor(o)
+			if executor == "sbx" {
+				setup = sbxExecutor(t, vm)
+			}
+			d := startWith(t, o, setup)
+
+			d.router.ToolCall("tc_list", "list_items", "ws:test/"+fake.DeveloperBotID,
+				map[string]any{"bots": []string{fake.DeveloperBotID}, "worker_waits": true}, 5000)
+			if !fake.WaitFor(5*time.Second, func() bool { return len(d.router.ToolResults()) == 1 }) {
+				t.Fatal("the device did not answer the tool call")
+			}
+			result := d.router.ToolResults()[0]
+			var call struct {
+				StructuredContent map[string]any `json:"structuredContent"`
+			}
+			if err := json.Unmarshal(result.Result, &call); err != nil || !result.OK {
+				t.Fatalf("tool_result = %+v (%v)", result, err)
+			}
+			raw, _ := json.Marshal(call.StructuredContent)
+			if !strings.Contains(string(raw), `"dispatch":"ctx_0000000000c1"`) || !strings.Contains(string(raw), `"waiting_on_human":"yes"`) {
+				t.Fatalf("list_items with worker_waits = %s", raw)
+			}
+		})
 	}
 }

@@ -22,10 +22,12 @@ const (
 // calls the fleet makes and records them, so a test can see which executor got
 // which command.
 type fakeExecutor struct {
-	name  string
-	bots  string // raw `bot list --json` stdout, or "" for a failing list
-	mu    sync.Mutex
-	calls [][]string
+	name string
+	bots string // raw `bot list --json` stdout, or "" for a failing list
+	// worker answers `orchestration worker-show`; nil gives a minimal record.
+	worker func(args []string) string
+	mu     sync.Mutex
+	calls  [][]string
 }
 
 func (f *fakeExecutor) Run(_ context.Context, _ string, args []string, _ []byte) (orca.Result, error) {
@@ -38,6 +40,12 @@ func (f *fakeExecutor) Run(_ context.Context, _ string, args []string, _ []byte)
 			return orca.Result{ExitCode: 1, Stderr: []byte("executor unreachable\n")}, nil
 		}
 		return orca.Result{Stdout: []byte(f.bots)}, nil
+	case len(args) >= 3 && args[0] == "bot" && args[1] == "item" && args[2] == "list":
+		return orca.Result{Stdout: []byte(`{"ok":true,"result":{"items":[],"nextCursor":null}}`)}, nil
+	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "worker-show" && f.worker != nil:
+		return orca.Result{Stdout: []byte(f.worker(args))}, nil
+	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "worker-show":
+		return orca.Result{Stdout: []byte(`{"ok":true,"result":{"dispatchId":"ctx_0000000000a1","state":"ready"}}`)}, nil
 	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "send":
 		return orca.Result{Stdout: []byte(`{"ok":true,"result":{"messageId":"msg_` + f.name + `"}}`)}, nil
 	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "--bot":
@@ -141,6 +149,56 @@ func TestSendGoesThroughTheExecutorThatHoldsTheBotDirectly(t *testing.T) {
 		if a == "--on" {
 			t.Fatalf("the routed send must not use --on: %q", sends[0])
 		}
+	}
+}
+
+// The reads go to the executor that holds the bot directly, with no
+// --environment, and a missing bot triggers one re-read to route it.
+func TestReadsGoThroughTheExecutorThatHoldsTheBotWithoutEnvironment(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON(bot(developerID, "Developer", ""))}
+	f, execs := newFleet(t, local, sbx)
+	ctx := context.Background()
+	developer := orca.Bot{ID: developerID, Name: "Developer"}
+
+	if _, err := f.ItemList(ctx, developer, []string{"needs_you"}, 50); err != nil {
+		t.Fatalf("ItemList: %v", err)
+	}
+	if _, err := f.WorkerShow(ctx, developer, "ctx_0000000000a1"); err != nil {
+		t.Fatalf("WorkerShow: %v", err)
+	}
+
+	var sawList, sawWorker, sawEnv bool
+	for _, call := range execs["sbx"].all() {
+		joined := strings.Join(call, " ")
+		if strings.Contains(joined, "bot item list") {
+			sawList = strings.Contains(joined, "--bot Developer")
+		}
+		if strings.Contains(joined, "orchestration worker-show --dispatch ctx_0000000000a1") {
+			sawWorker = true
+		}
+		if strings.Contains(joined, "--environment") {
+			sawEnv = true
+		}
+	}
+	if !sawList || !sawWorker || sawEnv {
+		t.Fatalf("sbx calls = %q (list=%v worker=%v env=%v)", execs["sbx"].all(), sawList, sawWorker, sawEnv)
+	}
+	for _, call := range execs["local"].all() {
+		joined := strings.Join(call, " ")
+		if strings.Contains(joined, "bot item") || strings.Contains(joined, "worker-show") {
+			t.Fatalf("local executor must not receive Developer's reads: %q", call)
+		}
+	}
+	// One re-read on the first missing route; subsequent reads use the table.
+	botLists := 0
+	for _, call := range execs["sbx"].all() {
+		if len(call) >= 2 && call[0] == "bot" && call[1] == "list" {
+			botLists++
+		}
+	}
+	if botLists != 1 {
+		t.Fatalf("sbx bot list calls = %d, want 1 (one re-read when the bot was missing)", botLists)
 	}
 }
 
@@ -350,5 +408,46 @@ func TestTotalFailureKeepsTheCause(t *testing.T) {
 	_, err := f.Refresh(context.Background())
 	if err == nil || errors.Is(err, context.Canceled) {
 		t.Fatalf("refresh error = %v", err)
+	}
+}
+
+// Production's shape (--orca-targets, every executor DirectOnly): a bot held
+// by this computer's executor runs a worker on the paired server. This
+// computer's Orca keeps only a summary of it, so the holding executor reads it
+// again through its pairing, and get_worker sees the agent's state.
+func TestAWorkerOnThePairedServerIsReadThereByTheHoldingExecutor(t *testing.T) {
+	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
+	local.worker = func(args []string) string {
+		if strings.Contains(strings.Join(args, " "), "--environment orca.sbx") {
+			return `{"ok":true,"result":{"worker":{"dispatchId":"ctx_0000000000b1","state":"ready","stage":"input_accepted"},"projection":{"liveness":{"verdict":"live"},"stage":{"activity":"blocked"}},"observation":{"status":"live"}}}`
+		}
+		return `{"ok":true,"result":{"worker":{"dispatchId":"ctx_0000000000b1","state":"ready","stage":"server_record"},"projection":null,"observation":{"status":"unverifiable"},"server":{"name":"orca.sbx"}}}`
+	}
+	sbx := &fakeExecutor{name: "sbx", bots: botsJSON(bot(developerID, "Developer", ""))}
+	f, execs := newFleet(t, local, sbx)
+	if _, err := f.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	worker, err := f.WorkerShow(context.Background(), orca.Bot{ID: coachID, Name: "Wellness Coach"}, "ctx_0000000000b1")
+	if err != nil || worker.Liveness != "live" || worker.AgentState != "blocked" {
+		t.Fatalf("worker = %+v, %v", worker, err)
+	}
+	var reads []string
+	for _, call := range execs["local"].all() {
+		if len(call) >= 2 && call[0] == "orchestration" && call[1] == "worker-show" {
+			reads = append(reads, strings.Join(call, " "))
+		}
+	}
+	want := []string{
+		"orchestration worker-show --dispatch ctx_0000000000b1 --json --full",
+		"orchestration worker-show --dispatch ctx_0000000000b1 --environment orca.sbx --json --full",
+	}
+	if !slices.Equal(reads, want) {
+		t.Fatalf("local worker reads = %q, want %q", reads, want)
+	}
+	for _, call := range execs["sbx"].all() {
+		if strings.Contains(strings.Join(call, " "), "worker-show") {
+			t.Fatalf("the sbx executor must not read another executor's bot's worker: %q", call)
+		}
 	}
 }
