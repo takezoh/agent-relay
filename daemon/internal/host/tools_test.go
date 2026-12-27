@@ -55,9 +55,9 @@ func TestCallerWaitsLongerForADeviceTool(t *testing.T) {
 	}
 }
 
-// The daemon declares no tools, so a tool_call (only possible right after a
+// A tool_call for a tool the device does not declare (possible right after a
 // declaration change) is answered unknown_tool with the same call_id.
-func TestToolCallAnswerSaysTheDaemonHasNoTools(t *testing.T) {
+func TestToolCallAnswerSaysTheToolIsNotDeclared(t *testing.T) {
 	answer := ToolCallAnswer(contract.Inbound{Type: contract.TypeToolCall, CallID: "tc_1", Tool: "build_status"})
 	if answer.Type != contract.TypeToolResult || answer.CallID != "tc_1" || answer.OK || answer.Error == nil ||
 		answer.Error.Code != "unknown_tool" || !strings.Contains(answer.Error.Message, "build_status") {

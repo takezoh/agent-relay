@@ -133,6 +133,7 @@ The frames are defined in `protocol/README.md`; the Go types are in `internal/co
 - **`agents_refresh`**. The daemon re-reads the bots and answers `agents_snapshot`, or `agents_refresh_failed` with `cli_timeout` or `bot_list_failed`. A bot that left Orca is no longer declared.
 - **`notify{agent_id}`**. The daemon schedules a hand-over pass for that bot (below). The read loop never waits on the router; passes run on their own goroutine.
 - **`call` / `call_result`**. The daemon calls the router for two reasons: its own passes (`list_messages`) and the bots' tool calls through Local MCP. Each call carries a `call_id`; a call whose socket closes fails with `ErrLinkLost`.
+- **`tool_call`**. The daemon hands the frame to its tool runner and returns to the read loop. At most 4 device tool calls run at once; each has a context bounded by its `timeout_ms` (30 s when omitted), and a call still waiting for a slot when its deadline passes is answered `busy` without running. A reconnect cancels running calls and their late results are dropped.
 
 ## Hand-over to Orca bots
 
