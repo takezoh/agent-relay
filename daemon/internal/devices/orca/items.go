@@ -16,29 +16,20 @@ var cliValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // Item is one Orca bot item as `orca bot item list --json` returns it.
 // Unknown fields are ignored by the decoder.
 type Item struct {
-	Number      int           `json:"number"`
-	Title       string        `json:"title"`
-	Status      string        `json:"status"`
-	DoneMeans   string        `json:"doneMeans,omitempty"`
-	Assignee    *ItemActor    `json:"assignee,omitempty"`
-	Wait        *ItemWait     `json:"wait,omitempty"`
-	Question    *ItemQuestion `json:"question,omitempty"`
-	Links       []ItemLink    `json:"links,omitempty"`
-	Version     int           `json:"version"`
-	LastEventID string        `json:"lastEventId,omitempty"`
-	CreatedAt   *int64        `json:"createdAt,omitempty"`
-	UpdatedAt   *int64        `json:"updatedAt,omitempty"`
-	ClosedAt    *int64        `json:"closedAt,omitempty"`
-	CloseNote   string        `json:"closeNote,omitempty"`
+	Number    int           `json:"number"`
+	Title     string        `json:"title"`
+	Status    string        `json:"status"`
+	DoneMeans string        `json:"doneMeans,omitempty"`
+	Wait      *ItemWait     `json:"wait,omitempty"`
+	Question  *ItemQuestion `json:"question,omitempty"`
+	Links     []ItemLink    `json:"links,omitempty"`
+	CreatedAt *int64        `json:"createdAt,omitempty"`
+	UpdatedAt *int64        `json:"updatedAt,omitempty"`
+	ClosedAt  *int64        `json:"closedAt,omitempty"`
+	CloseNote string        `json:"closeNote,omitempty"`
 	// LastActivityAt is read only to bound a page: `bot item list` lists the
 	// newest change first, and an item's close is never later than its changes.
 	LastActivityAt *int64 `json:"lastActivityAt,omitempty"`
-}
-
-// ItemActor is the actor an item is assigned to.
-type ItemActor struct {
-	Kind string `json:"kind,omitempty"`
-	Name string `json:"name,omitempty"`
 }
 
 // ItemWait is what a Waiting item waits on and since when (milliseconds).
@@ -72,14 +63,12 @@ type ItemReply struct {
 // ItemLink is one link on an item: a dispatch (worker), a pull request, or an
 // automation.
 type ItemLink struct {
-	Kind      string  `json:"kind"`
-	Ref       string  `json:"ref,omitempty"`
-	Latest    string  `json:"latest,omitempty"`
-	Title     string  `json:"title,omitempty"`
-	State     string  `json:"state,omitempty"`
-	StartedAt *int64  `json:"startedAt,omitempty"`
-	SettledAt *int64  `json:"settledAt,omitempty"`
-	PR        *ItemPR `json:"pr,omitempty"`
+	Kind   string  `json:"kind"`
+	Ref    string  `json:"ref,omitempty"`
+	Latest string  `json:"latest,omitempty"`
+	Title  string  `json:"title,omitempty"`
+	State  string  `json:"state,omitempty"`
+	PR     *ItemPR `json:"pr,omitempty"`
 }
 
 // ItemPR is the pull request carried by a link.

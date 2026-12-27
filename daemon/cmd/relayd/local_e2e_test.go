@@ -373,14 +373,12 @@ func TestToolCallsReadOrcaItems(t *testing.T) {
 	var want map[string]any
 	if err := json.Unmarshal([]byte(`{
 	  "number":12,"title":"Rotate the staging certificate","status":"needs_you",
-	  "assignee":{"kind":"bot","name":"Example Bot"},
 	  "done_means":"Staging serves the new certificate.",
 	  "wait":null,
 	  "question":{"event_id":"e100","gist":"The fix passed review.","text":"The fix passed review. ...","decisions":[{"question":"Merge and deploy now?","replies":[{"label":"Merge and deploy","recommended":true},{"label":"Merge only","recommended":false}]}]},
-	  "workers":[{"dispatch":"ctx_0000000000a2","title":"Fix","state":"completed","started_at":"2026-12-24T11:31:01.000Z","settled_at":"2026-12-24T12:13:44.836Z"}],
+	  "workers":[{"dispatch":"ctx_0000000000a2","title":"Fix","state":"completed"}],
 	  "prs":["https://example.invalid/example/repo/pull/1","https://example.invalid/example/repo/pull/2"],
-	  "created_at":"2026-12-23T04:26:40.000Z","updated_at":"2026-12-24T08:13:20.000Z","closed_at":null,
-	  "version":3,"last_event_id":"e101"
+	  "created_at":"2026-12-23T04:26:40.000Z","updated_at":"2026-12-24T08:13:20.000Z","closed_at":null
 	}`), &want); err != nil {
 		t.Fatalf("expected item: %v", err)
 	}

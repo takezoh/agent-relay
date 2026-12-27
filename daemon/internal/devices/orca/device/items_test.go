@@ -334,8 +334,8 @@ func TestClosedNextCursorWithoutKeptItemsIsNotTruncated(t *testing.T) {
 
 func TestUnknownToolIsRefused(t *testing.T) {
 	d := newItemsDevice(t, &fakeItems{}, orca.Bot{ID: itemsBotA, Name: "Developer"})
-	result := d.ToolCall(context.Background(), callFrame("tc_1", "get_item", `{}`))
-	if result.OK || result.Error == nil || result.Error.Code != "unknown_tool" || !strings.Contains(result.Error.Message, "get_item") {
+	result := d.ToolCall(context.Background(), callFrame("tc_1", "missing_tool", `{}`))
+	if result.OK || result.Error == nil || result.Error.Code != "unknown_tool" || !strings.Contains(result.Error.Message, "missing_tool") {
 		t.Fatalf("result = %+v", result)
 	}
 	noItems := newItemsDevice(t, nil, orca.Bot{ID: itemsBotA, Name: "Developer"})

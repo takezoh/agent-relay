@@ -27,7 +27,6 @@ const listItemsDefinition = `{
       "statuses": {
         "type": "array",
         "minItems": 1,
-        "maxItems": 4,
         "uniqueItems": true,
         "items": {"type": "string", "enum": ["needs_you", "in_progress", "waiting", "planned"]},
         "description": "Item statuses to read; default all four open statuses. At most 50 items per bot and status group."

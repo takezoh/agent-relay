@@ -12,9 +12,8 @@ import (
 // Argument limits, and how many items one Orca read returns per bot and
 // status group.
 const (
-	MaxBots     = 50
-	MaxStatuses = 4
-	PageLimit   = 50
+	MaxBots   = 50
+	PageLimit = 50
 )
 
 // DefaultStatuses are the four open item statuses.
@@ -73,8 +72,8 @@ func ParseListItems(raw json.RawMessage) (ListItemsArgs, error) {
 		if err != nil {
 			return ListItemsArgs{}, err
 		}
-		if len(statuses) < 1 || len(statuses) > MaxStatuses {
-			return ListItemsArgs{}, fmt.Errorf("%s: statuses must have 1 to %d entries", ToolListItems, MaxStatuses)
+		if len(statuses) < 1 {
+			return ListItemsArgs{}, fmt.Errorf("%s: statuses must not be empty", ToolListItems)
 		}
 		seen := map[string]bool{}
 		for _, status := range statuses {

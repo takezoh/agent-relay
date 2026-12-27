@@ -414,7 +414,7 @@ func TestTotalFailureKeepsTheCause(t *testing.T) {
 // Production's shape (--orca-targets, every executor DirectOnly): a bot held
 // by this computer's executor runs a worker on the paired server. This
 // computer's Orca keeps only a summary of it, so the holding executor reads it
-// again through its pairing, and get_worker sees the agent's state.
+// again through its pairing, and list_items' worker_waits sees the agent's state.
 func TestAWorkerOnThePairedServerIsReadThereByTheHoldingExecutor(t *testing.T) {
 	local := &fakeExecutor{name: "local", bots: botsJSON(bot(coachID, "Wellness Coach", ""))}
 	local.worker = func(args []string) string {

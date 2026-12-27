@@ -282,7 +282,7 @@ func TestToolResultIsSentWithItsCallID(t *testing.T) {
 	if _, err := l.hello(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = l.onFrame(context.Background(), toolCallFrame("tc_42", "get_item", 5000))
+	_, _ = l.onFrame(context.Background(), toolCallFrame("tc_42", "some_tool", 5000))
 	result := waitForToolResult(t, out, "tc_42", time.Second)
 	if result.Type != contract.TypeToolResult || result.CallID != "tc_42" || !result.OK || string(result.Result) != `{"x":1}` {
 		t.Fatalf("result = %+v", result)

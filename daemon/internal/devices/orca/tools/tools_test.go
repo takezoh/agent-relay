@@ -67,14 +67,12 @@ func TestProjectItemFromOrcaJSON(t *testing.T) {
 	}
 	want := jsonMap(t, `{
 	  "number":12,"title":"Rotate the staging certificate","status":"needs_you",
-	  "assignee":{"kind":"bot","name":"Example Bot"},
 	  "done_means":"Staging serves the new certificate.",
 	  "wait":null,
 	  "question":{"event_id":"e100","gist":"The fix passed review.","text":"The fix passed review. ...","decisions":[{"question":"Merge and deploy now?","replies":[{"label":"Merge and deploy","recommended":true},{"label":"Merge only","recommended":false}]}]},
-	  "workers":[{"dispatch":"ctx_0000000000a2","title":"Fix","state":"completed","started_at":"2026-12-24T11:31:01.000Z","settled_at":"2026-12-24T12:13:44.836Z"}],
+	  "workers":[{"dispatch":"ctx_0000000000a2","title":"Fix","state":"completed"}],
 	  "prs":["https://example.invalid/example/repo/pull/1","https://example.invalid/example/repo/pull/2"],
-	  "created_at":"2026-12-23T04:26:40.000Z","updated_at":"2026-12-24T08:13:20.000Z","closed_at":null,
-	  "version":3,"last_event_id":"e101"
+	  "created_at":"2026-12-23T04:26:40.000Z","updated_at":"2026-12-24T08:13:20.000Z","closed_at":null
 	}`)
 	got := decodeMap(t, ProjectItem(item))
 	if !reflect.DeepEqual(got, want) {
@@ -276,28 +274,28 @@ func TestParsersRejectBadArguments(t *testing.T) {
 	manyStatusesJSON, _ := json.Marshal(manyStatuses)
 
 	listCases := map[string]string{
-		"null":           `null`,
-		"array":          `[]`,
-		"string":         `"x"`,
-		"not json":       `not json`,
-		"unknown field":  `{"other":1}`,
-		"bots string":    `{"bots":"a"}`,
-		"bots number":    `{"bots":[1]}`,
-		"bots null":      `{"bots":null}`,
-		"bots empty":     `{"bots":[]}`,
-		"bots too many":  `{"bots":` + string(manyBotsJSON) + `}`,
-		"bots empty id":  `{"bots":[""]}`,
-		"bots duplicate": `{"bots":["a","A"]}`,
-		"statuses type":  `{"statuses":"needs_you"}`,
-		"statuses null":  `{"statuses":null}`,
-		"statuses empty": `{"statuses":[]}`,
-		"status unknown": `{"statuses":["done"]}`,
-		"status dup":     `{"statuses":["needs_you","needs_you"]}`,
-		"statuses many":  `{"statuses":` + string(manyStatusesJSON) + `}`,
-		"closed type":    `{"closed_since":123}`,
-		"closed bad":     `{"closed_since":"yesterday"}`,
-		"closed null":    `{"closed_since":null}`,
-		"limit":          `{"limit":5}`,
+		"null":            `null`,
+		"array":           `[]`,
+		"string":          `"x"`,
+		"not json":        `not json`,
+		"unknown field":   `{"other":1}`,
+		"bots string":     `{"bots":"a"}`,
+		"bots number":     `{"bots":[1]}`,
+		"bots null":       `{"bots":null}`,
+		"bots empty":      `{"bots":[]}`,
+		"bots too many":   `{"bots":` + string(manyBotsJSON) + `}`,
+		"bots empty id":   `{"bots":[""]}`,
+		"bots duplicate":  `{"bots":["a","A"]}`,
+		"statuses type":   `{"statuses":"needs_you"}`,
+		"statuses null":   `{"statuses":null}`,
+		"statuses empty":  `{"statuses":[]}`,
+		"status unknown":  `{"statuses":["done"]}`,
+		"status dup":      `{"statuses":["needs_you","needs_you"]}`,
+		"status repeated": `{"statuses":` + string(manyStatusesJSON) + `}`,
+		"closed type":     `{"closed_since":123}`,
+		"closed bad":      `{"closed_since":"yesterday"}`,
+		"closed null":     `{"closed_since":null}`,
+		"limit":           `{"limit":5}`,
 	}
 	for name, raw := range listCases {
 		if _, err := ParseListItems(json.RawMessage(raw)); err == nil {

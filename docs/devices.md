@@ -107,10 +107,10 @@ tool in `hello.tools`. Any declared Agent may call it.
 |---|---|
 | `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four; at most 50 items per bot and status group), `closed_since?` (RFC 3339: also items closed at or after it), `worker_waits?` (also each running worker's `waiting_on_human`, four reads at a time; one not read before the call's deadline is `unknown`) |
 
-Each item carries Orca's own fields: number, title, status, assignee,
-`done_means`, wait, the Needs-you question with its asks and reply labels, the
-dispatch links as `workers`, the pull requests, the times, `version`,
-`last_event_id`, and `close_note` when a closed item has one. A bot Orca could
+Each item carries Orca's own fields: number, title, status, `done_means`,
+wait, the Needs-you question with its asks and reply labels, the dispatch
+links as `workers` (dispatch, title, state), the pull requests, the created,
+updated and closed times, and `close_note` when a closed item has one. A bot Orca could
 not read is listed with `ok: false` and its error; a bot whose items did not
 all fit is `truncated`.
 

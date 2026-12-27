@@ -67,6 +67,6 @@ node.exe scripts/relay-orca-e2e.mjs --orca $relayOrcaCli `
 ## Runs so far
 
 - Protocol v2, on the Windows development host (2026-12-10, and again on 2026-12-11 after the device WebSocket moved to `/device/ws`): the first `PASS` with 5 declared Agents and both refusals, then `STOPPED BEFORE DELIVERY`, because no dedicated test bot was available.
-- Protocol v1, on the Windows development host (2026-12-24 and 2026-12-25, after the move to `/duet/mcp`; the harness then also read two device tools since removed, `get_item` and `get_worker`): both `PASS` lines with 6 declared Agents and `list_items` reading all 6 bots, then `STOPPED BEFORE DELIVERY`. After `list_items` gained `worker_waits`: eight running workers, each `no`.
+- Protocol v1, on the Windows development host (2026-12-24 and 2026-12-25, after the move to `/duet/mcp`): both `PASS` lines with 6 declared Agents and `list_items` reading all 6 bots, then `STOPPED BEFORE DELIVERY`. After `list_items` gained `worker_waits`: eight running workers, each `no`.
 - On the Windows development host (2026-12-25, after production read a local bot's workers on the paired server as `unknown`): with production's executors file, the code before the fix read two such workers `unknown` through `list_items` with `worker_waits`; with the fix they read `no`, and so did the other running workers.
 - The hand-over to a dedicated test bot and a run on a Linux host have not been done; the `notified` wait of the hand-over step has not run.

@@ -8,12 +8,6 @@ import (
 
 const millisLayout = "2006-01-02T15:04:05.000Z"
 
-// AssigneeView is the item's assignee in the list shape.
-type AssigneeView struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-}
-
 // WaitView is what a Waiting item waits on and since when.
 type WaitView struct {
 	Text string  `json:"text"`
@@ -44,11 +38,9 @@ type ReplyView struct {
 
 // WorkerView is one dispatch link of an item.
 type WorkerView struct {
-	Dispatch  string  `json:"dispatch"`
-	Title     string  `json:"title"`
-	State     string  `json:"state"`
-	StartedAt *string `json:"started_at"`
-	SettledAt *string `json:"settled_at"`
+	Dispatch string `json:"dispatch"`
+	Title    string `json:"title"`
+	State    string `json:"state"`
 	// WaitingOnHuman is set for a running worker when list_items is asked for
 	// worker_waits: yes, no or unknown (WaitingOnHuman).
 	WaitingOnHuman string `json:"waiting_on_human,omitempty"`
@@ -56,21 +48,18 @@ type WorkerView struct {
 
 // ItemView is one item in the list shape.
 type ItemView struct {
-	Number      int           `json:"number"`
-	Title       string        `json:"title"`
-	Status      string        `json:"status"`
-	Assignee    *AssigneeView `json:"assignee"`
-	DoneMeans   string        `json:"done_means"`
-	Wait        *WaitView     `json:"wait"`
-	Question    *QuestionView `json:"question"`
-	Workers     []WorkerView  `json:"workers"`
-	PRs         []string      `json:"prs"`
-	CreatedAt   *string       `json:"created_at"`
-	UpdatedAt   *string       `json:"updated_at"`
-	ClosedAt    *string       `json:"closed_at"`
-	CloseNote   string        `json:"close_note,omitempty"`
-	Version     int           `json:"version"`
-	LastEventID string        `json:"last_event_id"`
+	Number    int           `json:"number"`
+	Title     string        `json:"title"`
+	Status    string        `json:"status"`
+	DoneMeans string        `json:"done_means"`
+	Wait      *WaitView     `json:"wait"`
+	Question  *QuestionView `json:"question"`
+	Workers   []WorkerView  `json:"workers"`
+	PRs       []string      `json:"prs"`
+	CreatedAt *string       `json:"created_at"`
+	UpdatedAt *string       `json:"updated_at"`
+	ClosedAt  *string       `json:"closed_at"`
+	CloseNote string        `json:"close_note,omitempty"`
 }
 
 // Whether a worker waits on a person, as WaitingOnHuman answers it.
@@ -109,21 +98,16 @@ func WaitingOnHuman(worker orca.Worker) string {
 // ProjectItem turns an Orca item into the tool's list shape.
 func ProjectItem(item orca.Item) ItemView {
 	view := ItemView{
-		Number:      item.Number,
-		Title:       item.Title,
-		Status:      item.Status,
-		DoneMeans:   item.DoneMeans,
-		Workers:     make([]WorkerView, 0),
-		PRs:         make([]string, 0),
-		CreatedAt:   formatMillis(item.CreatedAt),
-		UpdatedAt:   formatMillis(item.UpdatedAt),
-		ClosedAt:    formatMillis(item.ClosedAt),
-		CloseNote:   item.CloseNote,
-		Version:     item.Version,
-		LastEventID: item.LastEventID,
-	}
-	if item.Assignee != nil {
-		view.Assignee = &AssigneeView{Kind: item.Assignee.Kind, Name: item.Assignee.Name}
+		Number:    item.Number,
+		Title:     item.Title,
+		Status:    item.Status,
+		DoneMeans: item.DoneMeans,
+		Workers:   make([]WorkerView, 0),
+		PRs:       make([]string, 0),
+		CreatedAt: formatMillis(item.CreatedAt),
+		UpdatedAt: formatMillis(item.UpdatedAt),
+		ClosedAt:  formatMillis(item.ClosedAt),
+		CloseNote: item.CloseNote,
 	}
 	if item.Wait != nil {
 		view.Wait = &WaitView{Text: item.Wait.Text, At: formatMillis(item.Wait.At)}
@@ -168,11 +152,9 @@ func ProjectItem(item orca.Item) ItemView {
 				dispatch = link.Ref
 			}
 			view.Workers = append(view.Workers, WorkerView{
-				Dispatch:  dispatch,
-				Title:     link.Title,
-				State:     link.State,
-				StartedAt: formatMillis(link.StartedAt),
-				SettledAt: formatMillis(link.SettledAt),
+				Dispatch: dispatch,
+				Title:    link.Title,
+				State:    link.State,
 			})
 			if link.PR != nil {
 				addPR(link.PR.URL)

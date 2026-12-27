@@ -177,7 +177,7 @@ func (r *workerReads) start(i int, bot orca.Bot, result tools.ListBot) {
 				r.waits[k] = tools.WaitingUnknown
 			}
 			r.mu.Unlock()
-			// A dispatch id get_worker would refuse is not read: it stays unknown.
+			// A dispatch id the worker read would refuse is not read: it stays unknown.
 			if seen || !tools.ValidDispatch(worker.Dispatch) {
 				continue
 			}
