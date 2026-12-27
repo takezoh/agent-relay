@@ -54,7 +54,9 @@ to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
 `tools/list` and are reached with `get_device_tools` and `call_device_tool`.
 The Orca device declares three read-only device tools (`list_items`,
 `get_item`, `get_worker`), and `decide` when the daemon has an Agent Auth
-configuration; any declared Agent may call them.
+configuration; any declared Agent may call them. With `decide` and a configured
+Agent Briefing caller it also declares `answer`, which only that one caller may
+call.
 
 | Relay operation | Orca device | Muse | Duet | Dots |
 |---|---|---|---|---|
@@ -104,7 +106,8 @@ the daemon host. It declares the Orca bots it can reach as Agents.
 When configured with an Orca reader, the Orca device declares three read-only
 tools in `hello.tools`, and `decide` when the daemon has an Agent Auth
 configuration (`--agent-auth-origin`, `--agent-auth-approver`). Any declared Agent
-may call them.
+may call them. With `decide` and `--briefing-caller` it also declares `answer`,
+which answers `forbidden` to every caller but that one.
 
 | Tool | Arguments |
 |---|---|
@@ -112,6 +115,7 @@ may call them.
 | `get_item` | `bot`, `item` (number), `after_event?` |
 | `get_worker` | `bot`, `dispatch` |
 | `decide` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask), or `approval_id` |
+| `answer` | `decisions`, as `decide`; the relay's `request_id` (32 lower-case hex) is required |
 
 A `list_items` (and `get_item`) item carries `close_note`, Orca's closing note, when a closed item has one.
 
@@ -168,6 +172,36 @@ gets it:
   approval with no saved operation is never sent. A send is marked as started
   before it runs, so one the resumed daemon cannot confirm is recorded as
   unknown, never as failed or stale.
+
+`answer` sends the answers the owner chose and sent on Agent Briefing's screen,
+with no Agent Auth approval:
+
+- **One caller.** The device compares the `caller` of the `tool_call` with
+  `--briefing-caller` (`AGENT_RELAY_BRIEFING_CALLER`), the exact Agent address
+  `<device id>/<agent id>` of Agent Briefing. The router sets `caller` from the
+  verified credential of the calling device and the Agent it declared, and
+  arguments cannot set it, so only a holder of Agent Briefing's own Service
+  Token can match it. Any other caller gets `forbidden`, before Orca or the
+  state file is read.
+- **The same checks, the same executor.** The device checks each decision
+  against the live item as `decide` does. An answer to a question that changed
+  is a `stale` result for that question and is not sent; a question another
+  approval or send holds is a `failed` result; an ask or a label the question
+  does not have refuses the whole call. The rest become one record in
+  `orca-decisions.json`, ID `direct-<request_id>`, already `sending`, with the
+  device's own canonical copy as the operation it sends from. The executor
+  `decide` uses sends it (re-read before each send, `--retry-request`, resume
+  on restart) and never calls Agent Auth for it. The mail is the one `decide`
+  sends, except that its last line says the owner chose the answer on Agent
+  Briefing's screen.
+- **A repeat is a read.** A call with the same `request_id` returns that
+  record's status (`sending` or `completed`) and per-question results for as
+  long as the record is kept, and never sends: this is how a retry after a lost
+  response, and the screen's progress, are served. The same `request_id` with
+  other decisions is `invalid_arguments`.
+- **One decision per question, across both tools.** `decide` refuses a
+  question an `answer` record holds (`already_decided`), and `answer` does not
+  send a question a pending approval holds.
 
 ### How a message reaches an Orca bot
 

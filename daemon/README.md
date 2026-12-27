@@ -50,6 +50,7 @@ Flags take precedence over environment variables. If both are absent, the defaul
 | `--orca-targets` | `AGENT_RELAY_ORCA_TARGETS` | JSON file naming the Orca executors on this computer (see below) | This computer only |
 | `--agent-auth-origin` | `AGENT_RELAY_AGENT_AUTH_ORIGIN` | Agent Auth's exact `https://` origin. With the approver, declares `decide` (`docs/devices.md`). The daemon calls Agent Auth with its own Service Token, so the Access application in front of Agent Auth's `/device/*` must admit that token. The unprefixed `AGENT_AUTH_ORIGIN` of Agent Auth's own scripts is not read. | None (no `decide`) |
 | `--agent-auth-approver` | `AGENT_RELAY_AGENT_AUTH_APPROVER` | The owner's Access subject (the `sub` of their Access token, not the email), the only human who may approve a `decide` | None |
+| `--briefing-caller` | `AGENT_RELAY_BRIEFING_CALLER` | Agent Briefing's exact Agent address, `ws:<client id of its own Service Token>:agent-briefing/briefing`. With `decide` on, declares `answer`, which sends the answers the owner sends from Agent Briefing's screen without an Agent Auth approval and refuses every other caller (`docs/devices.md`). | None (no `answer`) |
 | `--orca-from` | `AGENT_RELAY_ORCA_FROM` | Orca handle passed to `--from` on each send | None |
 | `--sanitize-orca-env` | None | Remove inherited session variables from Orca CLI child processes | off |
 | `--mcp-addr` | `AGENT_RELAY_MCP_ADDR` | Local MCP listen address, limited to loopback | `127.0.0.1:8765` |
