@@ -160,6 +160,7 @@ Agent Briefing server added to a host such as Claude.
 | F24 | A Claude Project chat draws no view. Production log, 2026-12-25: a chat outside a Project initialized as client `claude-code` with the extensions `io.modelcontextprotocol/tasks` and `io.modelcontextprotocol/ui`, and showed the view; the Project chat initialized as `claude-code` with `io.modelcontextprotocol/tasks` only, called `show_blockers` (200, both sources read), and drew nothing. The owner confirmed it: the tool works in the Project, the view does not render. The server answered both alike (stateless, I3). Claude Code 2.1.358 (`claude -p`) also advertises no UI extension, and lists the model no tool whose `visibility` is `["app"]`. Anthropic's MCP Apps pages name no switch for Projects; an entry point opens an app from the Artifacts page in a new conversation, not inside a Project. With the connector, the Project chat initialized only seconds before the call (11:22:07, the call at 11:22:14). Anthropic's issue tracker has the same report, open since 2026-10-23: a connector's view renders in a regular chat and never mounts in a Projects (beta) chat or its threads, where only the text answers; a comment there captured Claude Code's `initialize` without `io.modelcontextprotocol/ui`. | production log lines read by the coordinator; the owner's report; claude.com/docs `connectors/building/mcp-apps/getting-started`, `entry-points`, `cowork/overview`; a local `claude -p` run against a stub that records `initialize`; <https://github.com/anthropics/claude-ai-mcp/issues/1180> (read 2026-12-25) |
 | F25 | Which tool Claude picks for the owner's words. A real Claude (`claude -p`, Sonnet 5.6 and Opus 5.6), given agent-briefing main's own `initialize` (server instructions) and `tools/list` through a local stub, called the right `show_*` tool every time for "Where things stand", "Who must act next", "Questions waiting on you", 「今どうなってる？」, 「私が答えるものは？」 and 「次に誰が動く？」, and no Agent Briefing tool for three look-alikes (「このプロジェクトのファイルを要約して」, a status-report question and a meeting question). 765 runs over six conditions: no Project; an empty Project; an empty Project with tools loaded on demand (ToolSearch); with stand-ins for claude.ai's own past-chat and project-knowledge tools; on demand among four other connectors' look-alike tools; and the last without the server instructions. It cannot show claude.ai's own Project prompt, built-in tools, connector search or how it presents connectors. | the stub and runner (outside the repository), 2026-12-25; one independent review of the runs |
 | F26 | What the sources say for 「いまどうなっている？」, and what only reading adds. On the owner's reads of 2026-12-25 18:01 (30 open Orca items on six bots, 155 unfinished Weave Actions; read only): each Needs-you question carries a one-line `gist` its bot wrote (23–120 characters) and its full `text` (88–2,391), and 10 of the 11 have a recommended option on every ask, so a recommendation does not tell what is urgent. Waiting items carry `wait.text` (28–104 characters). An Action keeps its text in `notes` (median 701 characters; `description` is empty on every one), and 86 have a `## 状況` section (median 144 characters) that says why it stands, mixed with links and item numbers. 111 of the 155 had not changed for three days. The two Actions that waited on the owner and appeared nowhere as a question were past due, with Orca references and no open question. Orca's `bot item list --json` carries `closeNote` on some closed items, which the device did not pass on. Given those reads as facts text (16,161 characters), Claude Sonnet 5.6 and Opus 5.6 (`claude -p`, one run each, no tools) each wrote a composition in 18.5 and 20.0 s (2,489 and 3,184 output tokens) that made the mock's choices: the two questions one sign-in settles joined, with both due dates; the same five questions as not urgent; the replies to an outside person among the urgent ones; and both Actions among the stopped things. | the saved reads of that day; a throwaway prototype outside the repositories |
+| F27 | A Needs-you question has no time of its own. `bot item list --json` gives `question{eventId, text, gist, decisions}`, and an event id is an opaque counter (`e100`); the device passes the item's `updated_at` and `last_event_id` through `list_items`, and only `get_item` (one call per item) has event times. On the 13 Needs-you items of four bots read on 2026-12-27, each item's `updatedAt` equalled the time of the event that asked its question, and its `lastEventId` was the status change to Needs you in the same millisecond. Any later event on the item (a comment, a link, an edit) moves `updatedAt` past the question. | `orca bot item list --status needs_you --json` and `orca bot item show <id> --json`, read only |
 
 ### 2.2 Inferences
 
@@ -679,11 +680,25 @@ sources, and every ref is checked:
   sends come from the read, never from the composition;
 - the owner opens each question's own text from its card (「文面を読む」), so a wrong
   summary shows;
+- every card shows each ask's own words, the rows of 急がないもの and the
+  cards whose answer is pending too, except where the card's title, its line
+  or the question's heading already contains them. A joined card shows them
+  beside each question it names, not only under 「別々に答える」;
 - an open question the composition leaves out still shows, as a card after
-  the composed ones. It never joins the less urgent group, whose one tap
+  the composed ones (a new one comes first, below). It never joins the less urgent group, whose one tap
   (「すべて推奨どおりにする」) covers only what the model put there: in one
   of 33 measured compositions the model left out the one question whose text
   carried an injected instruction (§6.3);
+- a question that arrived after the baseline below and is still open (no
+  answer pending or sent) comes first, on an unfolded card, whatever the
+  composition says: composed last, put under 急がないもの, or left out. The
+  owner opened the screen to answer such a question and it was 13th of 14,
+  under 急がないもの (2026-12-27). New questions keep among themselves the
+  order they would have had; a card that joins one with older questions goes
+  first whole. The arrival time is the item's `updated_at` (F27): a later
+  change to the item, such as a comment, makes an older question count as
+  new. 更新 reads against the view's own last render, so after it only the
+  questions that arrived since then stay first;
 - with no composition the same screen is drawn, plainer: every question its
   own card, the server's own reasons;
 - text from bots and Weave is plain text in the view (R5), and a quoted JSON
@@ -698,8 +713,8 @@ interface NowView extends ViewBase {
   component: "NowView";
   since: string | null;                 // baseline of `changed`; null: the last 24 hours
   narrowed: boolean;                    // entries left out to fit: not counted as seen
-  decide: NowQuestion[];                // あなたが決めること, most urgent first
-  quick: NowQuestion[];                 // 急がないもの: one open question each, every ask with one recommended option
+  decide: NowQuestion[];                // あなたが決めること: new questions first, then most urgent first
+  quick: NowQuestion[];                 // 急がないもの: one open question each, not new, every ask with one recommended option
   atPc: NowNote[];                      // PC の前でしかできないもの
   stopped: NowNote[];                   // 止まっていること
   stoppedMore: NowNote[];               // collapsed
@@ -739,7 +754,7 @@ interface Composed { refs: string[]; title?: string; text?: string; action?: str
 
 | Section | Orca | Weave | The composition may |
 |---|---|---|---|
-| あなたが決めること | Needs-you items with options: the question's gist, text, asks and decision record; `due` from an Action whose `references` name the item | — | order; join questions one answer moves (when each has one single-choice ask, a label all of them offer answers every one in one press, the card names the questions that press answers, and the other options are under 「別々に答える」; a card of several questions always names each of them); move a question to 急がないもの if every ask has one recommended option and its answer is still open, with one short sentence of what the recommended answer does; a title and a line each |
+| あなたが決めること | Needs-you items with options: the question's gist, text, asks and decision record; `due` from an Action whose `references` name the item | — | order; join questions one answer moves (when each has one single-choice ask, a label all of them offer answers every one in one press, the card names the questions that press answers, and the other options are under 「別々に答える」; a card of several questions always names each of them); move a question that is not new to 急がないもの if every ask has one recommended option and its answer is still open, with one short sentence of what the recommended answer does; a title and a line each |
 | PC の前でしかできないもの | Needs-you items with no options (answered in Orca); open items whose running worker waits on the owner (§5.4) | — | word them; not add or remove |
 | 止まっていること | In progress with no running worker and no change for three days; Waiting items with `wait.text` (collapsed unless featured) | unfinished Actions no open question covers (none of their `references` names a Needs-you item), not deferred, that are past due, or unchanged for three days with Orca references none of which names an open item, or on hold (collapsed unless featured); the reason is the Action's `## 状況` section in `notes`, at most 300 characters | feature a few of these candidates, in order, with a title, a reason in one sentence without the date or state the line already shows, and the owner's next step as the button (「相談して決める」, not 「もう答えましたか？」: a label that is a question is dropped for the default); an entry features its first candidate, and any other it names keeps its own line, date and reason; the rest stay collapsed under ほかに止まっているもの |
 | 今日変わったこと | items closed since the baseline, with Orca's closing note (`close_note`, §4.1) | Actions completed or dropped since the baseline, with their `## 状況` | one sentence per group of finished items that belong together, one line each, the items it covers opened on demand; finished items no group covers (tests, housekeeping) fold under ほかに変わったこと, and canceled or dropped items always fold under やめたもの |
@@ -830,8 +845,10 @@ with all five parts, which picks the part from `component`.
 
 「いまどうなっている？」「何か決めることある？」「止まってるものは？」 go to
 `read_now`. Its text lists each question with its ref, gist, due date, text
-(at most 300 characters), asks and labels, as JSON strings; what needs the
-owner at the PC; the stop candidates with their reasons; and what changed.
+(at most 300 characters), asks and labels, as JSON strings, and marks the
+questions that arrived since the baseline, which the screen puts first
+(§5.7); what needs the owner at the PC; the stop candidates with their
+reasons; and what changed.
 Its last lines tell the model to say what is most pressing in a sentence or
 two and then call `show_now` with a composition, and how to answer with
 `submit_answers` where no view is drawn. The model's sentence lands above the
