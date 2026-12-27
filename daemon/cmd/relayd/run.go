@@ -13,11 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/approval"
 	"github.com/takezoh/agent-relay/daemon/internal/config"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/decisions"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/answers"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/device"
 	"github.com/takezoh/agent-relay/daemon/internal/host"
 	"github.com/takezoh/agent-relay/daemon/internal/localmcp"
@@ -42,8 +41,6 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.ToolName, "tool-name", "", "fixed MCP server name registered with bots (env "+config.EnvToolName+")")
 	fs.StringVar(&cf.values.SendType, "send-type", "", "orca orchestration send --type (env "+config.EnvSendType+", default "+config.DefaultSendType+")")
 	fs.StringVar(&cf.values.OrcaTargets, "orca-targets", "", "JSON file naming the Orca executors (local and sbx chains); empty = this computer only (env "+config.EnvOrcaTargets+")")
-	fs.StringVar(&cf.values.AgentAuthOrigin, "agent-auth-origin", "", "Agent Auth origin for decide; set with --agent-auth-approver (env "+config.EnvAgentAuthOrigin+")")
-	fs.StringVar(&cf.values.AgentAuthApprover, "agent-auth-approver", "", "the owner's Access subject who approves decide (env "+config.EnvAgentAuthApprover+")")
 	fs.StringVar(&cf.values.BriefingCaller, "briefing-caller", "", "exact Agent address allowed to call answer (env "+config.EnvBriefingCaller+"); empty disables answer")
 	fs.DurationVar(&cf.values.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
 	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
@@ -156,15 +153,12 @@ func runCommand(args []string) error {
 	}
 
 	resolver := agents.New(port.BotList, cfg.SnapshotTTL)
-	decide, err := newDecide(cfg, *dryRun, resolver, items, port)
+	answerService, err := newAnswers(cfg, *dryRun, resolver, items, port)
 	if err != nil {
 		return err
 	}
-	if decide != nil {
-		decide.Start(ctx)
-		logf("decide: on (Agent Auth %s)", redactURL(cfg.AgentAuthOrigin))
-	}
-	if decide != nil && cfg.BriefingCaller != "" {
+	if answerService != nil {
+		answerService.Start(ctx)
 		logf("answer: on")
 	} else {
 		logf("answer: off")
@@ -175,7 +169,7 @@ func runCommand(args []string) error {
 		Declare:        registrar.Declare,
 		Delivery:       delivery,
 		Items:          items,
-		Decisions:      decide,
+		Answers:        answerService,
 		BriefingCaller: cfg.BriefingCaller,
 		DeviceName:     cfg.DeviceName,
 		Platform:       runtime.GOOS + "/" + runtime.GOARCH,
@@ -267,31 +261,24 @@ func redactURL(raw string) string {
 	return raw
 }
 
-// newDecide builds decide when Agent Auth is configured: nil otherwise, and in
-// dry-run, where nothing may be sent. The daemon calls Agent Auth with its own
-// Service Token, so the only new values are the origin and the approver.
-func newDecide(cfg config.Config, dryRun bool, resolver *agents.Resolver, items device.ItemsPort, port device.OrcaPort) (*decisions.Service, error) {
-	if !cfg.DecideEnabled() {
+// newAnswers builds answer when a briefing caller is set: nil otherwise, and
+// in dry-run, where nothing may be sent.
+func newAnswers(cfg config.Config, dryRun bool, resolver *agents.Resolver, items device.ItemsPort, port device.OrcaPort) (*answers.Service, error) {
+	if cfg.BriefingCaller == "" {
 		return nil, nil
 	}
 	if dryRun {
-		logf("decide: off in dry-run (nothing may be sent)")
+		logf("answer: off in dry-run (nothing may be sent)")
 		return nil, nil
 	}
-	headers := http.Header{}
-	for name, value := range cfg.Token.Headers() {
-		headers.Set(name, value)
-	}
-	return decisions.New(decisions.Options{
-		Path: filepath.Join(cfg.StateDir, decisions.FileName),
-		Auth: &approval.Client{Origin: cfg.AgentAuthOrigin, Headers: headers},
+	return answers.New(answers.Options{
+		Path: filepath.Join(cfg.StateDir, answers.FileName),
 		Orca: struct {
 			device.ItemsPort
 			device.OrcaPort
 		}{items, port},
-		Resolve:  func(ctx context.Context, botID string) (orca.Bot, error) { return resolveBot(ctx, resolver, botID) },
-		Approver: cfg.AgentAuthApprover,
-		Log:      logf,
+		Resolve: func(ctx context.Context, botID string) (orca.Bot, error) { return resolveBot(ctx, resolver, botID) },
+		Log:     logf,
 	})
 }
 

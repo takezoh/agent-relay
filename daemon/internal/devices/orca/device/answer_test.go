@@ -12,11 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/takezoh/agent-relay/daemon/internal/approval"
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/decisions"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/answers"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/tools"
 )
 
@@ -24,37 +23,6 @@ const (
 	briefingCaller = "ws:stub:agent-briefing/briefing"
 	briefingKey    = "0123456789abcdef0123456789abcdef"
 )
-
-type answerAuth struct {
-	mu        sync.Mutex
-	creates   int
-	results   int
-	completes int
-}
-
-func (a *answerAuth) Create(_ context.Context, id string, _ approval.Operation) (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.creates++
-	return "https://approval.example.invalid/approval/" + id, nil
-}
-func (a *answerAuth) Result(context.Context, string) (approval.State, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.results++
-	return approval.State{Status: approval.Pending}, nil
-}
-func (a *answerAuth) Complete(context.Context, string, string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.completes++
-	return nil
-}
-func (a *answerAuth) counts() (int, int, int) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.creates, a.results, a.completes
-}
 
 type answerOrca struct {
 	*fakeItems
@@ -98,24 +66,22 @@ type answerRig struct {
 	d      *Device
 	items  *fakeItems
 	orca   *answerOrca
-	auth   *answerAuth
-	svc    *decisions.Service
+	svc    *answers.Service
 	path   string
 	caller string
 }
 
-func newAnswerRig(t *testing.T, caller string, withDecide bool) *answerRig {
+func newAnswerRig(t *testing.T, caller string, withService bool) *answerRig {
 	t.Helper()
 	items := answerItems()
 	o := &answerOrca{fakeItems: items}
-	auth := &answerAuth{}
-	path := filepath.Join(t.TempDir(), decisions.FileName)
-	rig := &answerRig{items: items, orca: o, auth: auth, path: path, caller: caller}
-	var svc *decisions.Service
-	if withDecide {
+	path := filepath.Join(t.TempDir(), answers.FileName)
+	rig := &answerRig{items: items, orca: o, path: path, caller: caller}
+	var svc *answers.Service
+	if withService {
 		var err error
-		svc, err = decisions.New(decisions.Options{
-			Path: path, Auth: auth, Orca: o, Approver: "owner-subject",
+		svc, err = answers.New(answers.Options{
+			Path: path, Orca: o,
 			PollInterval: time.Millisecond,
 			Resolve: func(_ context.Context, id string) (orca.Bot, error) {
 				return orca.Bot{ID: id, Name: "Developer"}, nil
@@ -131,7 +97,7 @@ func newAnswerRig(t *testing.T, caller string, withDecide bool) *answerRig {
 	bots := []orca.Bot{{ID: itemsBotA, Name: "Developer"}}
 	resolver := agents.New(func(context.Context) ([]orca.Bot, error) { return bots, nil }, time.Hour)
 	d, err := New(Options{
-		Resolver: resolver, Delivery: testDelivery{}, Items: items, Decisions: svc, BriefingCaller: caller,
+		Resolver: resolver, Delivery: testDelivery{}, Items: items, Answers: svc, BriefingCaller: caller,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +120,7 @@ func answerArgs(item int, event, choice string) string {
 	return fmt.Sprintf(`{"decisions":[{"bot":%q,"item":%d,"question_event":%q,"answers":[{"ask":0,"choices":[%q]}]}]}`, itemsBotA, item, event, choice)
 }
 
-func decodeAnswer(t *testing.T, result contract.ToolResult) (isError bool, status decisions.DirectStatus, toolErr tools.ToolError) {
+func decodeAnswer(t *testing.T, result contract.ToolResult) (isError bool, status answers.SendStatus, toolErr tools.ToolError) {
 	t.Helper()
 	if !result.OK || result.Error != nil {
 		t.Fatalf("expected an MCP tool result, got %+v", result)
@@ -173,9 +139,9 @@ func decodeAnswer(t *testing.T, result contract.ToolResult) (isError bool, statu
 		if err := json.Unmarshal(wrapper.StructuredContent, &failure); err != nil {
 			t.Fatalf("error result: %v (%s)", err, wrapper.StructuredContent)
 		}
-		return true, decisions.DirectStatus{}, failure.Error
+		return true, answers.SendStatus{}, failure.Error
 	}
-	var out decisions.DirectStatus
+	var out answers.SendStatus
 	if err := json.Unmarshal(wrapper.StructuredContent, &out); err != nil {
 		t.Fatalf("answer result: %v (%s)", err, wrapper.StructuredContent)
 	}
@@ -212,9 +178,6 @@ func TestAnswerRefusesOtherCallersBeforeReadingAnything(t *testing.T) {
 			if calls := rig.items.listCalls(); len(calls) != 0 {
 				t.Fatalf("Orca reads = %+v, want none", calls)
 			}
-			if creates, results, completes := rig.auth.counts(); creates != 0 || results != 0 || completes != 0 {
-				t.Fatalf("Agent Auth calls = create %d, result %d, complete %d; want zero", creates, results, completes)
-			}
 			if after := readBytes(t, rig.path); string(after) != string(before) {
 				t.Fatalf("the state file changed on a forbidden call:\n%s", after)
 			}
@@ -236,7 +199,6 @@ func TestAnswerArgumentsAndRequestIDAreCheckedBeforeReading(t *testing.T) {
 		{"non-hex request_id", "zz23456789abcdef0123456789abcdef", answerArgs(12, "e100", "Merge")},
 		{"spaced request_id", " 0123456789abcdef0123456789abcdef", answerArgs(12, "e100", "Merge")},
 		{"shape error", briefingKey, `{"decisions":[]}`},
-		{"approval_id property", briefingKey, `{"decisions":[{"bot":` + fmt.Sprintf("%q", itemsBotA) + `,"item":12,"question_event":"e100","answers":[{"ask":0,"choices":["Merge"]}]}],"approval_id":"x"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,9 +210,6 @@ func TestAnswerArgumentsAndRequestIDAreCheckedBeforeReading(t *testing.T) {
 	}
 	if calls := rig.items.listCalls(); len(calls) != 0 {
 		t.Fatalf("Orca reads = %+v, want none", calls)
-	}
-	if creates, results, completes := rig.auth.counts(); creates != 0 || results != 0 || completes != 0 {
-		t.Fatalf("Agent Auth calls = create %d, result %d, complete %d; want zero", creates, results, completes)
 	}
 	if after := readBytes(t, rig.path); string(after) != string(before) {
 		t.Fatalf("the state file changed on an invalid call:\n%s", after)
@@ -278,7 +237,7 @@ func TestAnswerWholeCallRefusalsAndStaleCard(t *testing.T) {
 		if len(rig.orca.sent()) != 0 {
 			t.Fatalf("sends = %+v, want none", rig.orca.sent())
 		}
-		_, found, release, err := rig.svc.StartDirect(briefingKey, nil)
+		_, found, release, err := rig.svc.Begin(briefingKey, nil)
 		if found || err != nil {
 			t.Fatalf("an invalid call must reserve nothing: found=%v err=%v", found, err)
 		}
@@ -304,7 +263,7 @@ func TestAnswerWholeCallRefusalsAndStaleCard(t *testing.T) {
 		if isError {
 			t.Fatalf("answer failed: %+v", toolErr)
 		}
-		if status.Status != decisions.Sending || len(status.Results) != 1 || status.Results[0].Item != 14 || status.Results[0].Outcome != decisions.OutcomeStale {
+		if status.Status != answers.Sending || len(status.Results) != 1 || status.Results[0].Item != 14 || status.Results[0].Outcome != answers.OutcomeStale {
 			t.Fatalf("first answer = %+v", status)
 		}
 		deadline := time.Now().Add(3 * time.Second)
@@ -314,7 +273,7 @@ func TestAnswerWholeCallRefusalsAndStaleCard(t *testing.T) {
 			if isError {
 				t.Fatalf("repeat failed: %+v", toolErr)
 			}
-			if status.Status == decisions.Completed {
+			if status.Status == answers.Completed {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -330,7 +289,7 @@ func TestAnswerWholeCallRefusalsAndStaleCard(t *testing.T) {
 		for _, r := range status.Results {
 			outcomes[r.Item] = r.Outcome
 		}
-		if len(status.Results) != 2 || outcomes[12] != decisions.OutcomeSent || outcomes[14] != decisions.OutcomeStale {
+		if len(status.Results) != 2 || outcomes[12] != answers.OutcomeSent || outcomes[14] != answers.OutcomeStale {
 			t.Fatalf("completed results = %+v", status.Results)
 		}
 	})
@@ -359,7 +318,7 @@ func TestAnswerSaysNotSentWhenOrcaCannotBeRead(t *testing.T) {
 
 	rig.items.list = readable
 	isError, status, toolErr := decodeAnswer(t, rig.d.ToolCall(context.Background(), answerFrame("tc_2", briefingKey, briefingCaller, answerArgs(12, "e100", "Merge"))))
-	if isError || (status.Status != decisions.Sending && status.Status != decisions.Completed) {
+	if isError || (status.Status != answers.Sending && status.Status != answers.Completed) {
 		t.Fatalf("retry after Orca came back = isError %v %+v %+v", isError, status, toolErr)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -371,7 +330,7 @@ func TestAnswerSaysNotSentWhenOrcaCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestAnswerIsDeclaredOnlyWithDecideAndBriefingCaller(t *testing.T) {
+func TestAnswerIsDeclaredOnlyWithABriefingCaller(t *testing.T) {
 	names := func(d *Device) []string {
 		hello, err := d.Hello(context.Background())
 		if err != nil {
@@ -389,23 +348,19 @@ func TestAnswerIsDeclaredOnlyWithDecideAndBriefingCaller(t *testing.T) {
 		}
 		return out
 	}
-	withBoth := newAnswerRig(t, briefingCaller, true)
-	if got := strings.Join(names(withBoth.d), ","); got != "list_items,get_item,get_worker,decide,answer" {
-		t.Fatalf("with decide and setting tools = %s", got)
+	with := newAnswerRig(t, briefingCaller, true)
+	if got := strings.Join(names(with.d), ","); got != "list_items,get_item,get_worker,answer" {
+		t.Fatalf("with a briefing caller tools = %s", got)
 	}
 	withoutSetting := newAnswerRig(t, "", true)
-	if got := strings.Join(names(withoutSetting.d), ","); got != "list_items,get_item,get_worker,decide" {
-		t.Fatalf("without setting tools = %s", got)
+	if got := strings.Join(names(withoutSetting.d), ","); got != "list_items,get_item,get_worker" {
+		t.Fatalf("without a briefing caller tools = %s", got)
 	}
-	withoutDecide := newAnswerRig(t, briefingCaller, false)
-	if got := strings.Join(names(withoutDecide.d), ","); got != "list_items,get_item,get_worker" {
-		t.Fatalf("without decide tools = %s", got)
+	withoutService := newAnswerRig(t, briefingCaller, false)
+	if got := strings.Join(names(withoutService.d), ","); got != "list_items,get_item,get_worker" {
+		t.Fatalf("without the answer service tools = %s", got)
 	}
-	none := newAnswerRig(t, "", false)
-	if got := strings.Join(names(none.d), ","); got != "list_items,get_item,get_worker" {
-		t.Fatalf("without either tools = %s", got)
-	}
-	if result := withoutDecide.d.ToolCall(context.Background(), answerFrame("tc_1", briefingKey, briefingCaller, answerArgs(12, "e100", "Merge"))); result.OK || result.Error == nil || result.Error.Code != "unknown_tool" {
-		t.Fatalf("answer without decide = %+v, want unknown_tool", result)
+	if result := withoutService.d.ToolCall(context.Background(), answerFrame("tc_1", briefingKey, briefingCaller, answerArgs(12, "e100", "Merge"))); result.OK || result.Error == nil || result.Error.Code != "unknown_tool" {
+		t.Fatalf("answer without the service = %+v, want unknown_tool", result)
 	}
 }

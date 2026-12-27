@@ -6,23 +6,24 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/decisions"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/answers"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/tools"
 )
 
-// sendKeyPattern is the relay retry key of one direct send: 16 random bytes in
+// sendKeyPattern is the relay retry key of one send: 16 random bytes in
 // lower-case hex (the 32 lower-case hex characters the caller must pass).
 var sendKeyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// answer sends the owner's answers from Agent Briefing's screen directly to
-// the bots. Only the configured BriefingCaller may call it; every other caller
-// is refused before anything is read or kept. The first call claims its
+// answer sends the owner's answers from Agent Briefing's screen to the bots.
+// Only the configured BriefingCaller may call it; every other caller is
+// refused before anything is read or kept. The first call claims its
 // request_id, validates the live items, turns stale and held cards into
-// per-card results, creates one direct record for the sendable rest under the
-// service lock, and starts the shared executor. A first call that cannot read
+// per-card results, creates one record for the sendable rest under the
+// service lock, and starts its executor. A first call that cannot read
 // Orca answers not_sent: it held the claim and made no record, so nothing was
 // sent under that request_id. A repeat with the same request_id returns the
 // record's current status and results without re-validating or sending again.
@@ -37,11 +38,11 @@ func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.To
 	if err != nil {
 		return invalidArguments(frame.CallID, err)
 	}
-	status, found, release, err := d.opts.Decisions.StartDirect(frame.RequestID, request)
+	status, found, release, err := d.opts.Answers.Begin(frame.RequestID, request)
 	switch {
 	case found:
-		return directResult(frame.CallID, status, err)
-	case errors.Is(err, decisions.ErrInFlight):
+		return sendResult(frame.CallID, status, err)
+	case errors.Is(err, answers.ErrInFlight):
 		return contract.NewToolResultError(frame.CallID, "busy", err.Error())
 	}
 	defer release()
@@ -63,7 +64,7 @@ func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.To
 		return toolCallResult(frame.CallID, tools.Failure("not_sent", fmt.Sprintf("Nothing was sent: Orca could not be read (%v).", err)))
 	}
 	checked := make([]tools.Decision, 0, len(request))
-	stale := make([]decisions.Result, 0)
+	stale := make([]answers.Result, 0)
 	for i, arg := range request {
 		bot := live[strings.ToLower(arg.Bot)]
 		decision, problem := tools.ValidateDecision(arg, bot, i)
@@ -74,28 +75,59 @@ func (d *Device) answer(ctx context.Context, frame contract.Inbound) contract.To
 		if problem.Code == "invalid_arguments" {
 			return invalidArguments(frame.CallID, problem)
 		}
-		stale = append(stale, decisions.Result{
-			Bot: strings.ToLower(bot.ID), Item: arg.Item, Outcome: decisions.OutcomeStale, Error: problem.Message,
+		stale = append(stale, answers.Result{
+			Bot: strings.ToLower(bot.ID), Item: arg.Item, Outcome: answers.OutcomeStale, Error: problem.Message,
 		})
 	}
-	status, err = d.opts.Decisions.SubmitDirect(frame.Caller, frame.RequestID, checked, stale)
+	status, err = d.opts.Answers.Submit(frame.Caller, frame.RequestID, checked, stale)
 	if err != nil {
-		return directResult(frame.CallID, decisions.DirectStatus{}, err)
+		return sendResult(frame.CallID, answers.SendStatus{}, err)
 	}
-	return directResult(frame.CallID, status, nil)
+	return sendResult(frame.CallID, status, nil)
 }
 
-func directResult(callID string, status decisions.DirectStatus, err error) contract.ToolResult {
+func sendResult(callID string, status answers.SendStatus, err error) contract.ToolResult {
 	if err != nil {
-		if errors.Is(err, decisions.ErrDirectMismatch) {
+		if errors.Is(err, answers.ErrMismatch) {
 			return invalidArguments(callID, err)
-		}
-		var tooLarge *decisions.TooLargeError
-		if errors.As(err, &tooLarge) {
-			return toolCallResult(callID, tools.Failure("too_large", err.Error()))
 		}
 		return toolCallResult(callID, tools.Failure("tool_failed", err.Error()))
 	}
 	text := fmt.Sprintf("%s: %s, %d result(s)", tools.ToolAnswer, status.Status, len(status.Results))
 	return toolCallResult(callID, tools.Success(text, status))
+}
+
+// readNeedsYou reads each involved bot's Needs-you items, four bots at a time.
+func (d *Device) readNeedsYou(ctx context.Context, bots []orca.Bot, live map[string]tools.LiveBot) error {
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	sem := make(chan struct{}, 4)
+	for _, bot := range bots {
+		wg.Add(1)
+		go func(bot orca.Bot) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			page, err := d.opts.Items.ItemList(ctx, bot, []string{"needs_you"}, tools.MaxLimit)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("reading the items of %s: %w", bot.Name, err)
+				}
+				return
+			}
+			entry := live[strings.ToLower(bot.ID)]
+			entry.Items = make(map[int]orca.Item, len(page.Items))
+			for _, item := range page.Items {
+				entry.Items[item.Number] = item
+			}
+			live[strings.ToLower(bot.ID)] = entry
+		}(bot)
+	}
+	wg.Wait()
+	return firstErr
 }

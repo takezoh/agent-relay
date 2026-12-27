@@ -322,7 +322,7 @@ func TestWaitingOnHuman(t *testing.T) {
 }
 
 func TestDefinitionsHaveThreeReadOnlyTools(t *testing.T) {
-	defs := Definitions(false, false)
+	defs := Definitions(false)
 	if len(defs) != 3 {
 		t.Fatalf("definitions = %d", len(defs))
 	}
@@ -371,64 +371,21 @@ func TestDefinitionsHaveThreeReadOnlyTools(t *testing.T) {
 	}
 }
 
-// decide is declared only when the device can reach Agent Auth, after the
-// reads, and it is not read-only.
-func TestDefinitionsAddDecideOnlyWithAgentAuth(t *testing.T) {
-	defs := Definitions(true, false)
+// answer is declared only with a briefing caller, after the reads, and it is
+// not read-only.
+func TestDefinitionsAddAnswerOnlyWithABriefingCaller(t *testing.T) {
+	if defs := Definitions(false); len(defs) != 3 {
+		t.Fatalf("without answer: %d tools", len(defs))
+	}
+	defs := Definitions(true)
 	if len(defs) != 4 {
-		t.Fatalf("definitions = %d", len(defs))
+		t.Fatalf("with answer: %d tools", len(defs))
 	}
-	var decide struct {
+	var answer struct {
 		Name        string          `json:"name"`
+		Title       string          `json:"title"`
+		Description string          `json:"description"`
 		Annotations map[string]bool `json:"annotations"`
-		InputSchema struct {
-			AdditionalProperties *bool                      `json:"additionalProperties"`
-			Properties           map[string]json.RawMessage `json:"properties"`
-		} `json:"inputSchema"`
-	}
-	if err := json.Unmarshal(defs[3], &decide); err != nil {
-		t.Fatal(err)
-	}
-	if decide.Name != ToolDecide || decide.Annotations["readOnlyHint"] || decide.InputSchema.AdditionalProperties == nil ||
-		*decide.InputSchema.AdditionalProperties || decide.InputSchema.Properties["decisions"] == nil || decide.InputSchema.Properties["approval_id"] == nil {
-		t.Fatalf("decide = %s", defs[3])
-	}
-}
-
-func TestDefinitionsAddAnswerOnlyWithDecideAndBriefingCaller(t *testing.T) {
-	for _, c := range []struct {
-		withDecide, withAnswer bool
-		want                   []string
-	}{
-		{false, false, []string{ToolListItems, ToolGetItem, ToolGetWorker}},
-		{false, true, []string{ToolListItems, ToolGetItem, ToolGetWorker}},
-		{true, false, []string{ToolListItems, ToolGetItem, ToolGetWorker, ToolDecide}},
-		{true, true, []string{ToolListItems, ToolGetItem, ToolGetWorker, ToolDecide, ToolAnswer}},
-	} {
-		defs := Definitions(c.withDecide, c.withAnswer)
-		if len(defs) != len(c.want) {
-			t.Fatalf("Definitions(%v, %v) = %d tools, want %d", c.withDecide, c.withAnswer, len(defs), len(c.want))
-		}
-		for i, raw := range defs {
-			var entry struct {
-				Name string `json:"name"`
-			}
-			if err := json.Unmarshal(raw, &entry); err != nil || entry.Name != c.want[i] {
-				t.Fatalf("Definitions(%v, %v)[%d] = %q, want %q (%v)", c.withDecide, c.withAnswer, i, entry.Name, c.want[i], err)
-			}
-		}
-	}
-
-	defs := Definitions(true, true)
-	decideRaw := string(defs[3])
-	// Sharing the schema text must not change decide's published definition.
-	if string(Definitions(true, false)[3]) != decideRaw {
-		t.Fatal("answer must not change decide's definition")
-	}
-	var answer, decide struct {
-		Name        string `json:"name"`
-		Title       string `json:"title"`
-		Description string `json:"description"`
 		InputSchema struct {
 			Type                 string                     `json:"type"`
 			Required             []string                   `json:"required"`
@@ -436,31 +393,17 @@ func TestDefinitionsAddAnswerOnlyWithDecideAndBriefingCaller(t *testing.T) {
 			Properties           map[string]json.RawMessage `json:"properties"`
 		} `json:"inputSchema"`
 	}
-	if err := json.Unmarshal(defs[4], &answer); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(defs[3], &decide); err != nil {
+	if err := json.Unmarshal(defs[3], &answer); err != nil {
 		t.Fatal(err)
 	}
 	if answer.Name != ToolAnswer || answer.Title != "Send the owner's answers from Agent Briefing's screen" ||
-		!strings.Contains(answer.Description, "without an Agent Auth approval") ||
-		!strings.Contains(answer.Description, "forbidden") {
-		t.Fatalf("answer = %s", defs[4])
+		!strings.Contains(answer.Description, "forbidden") || answer.Annotations["readOnlyHint"] {
+		t.Fatalf("answer = %s", defs[3])
 	}
 	if answer.InputSchema.Type != "object" || answer.InputSchema.AdditionalProperties == nil ||
 		*answer.InputSchema.AdditionalProperties || len(answer.InputSchema.Required) != 1 || answer.InputSchema.Required[0] != "decisions" ||
 		len(answer.InputSchema.Properties) != 1 || answer.InputSchema.Properties["decisions"] == nil {
-		t.Fatalf("answer schema = %s", defs[4])
-	}
-	var answerDecisions, decideDecisions any
-	if err := json.Unmarshal(answer.InputSchema.Properties["decisions"], &answerDecisions); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(decide.InputSchema.Properties["decisions"], &decideDecisions); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(answerDecisions, decideDecisions) {
-		t.Fatalf("answer decisions schema differs from decide's:\n%v\n%v", answerDecisions, decideDecisions)
+		t.Fatalf("answer schema = %s", defs[3])
 	}
 }
 

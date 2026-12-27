@@ -12,7 +12,7 @@ import (
 	"github.com/takezoh/agent-relay/daemon/internal/contract"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/agents"
-	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/decisions"
+	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/answers"
 	"github.com/takezoh/agent-relay/daemon/internal/devices/orca/tools"
 	"github.com/takezoh/agent-relay/daemon/internal/host"
 )
@@ -24,9 +24,8 @@ type Options struct {
 	Delivery DeliveryPort
 	// Items enables the three read-only device tools when set.
 	Items ItemsPort
-	// Decisions enables decide (with Items) when the daemon can reach Agent
-	// Auth.
-	Decisions *decisions.Service
+	// Answers enables answer (with Items and BriefingCaller).
+	Answers *answers.Service
 	// BriefingCaller is the exact Agent address allowed to call answer. Empty
 	// leaves answer undeclared.
 	BriefingCaller string
@@ -75,7 +74,7 @@ func (d *Device) Hello(ctx context.Context) (contract.Hello, error) {
 	declared := d.rememberDeclared(ctx, snap.Bots)
 	var definitions []json.RawMessage
 	if d.opts.Items != nil {
-		definitions = tools.Definitions(d.opts.Decisions != nil, d.opts.BriefingCaller != "")
+		definitions = tools.Definitions(d.opts.Answers != nil && d.opts.BriefingCaller != "")
 	}
 	return contract.NewHello(contract.Device{
 		Name:     d.opts.DeviceName,

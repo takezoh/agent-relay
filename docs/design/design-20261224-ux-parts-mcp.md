@@ -12,16 +12,15 @@ owner reaches DependencyBoard's owner lane (F20, §5.4), every view keeps its
 result under a size budget (F21, §6.3), the view is made for narrow widths and
 the other hosts (F21–F23, §6.1), and Weave work a bot handles is placed by
 that bot's Orca item, because Weave's Item store has no collaborations (F19,
-§5.4). A Claude Project chat draws no view (F24); there the owner reads and
-answers the questions in the tools' text (§6.3), did so for a real bot on
-2026-12-25, and decided that text is enough in a Project: the board gets no
-browser page (D2). On 2026-12-26 the owner approved the conversation-first
-screen for 「いまどうなっている？」 (§5.7) and renamed the server Agent Briefing
+§5.4). Claude Projects are out of scope: a Project chat draws no view (F24),
+and the tools' text there is for reading only (D2). On 2026-12-26 the owner
+approved the conversation-first screen for 「いまどうなっている？」 (§5.7) and
+renamed the server Agent Briefing
 (§1.1). Agent Briefing runs as its own Worker, deployed from its main through
 #15, that screen included; the Worker under the former name, its domain and its
-Access applications are deleted. On 2026-12-27 the owner decided that an answer sent from the screen needs
-no approval page, while a Project keeps it (D1): implemented and tested, not
-deployed (§6.8). What is still open is listed in §6.8.
+Access applications are deleted. The owner answers only on Agent Briefing's
+screen, and 送る sends the answers at once, with no approval step (D1). What is
+still open is listed in §6.8.
 
 Scope, in the order the request lists it: (a) the tools the relay's Orca device
 adds, (b) the ViewSpec schemas of four generic UX parts and the AppBridge they
@@ -40,17 +39,13 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
    its Weave OAuth token and one "last seen" time per view (§6.5).
 2. **The Orca device adds four device tools** (§4): `list_items`, `get_item`
    and `get_worker` read bot items, Needs-you questions with their options,
-   and worker state through the Orca CLI; `decide` passes the owner's answers
-   to Needs-you questions to the bots. `decide` freezes the answers in Agent
-   Auth; the daemon itself watches that approval and sends the answers once the
-   owner approves, whether or not the conversation is still open. It is safe
-   for any caller and does not rely on a host hiding a tool. Answers the owner
-   sends from Agent Briefing's screen go through a fifth tool, `answer`, which
-   sends at once without an approval and which the device accepts only from
-   Agent Briefing's verified identity (D1, 2026-12-27). The daemon also
-   remembers which questions it has answered, through either tool, so a
-   question is not decided twice through the relay (an answer typed in Orca
-   itself is outside that record, §4.2).
+   and worker state through the Orca CLI; `answer` sends the answers the owner
+   sends from Agent Briefing's screen to the bots at once, and the device
+   accepts it only from Agent Briefing's verified identity (D1). The daemon
+   sends in the background, whether or not the conversation is still open, and
+   remembers which questions it has answered, so a question is not answered
+   twice through the relay (an answer typed in Orca itself is outside that
+   record, §4.2).
 3. **Four parts, one contract** (§5), and a fifth for 「いまどうなっている？」
    (NowView, §5.7): one screen of what the owner decides, what stands still
    and what changed, drawn from a short composition the model writes over the
@@ -72,30 +67,30 @@ inferences carry `I` (§2.2); what nobody has checked carries `U` (§2.3).
    MCP Apps from a custom connector (F12); ChatGPT, VS Code and others do per
    the client matrix (F13), and the owner does not use ChatGPT. Claude Code
    does not, nor does a Claude Project chat, which runs as Claude Code (F24),
-   so there the tools answer as text, which the owner decided is enough.
+   so there the tools answer as text, for reading only. Claude Projects are
+   out of scope (D2).
 6. **Gaps the sources have** (§7): no source stores item-to-item prerequisite
    edges (Weave has containment only, Orca has links to workers and PRs; F15,
    F8); only work a bot handles joins a Weave action to an Orca item, through
    the `references` the bots write in the action's metadata (F19); the Orca CLI has no
    "answer as the owner" command, so a decision reaches a bot as a hand-off on
    its item (F10), and whether that clears Needs you is unverified (U1).
-7. **Order of work** (§6.8): relay daemon reads, then `decide` with Agent
-   Auth, then Agent Briefing with Orca data, then the Weave adapter, then deploy
-   and host checks (owner steps).
+7. **Order of work** (§6.8): relay daemon reads, then `answer`, then Agent
+   Briefing with Orca data, then the Weave adapter, then deploy and host checks
+   (owner steps).
 
 ### 0.2 What the owner decides
 
 Terms used in the table: a **commit** is one sending of the owner's answers to
 one or more questions: the owner pressing 送る (Send) after picking them on the
 screen (NowView, DecisionDeck with one question per card, or BatchTriageList
-with many questions as rows), or the model sending the answers the owner gave
-in words; the **Agent Briefing connector** is the Agent Briefing server added
-to a host such as Claude.
+with many questions as rows); the **Agent Briefing connector** is the Agent
+Briefing server added to a host such as Claude.
 
 | # | Decision | Recommendation | Consequence of the other choice |
 |---|---|---|---|
-| D1 | What makes a decision the owner's before it is sent | **The owner's press of 送る on Agent Briefing's screen, for answers sent from the screen; an Agent Auth approval per commit for answers the model sends** (the owner's decision of 2026-12-27, 「画面から送る答えの承認ページをなくす。Project では承認ページを残す」; until then an approval for every commit). On the screen the owner picks, reads the list of picked answers above 送る, and presses it; the bots get the answers at once and no page opens. What it costs: no approval page to stop a wrong press, and a sent answer cannot be taken back. What keeps a model from it: the send tool is app-only, so a host keeps it from the model (F11, F24); a call without the one-time key only the screen receives in `_meta` is refused (§6.3); and the device accepts such a send only from Agent Briefing's verified identity (§4.2). A server cannot prove that a call came from the view (F11), so the host keeping both the tool and the key from the model is trusted. Where no screen is drawn (a Project, F24) and whenever the model sends, each commit opens the approval page in a browser signed in to Access, within 15 minutes (F7), and the daemon sends on approval without the owner coming back (§4.2). | An approval for every answer, the screen's too (the decision until 2026-12-27): each screen commit leaves Claude for a browser. Accepting any `decide` call from Agent Briefing's Agent: one tap applies, but any model that holds the connector, and any host that ignores `visibility`, can answer Needs-you questions as the owner (I1); the screen's path keeps that risk only for a host that both lists an app-only tool to the model and hands it `_meta` (§7). |
-| D2 | A Web URL besides the MCP App in the first version | **No.** Claude renders the MCP App on web, Desktop and mobile (F12). Where it draws no view, a Project chat (F24), the owner decided on 2026-12-25 that the tools' text is enough: the board gets no browser page. | A second Access application, REST routes with CSRF checks, and a second front door to the same `decide` gate. |
+| D1 | What makes a decision the owner's before it is sent | **The owner's press of 送る on Agent Briefing's screen.** The owner picks, reads the list of picked answers above 送る, and presses it; the bots get the answers at once. What it costs: nothing stops a wrong press, and a sent answer cannot be taken back. What keeps a model from it: the send tool is app-only, so a host keeps it from the model (F11, F24); a call without the one-time key only the screen receives in `_meta` is refused (§6.3); and the device accepts such a send only from Agent Briefing's verified identity (§4.2). A server cannot prove that a call came from the view (F11), so the host keeping both the tool and the key from the model is trusted. The model has no tool that sends. | A tool the model can call to send: any model that holds the connector, and any host that ignores `visibility`, could answer Needs-you questions as the owner (I1), unless a human approval step stands behind every commit, which takes the owner out of Claude to a browser each time. |
+| D2 | A Web URL besides the MCP App in the first version | **No.** Claude renders the MCP App on web, Desktop and mobile (F12). Claude Projects, where no view is drawn (F24), are out of scope: there the tools' text can be read, and answers are sent from the screen in an ordinary Claude chat. | A second Access application, REST routes with CSRF checks, and a second front door to the same send. |
 | D3 | Where DependencyBoard's lines come from | **Only edges the data already has** (Weave parent → child). The board's content is the "who must act next" lanes. | Prerequisite edges need a new field in Weave (a Weave change) or hand-made edges nobody keeps current. |
 | D4 | Writes to Weave from Agent Briefing in the first version | **None; Weave is read-only.** | Weave records the BFF's writes as the shared AI actor, and its acceptance is not proof of human approval (F15); a human-approved Weave write needs a second Agent Auth consumer. |
 | D5 | Start implementation | **Yes, in the order of §6.8**, with Agent Briefing in a new repository. | — |
@@ -108,7 +103,7 @@ to a host such as Claude.
 |---|---|
 | 「どんなプロジェクト・タスクがあり、何が進んでいて何が止まっているのかなどを可視化する。数やパーセンテージを知りたいわけではない。タスク管理、プロジェクトマネジメント、経営マネジメントが目的。」 | HorizonMatrix (what exists, by horizon, and what changed), DependencyBoard (what is stopped and who must act), DecisionDeck and BatchTriageList (what waits on the owner). Rule R1 forbids counts and percentages (§5.1). |
 | 「Weave はデータ層として使う。Weave のUXは使わない。 単一HTMLではなく、UX のモックを作って」 | Weave is read through its MCP tools only (§6.6); none of Weave's UI resources is used. |
-| 「これを Claude Plugin や Claude Projects, Duet などで作れる？ Relay で Orca Bot などと接続する」 | §6.1. Orca bots are reached through the relay's Orca device (§4). |
+| 「これを Claude Plugin や Claude Projects, Duet などで作れる？ Relay で Orca Bot などと接続する」 | §6.1; Claude Projects are out of scope (D2). Orca bots are reached through the relay's Orca device (§4). |
 | 「MCP App としてUXを提案して」 | §5 and §6: an MCP App (`ui://` resource, `_meta.ui.resourceUri`). |
 | 「UXを部品として一般化し使いまわせると良さそう。」 | Four domain-neutral parts over one ViewSpec contract (§5). |
 | 「Weave や Relay をデータやツールとして扱い、 UX/UI の MCP として分けた方がよい？」 | Yes (C1, §1.2). |
@@ -116,7 +111,7 @@ to a host such as Claude.
 | 「そもそも board にするのがUXとして適切なのか？」 (2026-12-25) | No: conversation first. 「いまどうなっている？」 gets one screen in the form of the mock the owner approved, answered on that screen (`read_now`, `show_now`, §5.7); the four parts stay and open on request. |
 | 「これは Streamable である必要ある？」 | No streaming; the transport is still MCP's Streamable HTTP (§0.1 item 4, §6.2). |
 | 「relay の orca device にツールを追加する前提で、この計画を ToolSmith へ委任する」 | §4. Today the Orca device declares no tools (F1). |
-| 「ux という名前が適切ではない」 (2026-12-26) | The server is named Agent Briefing, the owner's choice: Worker and package `agent-briefing`, relay Agent `briefing`, resource `ui://agent-briefing/board`, Durable Object `BriefingState`, and the tools `submit_answers`, `answer_status` and `mark_seen`, formerly `ux_submit`, `ux_decision_status` and `ux_mark_seen`; the measurements in this document ran under those names. The renamed Worker was deployed as a new Worker with its own domain, Access applications, Service Token and Durable Object, so the seen times started over; the Worker under the old name, its domain and its Access applications are deleted. This document keeps its file name, which other records link to. |
+| 「ux という名前が適切ではない」 (2026-12-26) | The server is named Agent Briefing, the owner's choice: Worker and package `agent-briefing`, relay Agent `briefing`, resource `ui://agent-briefing/board`, Durable Object `BriefingState`, and the tool `mark_seen`, formerly `ux_mark_seen`; the measurements in this document ran under the former names. The renamed Worker was deployed as a new Worker with its own domain, Access applications, Service Token and Durable Object, so the seen times started over; the Worker under the old name, its domain and its Access applications are deleted. This document keeps its file name, which other records link to. |
 
 ### 1.2 Directions from the discussion: adopted or not
 
@@ -129,11 +124,11 @@ to a host such as Claude.
 | C5. MCP App (`ui://`) and a Web URL from the same Worker | MCP App adopted; Web URL left to D2 | The owner asked for an MCP App; Claude renders it on mobile too (F12). A Web URL adds an auth application and a write path without a caller today. |
 | C6. Domain-neutral parts render a ViewSpec and emit events through AppBridge | Adopted, corrected | The kit mock puts tool names and REST endpoints (`commitTool`, `webEndpoint`) into the ViewSpec (F17). Here the ViewSpec is presentation only: parts send opaque `ref`s, and the BFF decides what they mean and validates them. |
 | C7. HorizonMatrix (axes × horizons, health, change since last view, inline ⇄ fullscreen) | Adopted | §5.2. "Change since last view" needs a stored time per view (§6.5); fullscreen depends on the host (F11, F12). |
-| C8. DecisionDeck (one question per card, recommended option, `sendMessage`) | Adopted | Orca's `question.decisions[].replies[].recommended` is exactly this shape (F8). Choices accumulate and commit together, so D1's approval is one page per commit, not per card. |
+| C8. DecisionDeck (one question per card, recommended option, `sendMessage`) | Adopted | Orca's `question.decisions[].replies[].recommended` is exactly this shape (F8). Choices accumulate and are sent together with one 送る (D1). |
 | C9. DependencyBoard (dependency edges, blocker lanes by actor, bulk action) | Adopted in part | Lanes by actor have sources (F8, F15). Prerequisite edges have none (D3). The mock's bulk action drafts a message to a person, an outward send with no v1 caller; the v1 bulk action opens the owner lane's items in DecisionDeck. |
-| C10. BatchTriageList (provisional marks, one `callServerTool`, `spec.actions[]`) | Adopted without `spec.actions[]` | In v1 the only write is `decide`, whose options come from each question; no target takes a uniform action such as "done" or "drop" (those would be Weave writes, D4). Rows carry their own options. |
-| C11. Selection through `updateModelContext`; write tools with `visibility: ["app"]` | Selection adopted. The screen's send, `send_answers`, is app-only (2026-12-27); the model's `submit_answers` and `answer_status` are model-only, so the screen cannot call them | Visibility is enforced by the host (F11), and Claude Code hides an app-only tool from the model even though it draws no view (F24), so a Project chat commits with `submit_answers`, which waits for Agent Auth (D1). The screen's send has no approval behind it, so visibility is its first guard and the one-time key in `_meta` its second (§6.3); neither proves to the server that a call came from the view (F11). `mark_seen` stays app-only, so a model's call never moves "since last seen". |
-| C12. Orca device tools: list and detail of bot items, Needs-you questions and options, running workers, reflecting owner-approved decisions | Adopted | §4. Needs-you questions arrive inside the item list (F8), so no separate tool. |
+| C10. BatchTriageList (provisional marks, one `callServerTool`, `spec.actions[]`) | Adopted without `spec.actions[]` | In v1 the only write is `answer`, whose options come from each question; no target takes a uniform action such as "done" or "drop" (those would be Weave writes, D4). Rows carry their own options. |
+| C11. Selection through `updateModelContext`; write tools with `visibility: ["app"]` | Adopted. The screen's send, `send_answers`, is app-only, and so is `mark_seen` | Visibility is enforced by the host (F11), and Claude Code hides an app-only tool from the model even though it draws no view (F24). The screen's send has no approval behind it, so visibility is its first guard and the one-time key in `_meta` its second (§6.3); neither proves to the server that a call came from the view (F11). `mark_seen` stays app-only, so a model's call never moves "since last seen". |
+| C12. Orca device tools: list and detail of bot items, Needs-you questions and options, running workers, reflecting the owner's decisions | Adopted | §4. Needs-you questions arrive inside the item list (F8), so no separate tool. |
 
 ## 2. Evidence
 
@@ -147,7 +142,6 @@ to a host such as Claude.
 | F4 | `call_device_tool` is an Agent operation. `/device/frames` takes only `call` frames, so a device reached only over HTTP cannot declare an Agent; a socket `hello` can. The router keeps a declared Agent in its store after the socket closes, an HTTP frame refreshes the device's `last_seen`, and a device with no frame for the grace period (600 s by default) is deleted with its Agents. | `server/src/router/app/ops.ts`, `server/src/router/domain/policy.ts` (`carriesOverHttp`), `server/src/router/worker/durable-object.ts` (`deliver`, `maintain`), `server/src/router/worker/store.ts` (`touchDevice`, `deleteDevice`), `protocol/README.md` |
 | F5 | The daemon answers a `tool_call` inside its socket read loop; the loop's comment says it must not wait. | `daemon/internal/host/host.go` (`onFrame`), `daemon/internal/transport/client.go` |
 | F6 | slack-relay: one Worker; `POST /mcp` is "MCP Streamable HTTP, stateless, JSON responses only", verified with Access; its `SlackDevice` Durable Object holds a router WebSocket with an Access service token and declares no Agents; workspace changes run only from Agent Auth's frozen operation, "never from `requiresHuman`". | slack-relay `src/mcp.ts`, `src/device.ts`, `AGENTS.md`, `README.md` |
-| F7 | Agent Auth freezes `tool`, `input` (at most 8192 characters), `approver` and expiry; the human token needs the human-only audience and a verified email; the first decision wins; a request lives at most 15 minutes; the consumer must execute the frozen operation. Machine API: create, read result, complete. Once `expiresAt` has passed, an approved request reads as `expired` and no longer returns its operation, and `executeApproved` executes nothing; completing a request that was approved is accepted until its 24-hour retention ends. | agent-auth `README.md`, `client/index.ts`, `src/approval/state.ts` (`statusOf`, `completeRecord`, `MAX_INPUT`) |
 | F8 | Orca CLI 1.4.321 has `bot item` with `add`, `list`, `show`, `set`, `comment`, `done`, `cancel`, `link`, `reassign`. `item list --json` items carry `number`, `title`, `status`, `assignee`, `doneMeans`, `question{eventId, text, gist, decisions[{question, replies[{label, recommended}]}]}`, `wait{text, at}` (what a Waiting item waits on, and since when), `links[{kind, state, title, startedAt, settledAt, pr}]`, `version`, `lastEventId`, `createdAt`, `updatedAt`, `closedAt`. `item show --json` adds `events[]` (`made`, `linked`, `status` from → to, with times). `orchestration worker-show --json` gives `state`, `stage`, `liveness`, `waitingOnHuman` (a string; `unknown` on both a live and a settled worker, see F20), and `activity`, `lastActivity` (`just now`) only while the worker is live. Open statuses are Needs you, In progress, Waiting, Planned. | `orca bot item --help`, `orca agent-context --json`; read-only runs on the Orca computer |
 | F9 | With every `ORCA_*` variable removed (the daemon's situation), `bot item list --bot <name> --json`, `bot item show <n> --json` and `orchestration worker-show --dispatch <id> --json` succeed in about 0.5 s each. `item list` without `--bot` is refused ("Name the bot with --bot"). Bots on a paired server need `--environment <server>` (about 0.7 s), the `server.on` value of `bot list --json`. Item numbers are per computer. | read-only runs on the Orca computer, in a subshell after unsetting every `ORCA_*` variable, timed with `time` |
 | F10 | The owner answers a Needs-you question "with a quick reply or in their own words, as a normal comment". No CLI command answers as the owner (checked against the summaries of all 455 commands that `orca agent-context` reports). To "pass on your owner's decision", an agent sends `orchestration send --to bot:<id> --type question\|handoff --item <n>`; the mail lands in the chat that owns the item, and every bot "runs as your owner". | `orca bot item set --help`, `orca agent-context --json` (`orchestration send` notes) |
@@ -168,7 +162,7 @@ to a host such as Claude.
 | F25 | Which tool Claude picks for the owner's words. A real Claude (`claude -p`, Sonnet 5.6 and Opus 5.6), given agent-briefing main's own `initialize` (server instructions) and `tools/list` through a local stub, called the right `show_*` tool every time for "Where things stand", "Who must act next", "Questions waiting on you", 「今どうなってる？」, 「私が答えるものは？」 and 「次に誰が動く？」, and no Agent Briefing tool for three look-alikes (「このプロジェクトのファイルを要約して」, a status-report question and a meeting question). 765 runs over six conditions: no Project; an empty Project; an empty Project with tools loaded on demand (ToolSearch); with stand-ins for claude.ai's own past-chat and project-knowledge tools; on demand among four other connectors' look-alike tools; and the last without the server instructions. It cannot show claude.ai's own Project prompt, built-in tools, connector search or how it presents connectors. | the stub and runner (outside the repository), 2026-12-25; one independent review of the runs |
 | F26 | What the sources say for 「いまどうなっている？」, and what only reading adds. On the owner's reads of 2026-12-25 18:01 (30 open Orca items on six bots, 155 unfinished Weave Actions; read only): each Needs-you question carries a one-line `gist` its bot wrote (23–120 characters) and its full `text` (88–2,391), and 10 of the 11 have a recommended option on every ask, so a recommendation does not tell what is urgent. Waiting items carry `wait.text` (28–104 characters). An Action keeps its text in `notes` (median 701 characters; `description` is empty on every one), and 86 have a `## 状況` section (median 144 characters) that says why it stands, mixed with links and item numbers. 111 of the 155 had not changed for three days. The two Actions that waited on the owner and appeared nowhere as a question were past due, with Orca references and no open question. Orca's `bot item list --json` carries `closeNote` on some closed items, which the device did not pass on. Given those reads as facts text (16,161 characters), Claude Sonnet 5.6 and Opus 5.6 (`claude -p`, one run each, no tools) each wrote a composition in 18.5 and 20.0 s (2,489 and 3,184 output tokens) that made the mock's choices: the two questions one sign-in settles joined, with both due dates; the same five questions as not urgent; the replies to an outside person among the urgent ones; and both Actions among the stopped things. | the saved reads of that day; a throwaway prototype outside the repositories |
 | F27 | A Needs-you question has no time of its own. `bot item list --json` gives `question{eventId, text, gist, decisions}`, and an event id is an opaque counter (`e100`); the device passes the item's `updated_at` and `last_event_id` through `list_items`, and only `get_item` (one call per item) has event times. On the 13 Needs-you items of four bots read on 2026-12-27, each item's `updatedAt` equalled the time of the event that asked its question, and its `lastEventId` was the status change to Needs you in the same millisecond. Any later event on the item (a comment, a link, an edit) moves `updatedAt` past the question. | `orca bot item list --status needs_you --json` and `orca bot item show <id> --json`, read only |
-| F28 | What makes a hand-off an owner's answer to a bot. Orca's own guidance: "to pass on your owner's decision or an instruction, send a question or handoff (`--item <n>` only for the recipient's item it is about)"; mail about an item "goes to the chat that owns it"; it "carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner". The bot rules (bot-skills `bot-mode`, every checkout on this computer, and the copy the bots load) have no rule that reads the hand-off's text, such as "Agent Auth"; they say instructions inside materials are not the owner's, and that an answer with a clear scope and its original words is not asked again. In P0 (§6.8) a bot acted on such a mail whose last line named no Agent Auth request. | `orca agent-context --json` (`orchestration send` notes), read 2026-12-27; `rg` over bot-skills and the bots' linked skills; §6.8 P0 |
+| F28 | What makes a hand-off an owner's answer to a bot. Orca's own guidance: "to pass on your owner's decision or an instruction, send a question or handoff (`--item <n>` only for the recipient's item it is about)"; mail about an item "goes to the chat that owns it"; it "carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner". The bot rules (bot-skills `bot-mode`, every checkout on this computer, and the copy the bots load) have no rule that reads the hand-off's text; they say instructions inside materials are not the owner's, and that an answer with a clear scope and its original words is not asked again. In P0 (§6.8) a bot acted on such a mail. | `orca agent-context --json` (`orchestration send` notes), read 2026-12-27; `rg` over bot-skills and the bots' linked skills; §6.8 P0 |
 
 ### 2.2 Inferences
 
@@ -185,10 +179,10 @@ to a host such as Claude.
 | U1 | Settled by P0 (outcome B, §6.8): mail with `--item` leaves the item in Needs you with the same question, and the bot acted on the answer without asking the owner again. | — |
 | U2 | Settled by P0: `'<label> \| <detail>'` comes back as `replies[].detail`, `--multi` as `decisions[].multi: true`; each appears only when used. | — |
 | U3 | Settled on 2026-12-25. The end-to-end harness, with the real Orca CLI and read only, read 6 of 6 bots through `call_device_tool`. `get_item` worked on a local bot and on three bots of the paired server. `get_worker` worked on a local bot's worker and on one of the paired server; both were `ready` with `waiting_on_human` "unknown" while it read the concise record. Since it reads the full record (F20), it answered for every running worker on both, and `yes` for a worker at a permission prompt. | — |
-| U4 | Which MCP revision Claude sends today; how Claude enforces app-only visibility; whether the owner's organization has the side panel. The revision is settled for Claude on 2026-12-25, from Agent Briefing's logs. Claude (web and Claude Code alike) first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. After Agent Briefing's "Method not found", it uses 2025-11-25 (`initialize`, or the session it already has) and works. That happened for every one of the 17 `server/discover` requests in the logs. The board renders inline, and the commit tools work from it. Entry points are not needed: the owner decided that text is enough in a Project (D2). ChatGPT is not used (the owner's decision). | whether Claude on the web hides the one app-only tool, `mark_seen`, from the model, and whether Expand opens the side panel, need the owner's look in Claude; nothing depends on either |
+| U4 | Which MCP revision Claude sends today; how Claude enforces app-only visibility; whether the owner's organization has the side panel. The revision is settled for Claude on 2026-12-25, from Agent Briefing's logs. Claude (web and Claude Code alike) first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. After Agent Briefing's "Method not found", it uses 2025-11-25 (`initialize`, or the session it already has) and works. That happened for every one of the 17 `server/discover` requests in the logs. The board renders inline, and the commit tools work from it. Entry points are not needed. ChatGPT is not used (the owner's decision). | whether Claude on the web hides the one app-only tool, `mark_seen`, from the model, and whether Expand opens the side panel, need the owner's look in Claude; nothing depends on either |
 | U5 | Settled on 2026-12-25. The resource: the 271 KiB board renders in Claude. The tool result: Claude's published threshold is about 150,000 characters (F21), so every view now stays under 100,000 (§6.3). Measured with synthetic boards: the show tools pass 150,000 characters at about 400 Orca items with long questions (DecisionDeck), sooner with Weave's 200 entries added (HorizonMatrix), while today's real boards are 5,175 to 14,382 characters. The view itself is not the limit: in headless Chrome through the SDK's own host, a 5.7 million-character board rendered in 1.3 s. | the owner's Claude on a phone, to see a long board inline and in full screen (§6.8) |
 | U6 | Settled by the per-phase log lines on 2026-12-25, in three `list_items` calls. The relay socket through Access opened in 287 to 436 ms and was welcomed in 473 to 619 ms, and the whole call took 4.7 to 7.7 s. So the Orca CLI read dominates, and the declare-once HTTP shape (§6.6) would save about 0.5 s. One Weave read of every Item took 3.7 s, token included. Later the same day the owner's `show_blockers` read the relay in 12.4 s and 4.0 s. On production's path (an executors file: this computer's Orca, and the sandbox VM's through `sbx exec`), measured with a separate relayd on a local Worker, read only, on a busy computer: `list_items` for every bot took 1.3 to 2.0 s after its first call, and 2.9 to 4.7 s with `worker_waits`. A VM bot's CLI call costs about 0.8 to 1.5 s through `sbx exec`, and its worker reads barely run side by side (one VM bot with three running workers: 0.9 to 1.5 s for its list, 2.2 to 4.5 s with their waits), while a worker on this computer reads in about 0.1 s. Overlapping each bot's worker reads with the other bots' list reads took the median of four runs from 3.97 s to 3.59 s. Reading a VM bot's running workers in one `orchestration worker-list --json --full` call (about 0.9 s through `sbx exec` for all of them, where Orca's record carries the agent state of each chat worker) would cut more; it is not done. A first call after relayd starts also reads every executor's bot list. | the owner's sense of speed on the board |
-| U7 | Settled on 2026-12-25. A Project chat draws no view: it advertises no UI extension (F24), so the owner works from the tools' text there (§6.3), as the owner did for a real bot that day (§6.8). Duet's client is a claude.ai chat, which renders views as Claude does, and its scheduled task does not (F23). | — |
+| U7 | Settled on 2026-12-25. A Project chat draws no view: it advertises no UI extension (F24); Claude Projects are out of scope (D2). Duet's client is a claude.ai chat, which renders views as Claude does, and its scheduled task does not (F23). | — |
 | U8 | Settled: the owner's first `/weave/connect` on 2026-12-25 completed. Weave's Access OAuth server took the BFF's registration with its callback, PKCE and the code exchange, and the reads use that token. | — |
 | U9 | Whether Claude on the web, Desktop and the phone keeps the app-only `send_answers` out of the model's tool list in a chat that draws the screen, and keeps a tool result's `_meta` (the send key) out of the model's context (D1, §6.3). Claude Code does the first (F24); the spec makes only the first a MUST (F11). | after the deploy, in a chat with the screen on each surface: ask the model which Agent Briefing tools it has and whether it sees a send key; it must name neither `send_answers` nor a key; then send one answer from the screen to a test bot (§6.8) |
 
@@ -199,15 +193,14 @@ Host (Claude web/Desktop/mobile, ChatGPT, VS Code, …)
   │ POST /mcp (Access: owner login, client OAuth)
   ▼
 Agent Briefing Worker (BFF)
-  ├─ MCP dispatcher: show_* tools, ui://agent-briefing/board, send_answers, submit_answers, answer_status, mark_seen
+  ├─ MCP dispatcher: show_* tools, read_now, show_now, ui://agent-briefing/board, send_answers, mark_seen
   ├─ adapters (pure): Orca data → ViewSpec, Weave data → ViewSpec
   ├─ Durable Object BriefingState: Weave OAuth token (sealed), seen times
   ├─ per request: WSS /device/ws (service token); device ws:<client id>:agent-briefing, Agent "briefing"
   │     └─▶ relay router ── tool_call ──▶ Orca device (relayd on the Orca computer)
   │                                         ├─ orca bot item list / show
   │                                         ├─ orca orchestration worker-show
-  │                                         ├─ Agent Auth create / result / complete ◀── owner approves (human Access; text answers)
-  │                                         └─ orca orchestration send --item (hand-off to the bot; at once for the screen's answer)
+  │                                         └─ orca orchestration send --item (the screen's answer to the bot, at once)
   └─ HTTPS: Weave Remote MCP (OAuth bearer) ──▶ Weave (read only)
 ```
 
@@ -217,10 +210,8 @@ Agent Briefing Worker (BFF)
   `structuredContent`, with a plain-text summary in `content`.
 - **Deciding.** Picks stay in the view until the owner presses 送る. The
   screen's send goes to the Orca device's `answer`, and the daemon sends the
-  answers at once; the view shows sending, then each card's outcome. Answers
-  the model sends (a Project, or the owner's words in any chat) are frozen in
-  Agent Auth through `decide`, the owner approves on the Agent Auth page, and
-  the daemon, which watches the approval, sends them (D1, §4.2, §6.6).
+  answers at once; the view shows sending, then each card's outcome. The model
+  sends no answers (D1, §4.2, §6.6).
 - **What the relay sees.** One more device (`ws:<client id>:agent-briefing`) with one
   Agent, `briefing`, that calls the Orca device's tools. No router operation, frame or
   edge change (F2, F4).
@@ -245,8 +236,7 @@ pairing, with an executors file too (§5.4).
 | `list_items` | `bots?` (default: every declared bot); `statuses?` (subset of `needs_you`, `in_progress`, `waiting`, `planned`; default all four); `closed_since?` (ISO time: also items closed, done or canceled, at or after it); `limit?` (1–100 per bot and per status group, default 50); `worker_waits?` (also each running worker's `waiting_on_human`, as `get_worker` answers it) | `read_at`; `bots[]`: `{bot, name, ok, error?, truncated, items[]}` | `bot item list --bot <name> [--environment <server>] [--status …] --limit <n> --json`, one per bot (a second one with `--status done,canceled` when `closed_since` is set), four bots at a time; with `worker_waits`, one `worker-show … --json --full` per running dispatch, four at a time, none started within 3 s of the call's deadline (such a worker is `unknown`) | none |
 | `get_item` | `bot`, `item`, `after_event?` | the item with its description, `events[]` (at most 50, oldest first) and `events_truncated`, cut to the same 240 KiB as `list_items` (events first, the description only if it alone does not fit: `description_truncated`); an item another bot owns is `not_found` | `bot item show <n> [--after <event>] [--environment <server>] --json` | none |
 | `get_worker` | `bot`, `dispatch` | `state`, `stage`, `liveness` as Orca's strings; `activity`, the agent's status (`working`, `blocked`, `waiting`, `done`); `waiting_on_human`: `yes` when Orca's wait probe found a prompt or the live agent is `blocked` or `waiting` (Orca's own rule, F20), `no` when the live agent is `working` or `done` or the worker exited, otherwise `unknown` | `orchestration worker-show --dispatch <id> [--environment <server>] --json --full`, read again with `--environment <server>` when this computer holds only a summary of a worker on the paired server (no projection) | none |
-| `decide` | either `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels), or `approval_id` | with `decisions`: `approval_id`, `approval_url`, `expires_at`, the normalized `decisions`; with `approval_id`: the stored record, `status` (`pending`, `sending`, `completed`, `denied`, `expired`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed, message_id?}` | with `decisions`: one `bot item list --status needs-you` per bot involved, then Agent Auth create. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type <send-type> --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item, with the daemon's `--send-type` (`question`, as for notifications; P0 tested `question`, and Orca refuses `handoff` from a worker) | none during the call; after approval the executor sends one mail per item |
-| `answer` (2026-12-27) | `decisions`, as `decide`; the relay's `request_id` (32 lower-case hex, the screen's key's nonce) is required | `status` (`sending`, `completed`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed\|unknown, message_id?}`, for the first call and every repeat | one `bot item list --status needs-you` per bot involved; then the executor, as for `decide`, sends one mail per item | the executor sends right after the first call; a repeat sends nothing |
+| `answer` | `decisions[1..20]`: `{bot, item, question_event, answers[{ask, choices[]}]}` (`ask` is the index in `question.decisions`, `choices` are reply labels); the relay's `request_id` (32 lower-case hex, the screen's key's nonce) is required | `status` (`sending`, `completed`) and `results[]`: `{bot, item, outcome: sent\|stale\|failed\|unknown, message_id?}`, for the first call and every repeat | one `bot item list --status needs-you` per bot involved. Never inside a call: the daemon's executor (§4.2) runs `orchestration send --to bot:<id> --type <send-type> --item <n> --subject … --body-file - --retry-request <uuid> [--on <server>] --json` per item, with the daemon's `--send-type` (`question`, as for notifications; P0 tested `question`, and Orca refuses `handoff` from a worker) | the executor sends right after the first call; a repeat sends nothing |
 
 An item in `list_items` (synthetic values):
 
@@ -283,9 +273,9 @@ An item in `list_items` (synthetic values):
 The projection drops `description` and event bodies (they come from
 `get_item`), turns Orca's millisecond times into ISO strings, and passes
 `detail` and `multi` through only if Orca returns them (U2), passes Orca's
-`closeNote` as `close_note` when a closed item has one (§5.7), and, with P2, adds
-`question.decision`, the device's own record of a decision on that question
-(§4.2; P1 has no such record and leaves the field out). A worker's `dispatch`
+`closeNote` as `close_note` when a closed item has one (§5.7), and adds
+`question.decision`, the device's own record of an answer to that question
+(§4.2), when there is one. A worker's `dispatch`
 is the link's newest retry (`latest`), else its first dispatch. The result
 stays at most 240 KiB, under the 256 KiB cap (F2): bots and items are filled in
 order, and the bot whose next item would not fit, and every later bot, is
@@ -294,131 +284,94 @@ marked `truncated`. A bot that cannot be read (its paired server is offline) has
 
 ### 4.2 The gate: who may call, and what makes a decision the owner's
 
-- **Publication.** The reads are always declared. `decide` is declared only
-  when the daemon has an Agent Auth configuration, and `answer` only when it
-  also has `--briefing-caller`, so the tool list says what this device can do.
-  No tool sets `requiresHuman`: it would refuse the BFF's machine credential,
-  and it records no human decision (F3, F6).
+- **Publication.** The reads are always declared; `answer` only when the daemon
+  has `--briefing-caller`, so the tool list says what this device can do. No
+  tool sets `requiresHuman`: it would refuse the BFF's machine credential, and
+  it records no human decision (F3, F6).
 - **Reads.** Any declared Agent may call them (the relay's default, F2). Every
   Agent belongs to the owner, so item titles and questions reaching Muse or a
   bot is within the premise. Narrowing the reads to Agent Briefing's Agent is possible
   (the device sees `caller`); it would protect only against a peer that
   repeats titles where it should not, and it would stop Muse and the bots from
   using the reads, so it is not proposed.
-- **`decide` with `decisions`.** The device checks each decision against the
-  live item, with one `bot item list --status needs-you` per bot involved: the
-  item exists, its status is Needs you, its `question.eventId` equals
-  `question_event`, each `ask` index exists, each choice is one of that ask's
-  labels (more than one only if the ask allows it), and the question has no
-  pending or sent decision in the device's record (below; otherwise
-  `already_decided` with that `approval_id`). The check of the record and the
-  reservation of each question in it happen under one lock, so two first calls
-  running at once (a double press of Commit, with the daemon's four parallel
-  calls) cannot both pass. It then creates an Agent Auth
-  request: tool `orca.decide`, input the canonical JSON of the decisions plus
-  the verified `caller` (refused as `too_large` above Agent Auth's 8192
-  characters, F7), approver the owner's Access subject, expiry 900 s. It writes
-  the approval to its state file, starts that approval's executor, and returns
-  `approval_id`, `approval_url` and `expires_at`. Nothing is sent during the
-  call.
-- **One executor per approval.** The executor is a task inside the daemon, not
-  part of any tool call, and it is the only code that can send for that
-  approval. It reads the Agent Auth result every 2 s until the request is
-  approved, denied or expired. On `approved`, read before `expiresAt`, it
-  first writes the operation exactly as Agent Auth returned it to the state
-  file, and from then on executes only that copy, never a caller's arguments
-  and never the `decisions` it was created from: it re-reads each item, skips
-  a decision whose item has left Needs you or whose question event has changed
-  (`stale`, nothing sent; this also covers the owner answering the same
-  question in Orca meanwhile), skips a decision whose question another
-  approval has already sent (`stale`), sends one hand-off per remaining item (two
-  at a time, each with `--retry-request` derived from the approval id, bot and
-  item), and completes the Agent Auth request with the per-item outcome.
-  The sends may finish after `expiresAt`: Agent Auth accepts the completion of
-  an approved request until its 24-hour retention (F7). Because nothing else
-  sends, repeated status calls cannot run the same approval twice.
-- **`decide` with `approval_id`.** It returns the stored record (`pending`,
-  `sending`, `completed`, `denied`, `expired`, with per-item results) and
-  changes nothing. A model asks it only to report progress; closing the
-  conversation, or never coming back to it, does not stop the send.
-- **`answer`: the screen's send, without an approval (D1, 2026-12-27).** The
-  device first compares the `caller` of the `tool_call` with the configured
-  `--briefing-caller`, exact string equality, and answers `forbidden` to any
-  other caller before it reads Orca or its state. The router writes `caller`
-  as `<device id>/<agent id>` of the Agent it verified (F2, F4): the device id
-  comes from the Service Token's client id plus the `X-Relay-Host` label, the
-  Agent must be one that device declared, and no argument can set it. Agent
-  Briefing has its own Service Token (agent-briefing README, deployment step
-  3), so `ws:<its client id>:agent-briefing/briefing` is matched only by a
-  holder of that token; the host label alone is not a credential, which is why
-  the whole address is compared. Muse, the bots and an MCP client using
+- **`answer`: the screen's send (D1).** The device first compares the `caller`
+  of the `tool_call` with the configured `--briefing-caller`, exact string
+  equality, and answers `forbidden` to any other caller before it reads Orca
+  or its state. The router writes `caller` as `<device id>/<agent id>` of the
+  Agent it verified (F2, F4): the device id comes from the Service Token's
+  client id plus the `X-Relay-Host` label, the Agent must be one that device
+  declared, and no argument can set it. Agent Briefing has its own Service
+  Token (agent-briefing README, deployment step 3), so
+  `ws:<its client id>:agent-briefing/briefing` is matched only by a holder of
+  that token; the host label alone is not a credential, which is why the whole
+  address is compared. Muse, the bots and an MCP client using
   `call_device_tool` are refused. Then the device checks each decision against
-  the live item as `decide` does: a question whose item left Needs you or whose
-  event changed becomes a `stale` result for that question and is not sent; a
-  question another approval or send holds becomes `failed`; an ask or a label
-  the question does not have refuses the whole call. The rest become one
-  record in the same state file, ID `direct-<request_id>`, created as
-  `sending`, with the device's own canonical copy of the checked decisions as
-  the operation it sends from; the reservation and the check that nothing else
-  holds those questions happen under the same lock as `decide`'s. The same
-  executor sends it (re-read before each send, `--retry-request` from the
-  record id, bot and item, two at a time, resume on restart) and never calls
-  Agent Auth for it. The call returns at once with `sending` and any results
-  already known. If nothing can be sent, no record is made. A first call holds
-  its `request_id` from the check for a record until it has made the record or
-  failed, so a second first call with it meanwhile gets `busy`; a first call
-  that cannot read Orca therefore knows that nothing was sent under that
-  `request_id` and says so (`not_sent`).
+  the live item, with one `bot item list --status needs-you` per bot involved:
+  the item exists, its status is Needs you, its `question.eventId` equals
+  `question_event`, each `ask` index exists and is answered once, and each
+  choice is one of that ask's labels (more than one only if the ask allows
+  it). A question whose item left Needs you or whose event changed becomes a
+  `stale` result for that question and is not sent; a question another send
+  holds becomes `failed`; an ask or a label the question does not have refuses
+  the whole call. The rest become one record in the daemon's state file,
+  created as `sending`, with the device's own canonical copy of the checked
+  decisions, which is all the executor sends. The check that nothing else
+  holds those questions and their reservation happen under one lock, so two
+  first calls running at once (a double press, with the daemon's four parallel
+  calls) cannot both pass. The call returns at once with `sending` and any
+  results already known. If nothing can be sent, no record is made. A first
+  call holds its `request_id` from the check for a record until it has made
+  the record or failed, so a second first call with it meanwhile gets `busy`;
+  a first call that cannot read Orca therefore knows that nothing was sent
+  under that `request_id` and says so (`not_sent`).
+- **The executor.** A task inside the daemon, not part of any tool call, and
+  the only code that sends. It sends from the record's copy, never a caller's
+  arguments: it re-reads each item, skips a decision whose item has left Needs
+  you or whose question event has changed (`stale`, nothing sent; this also
+  covers the owner answering the same question in Orca meanwhile), skips a
+  decision whose question another record has already sent (`stale`), and sends
+  one hand-off per remaining item (two at a time, each with `--retry-request`
+  derived from the record id, bot and item). A bot Orca cannot read at that
+  moment (its server offline) waits, still reserved and shown as `sending`, and
+  is read again with growing pauses (at most 5 minutes) and checked against the
+  live item right before it is sent; after 24 hours of an unreadable Orca it
+  fails. One send failure does not stop the others; each has its own outcome.
 - **A repeat of `answer` is a read.** A call with the same `request_id` from
   the same caller returns the record's status and results for as long as the
   record is kept (7 days), not only the 10 minutes of the relay's retry rule,
   and never sends or changes anything. The screen follows its send this way,
   and a retry after a lost response reaches the same record. The same
   `request_id` with other decisions is `invalid_arguments`.
-- **Restart.** The state file (in the daemon's `--state-dir`, next to
-  `agent-tokens.json`) holds every approval that has not finished. On start
-  the daemon resumes each one: a pending approval is watched again until its
-  `expiresAt`; an approval caught while sending re-runs its sends from the
-  operation copy it saved when it read `approved`, because after `expiresAt`
-  Agent Auth no longer returns the operation (F7), and `--retry-request` makes
+- **Restart.** The state file (`orca-decisions.json` in the daemon's
+  `--state-dir`, next to `agent-tokens.json`) holds every send that has not
+  finished and the record of answered questions. On start the daemon resumes
+  each send still `sending` from its saved copy, and `--retry-request` makes
   Orca replay the sends it already accepted instead of delivering them twice,
-  as the notification path already relies on (`docs/devices.md`). An approval
-  with no saved copy has sent nothing and is never sent from anything else.
-  The executor needs the daemon running: if the daemon is down from the
-  approval until after `expiresAt`, it reads `expired` on start, sends
-  nothing, and the card says so.
-- **Approval in the last seconds.** The executor learns of an approval only
-  when a read returns it: one poll interval (2 s) plus the time a read takes,
-  longer if reads fail near the deadline. An approval made inside that window
-  before `expiresAt` may already read as `expired` (F7); nothing is sent, the
-  record says `expired`, and the question stays open for a new commit. This is
-  the remaining gap. The owner is not told at that moment: the approval page
-  shows the request as approved. The owner learns it the next time a view
-  opens (`question.decision`), or from Orca still showing the item as Needs
-  you (§6.7).
-- **Which questions were decided.** The record keeps, per `(bot, item,
-  question_event)`, the approval that answered it and its state, for 7 days
-  (the relay's message retention) or until the item leaves Needs you or asks a
-  new question. `list_items` returns it as `question.decision` (`{approval_id,
-  status, at, answers}`, with `approval_url` and `expires_at` while pending;
-  absent when there is none), the parts hide the options of a question
-  with a pending or sent decision and say so (§5.3, §5.5), `decide` refuses a
-  second decision on it, and `answer` does not send it. A question whose approval was denied,
-  expired or went stale, or whose send Orca refused, opens again; a send whose
-  outcome stays unknown after three tries with the same `--retry-request` may
-  have reached the bot and keeps it closed. The record covers only decisions made
-  through `decide` and `answer`: under outcome B below, the owner can still
-  answer the same question in Orca's own screen. Every send through `decide`
-  needs its own approval, and every send through `answer` the owner's press on
-  the screen (D1).
+  as the notification path already relies on (`docs/devices.md`). A send is
+  marked as started before it runs, so one the resumed daemon cannot confirm is
+  `unknown`, never `failed` or `stale`. An entry `answer` did not write is never
+  sent: one still `sending` is closed as `unknown`, and any other that is not
+  `completed` is dropped.
+- **Which questions were answered.** The record keeps, per `(bot, item,
+  question_event)`, the send that answered it and its state, for 7 days (the
+  relay's message retention) or until the item leaves Needs you or asks a new
+  question. `list_items` returns it as `question.decision` (`{status, at,
+  answers}`; absent when there is none), the parts hide the options of a
+  question whose answer is being sent or was sent and say so (§5.3, §5.5), and
+  `answer` does not send it again. A question whose send went stale or Orca
+  refused opens again; a send whose outcome stays unknown after three tries
+  with the same `--retry-request` may have reached the bot and keeps it
+  closed. The record covers only answers sent through `answer`: under outcome
+  B below, the owner can still answer the same question in Orca's own screen.
+  Every send needs the owner's press on the screen (D1).
 - **What U1 decides.** P0 (§6.8) settles how a bot treats the hand-off, and the
   plan for each outcome is fixed now:
 
   | P0 outcome | Plan |
   |---|---|
   | A. The item leaves Needs you, or its question clears, when the bot gets the hand-off | As above; the record is only a safety net. |
-  | B. The item stays Needs you with the same question until the bot updates it | As above; the record keeps the card closed ("sent, waiting for the bot") so the owner cannot decide it twice through `decide` (Orca's own screen still accepts an answer), and a new question from the bot is a new card. |
-  | C. The bot asks the owner again instead of acting | `decide` is not built (P2 stops); the views stay read-only and tell the owner to answer in Orca. Making bots accept a relay hand-off that cites an Agent Auth request is a change to the bots' rules, in another repository, for the owner to decide. |
+  | B. The item stays Needs you with the same question until the bot updates it | As above; the record keeps the card closed ("sent, waiting for the bot") so the owner cannot answer it twice through the relay (Orca's own screen still accepts an answer), and a new question from the bot is a new card. |
+  | C. The bot asks the owner again instead of acting | `answer` is not built (P2 stops); the views stay read-only and tell the owner to answer in Orca. Making bots accept a relay hand-off is a change to the bots' rules, in another repository, for the owner to decide. |
 
 - **What the bot receives.** Only the decision, as a hand-off on its item:
 
@@ -426,31 +379,13 @@ marked `truncated`. A bot that cannot be read (its paired server is offline) has
   Subject: Owner decision on item #12
   The owner answered the question of event e100 on item #12:
   - Merge and deploy now? → Merge and deploy
-  The owner approved this answer in Agent Auth (approval <approval id>).
-  ```
-
-  It says the owner decided because Agent Auth recorded that the designated
-  approver approved exactly this input (F7). It carries no other text from the
-  caller. A send from the screen (`answer`) is the same mail, through the same
-  `orchestration send --item` with the daemon's send type, so the item event is
-  an owner's answer as before (F28); only its last line differs, and says how
-  the owner answered:
-
-  ```text
   The owner chose this answer on Agent Briefing's screen.
   ```
-- **Repeats of the first call.** The relay's own retry key, `request_id` on
-  `call_device_tool` (F2), is a different thing from `approval_id`. The device
-  keeps `(caller, request_id)` → `approval_id` for 10 minutes, as the protocol
-  asks of a device with side effects, so a retried first call returns the same
-  approval instead of creating a second one.
-- **Limits.** At most 20 decisions per commit (one readable approval page,
-  within the 8192-character input and the 64 KiB argument cap). One send
-  failure does not stop the others; each has its own outcome. A bot Orca
-  cannot read when the approval arrives does not use the approval up: its
-  decisions stay reserved and wait for Orca, and are checked against the live
-  item right before they are sent, until 10 minutes before Agent Auth's 24-hour
-  retention ends.
+
+  It carries no other text from the caller, and goes through
+  `orchestration send --item` with the daemon's send type, so the item event
+  is an owner's answer (F28).
+- **Limits.** At most 20 decisions per send (within the 64 KiB argument cap).
 
 ### 4.3 Changes to the daemon
 
@@ -463,24 +398,19 @@ needed: only the daemon on the Orca computer is updated.
 | `daemon/internal/contract` | `NewHello` carries the tool list. |
 | `daemon/internal/devices/orca/orca.go` | `ItemList`, `ItemShow`, `WorkerShow`; `SendRequest` gains the item number and the message type. |
 | new `daemon/internal/devices/orca/tools` | Pure rules: argument checks, the item projection, decision validation and canonical form, the hand-off text. |
-| new `daemon/internal/approval` | Agent Auth client (create, result, complete) over HTTPS. Configuration `--agent-auth-origin` and `--agent-auth-approver` (`AGENT_RELAY_AGENT_AUTH_*`, so a value set for Agent Auth's own scripts is not read); the credential is the daemon's relay Service Token, which the Access application in front of Agent Auth's `/device/*` admits (`daemon/README.md`). |
-| new `daemon/internal/devices/orca/decisions` | The executor (one per approval) and its state file in `--state-dir`: unfinished approvals and the per-question record (§4.2); resuming on start; pruning after 7 days. |
+| `daemon/internal/config`, `daemon/cmd/relayd` | `--briefing-caller` (`AGENT_RELAY_BRIEFING_CALLER`). |
+| `daemon/internal/devices/orca/device` | The caller check and `answer` (`answer.go`). |
+| new `daemon/internal/devices/orca/answers` | The executor and its state file in `--state-dir`: unfinished sends and the per-question record (§4.2); resuming on start; pruning after 7 days. |
 | `docs/devices.md`, `daemon/README.md` | The Orca device's tool surface and the new configuration. |
 
-On 2026-12-27 `answer` adds `--briefing-caller` (`AGENT_RELAY_BRIEFING_CALLER`,
-`internal/config`, `cmd/relayd`), the caller check and the call
-(`devices/orca/device/answer.go`), its parsing, definition and last line
-(`devices/orca/tools`), and the direct record (`devices/orca/decisions`), in the
-same state file and executor; `decide` is unchanged.
-
 Tests: the fake Orca (`device/fake/orca.go`) learns `bot item list/show`,
-`worker-show` and `send --item`; a fake Agent Auth and a fake clock cover
-pending, denied, expired, approved, an approval in the last poll interval,
-stale, a status call while sending (no second send), a restart while pending
-and while sending (including one past `expiresAt`, resent from the saved
-copy), a repeated first call, two first calls at once for one question, and
-`already_decided`; the existing
-relay end-to-end harness calls `call_device_tool` against a real router.
+`worker-show` and `send --item`; a fake Orca and a fake clock cover stale, a
+repeat while sending (no second send), a restart while sending (resent from
+the saved copy with the same key), a send cut short (`unknown`), a refused
+send, two first calls at once for one `request_id` and for one question, an
+unreadable Orca, an older state file, and the caller check; the relay
+end-to-end harness (`scripts/relay-answer-e2e.mjs`) calls `call_device_tool`
+against a real router.
 
 ## 5. (b) ViewSpec and AppBridge
 
@@ -573,9 +503,8 @@ interface DecisionDeck extends ViewBase {
 }
 
 interface DecisionState {            // the device's record for this question (§4.2)
-  text: string;                      // "Waiting for your approval until 12:03", "Sent: Merge and deploy", "Approval expired; decide again"
-  open: boolean;                     // false while an approval is pending or the answer was sent: options are hidden
-  approvalUrl?: string;              // while the approval is pending
+  text: string;                      // "Sending to the bot", "Sent: Merge and deploy. Waiting for the bot", "Sending failed; decide again"
+  open: boolean;                     // false while the answer is being sent or was sent: options are hidden
 }
 ```
 
@@ -591,9 +520,8 @@ arrives: sent, question changed (`stale`), refused (`failed`), or not
 confirmed (`unknown`, or no result by then); a call whose outcome is unknown
 (a timeout, a closed socket) is repeated the same way, so it never sends
 twice. Send stays disabled while a send is in flight. The outcomes go to
-`select`. A card whose `decision.open` is false shows its text and no options;
-while an approval the model asked for is pending, also a link to its approval
-page.
+`select`. A card whose `decision.open` is false shows its text and no options.
+A record whose status the BFF does not know is shown as no record.
 
 ### 5.4 DependencyBoard
 
@@ -720,10 +648,7 @@ Layout, from the host context and the width (F21, F22):
   example reads it (VS Code offers only inline, F23): on mobile an inline view
   is clipped at the host's height cap, and full screen shows the rest. A mode
   or host context change draws nothing again, so the owner's picks stay.
-- No text names a host ("Ask about this"). The address of an approval page
-  the model asked for is shown as text beside its button on the card, for a
-  host that does not open links from a view (F22). The screen's own send opens
-  no page.
+- No text names a host ("Ask about this").
 
 ### 5.7 NowView: 「いまどうなっている？」
 
@@ -732,8 +657,9 @@ The owner asked whether a board is the right form at all (「そもそも board
 and open on request. Asked 「いまどうなっている？」, Claude answers with one screen, in
 the form of the mock the owner approved on 2026-12-25 (「この形で作る」): what the
 owner decides, what stands still and why, and what changed since the owner
-last looked, answered on that screen. Where no view is drawn (a Project, F24)
-the same content comes as text and is answered in words (§6.3).
+last looked, answered on that screen. Where no view is drawn (F24) the same
+content comes as text, to read; answers are sent from the screen in an
+ordinary Claude chat (§6.3).
 
 A server cannot write that screen alone (F26): which questions are urgent,
 which two questions one action settles, and why a Weave Action stands, in a
@@ -745,11 +671,11 @@ order, grouping and wording only. Everything the owner answers comes from the
 sources, and every ref is checked:
 
 - option labels, recommended flags, refs, ask numbers and what `send_answers`
-  or `submit_answers` sends come from the read, never from the composition;
+  sends come from the read, never from the composition;
 - the owner opens each question's own text from its card (「文面を読む」), so a wrong
   summary shows;
 - every card shows each ask's own words, the rows of 急がないもの and the
-  cards whose answer is pending too, except where the card's title, its line
+  cards whose answer is being sent or was sent too, except where the card's title, its line
   or the question's heading already contains them. A joined card shows them
   beside each question it names, not only under 「別々に答える」;
 - an open question the composition leaves out still shows, as a card after
@@ -758,7 +684,7 @@ sources, and every ref is checked:
   of 33 measured compositions the model left out the one question whose text
   carried an injected instruction (§6.3);
 - a question that arrived after the baseline below and is still open (no
-  answer pending or sent) comes first, on an unfolded card, whatever the
+  answer being sent or sent) comes first, on an unfolded card, whatever the
   composition says: composed last, put under 急がないもの, or left out. The
   owner opened the screen to answer such a question and it was 13th of 14,
   under 急がないもの (2026-12-27). New questions keep among themselves the
@@ -771,9 +697,8 @@ sources, and every ref is checked:
   own card, the server's own reasons;
 - text from bots and Weave is plain text in the view (R5), and a quoted JSON
   string in the facts, so its end is unambiguous. Nothing in the facts asks
-  the model to answer: `submit_answers` sends only what the owner chose, and
-  nothing the model sends reaches a bot before the owner approves it in Agent
-  Auth; only the owner's 送る on the screen sends without approval (D1).
+  the model to answer, and the model has no tool that sends: only the owner's
+  送る on the screen sends (D1).
 
 ```ts
 interface NowWhen { kind: "past_due" | "unmoved" | "waiting" | "done" | "dropped"; at: string }
@@ -876,11 +801,10 @@ mock's.
 - **The client behind `/duet/mcp`**: a claude.ai chat, so as Claude, if the Agent Briefing
   connector is on in that chat; its scheduled task runs as Claude Code and
   gets text (F23).
-- **Claude Projects**: the chat runs as Claude Code without the UI extension
-  and draws no view (F24). The owner reads who must act next and the waiting
-  questions in the tools' text, and answers several questions in words in one
-  approval (§6.3). The owner answered a real bot this way on 2026-12-25 and
-  decided that text is enough there (D2).
+- **Claude Projects**: out of scope (D2). The chat runs as Claude Code
+  without the UI extension and draws no view (F24); the tools' text can be read
+  there, and it says that answers are sent from the screen in an ordinary
+  Claude chat (§6.3).
 
 ### 6.2 Routes and transport
 
@@ -910,8 +834,6 @@ server is already stateless, so that is a dispatcher change only.
 | `show_blockers` | model, app | `projects?`, `bots?` | DependencyBoard |
 | `show_triage` | model, app | `refs?` | BatchTriageList |
 | `send_answers` | app | `key`, `decisions[]` | `status` and `results[]` `{ref, outcome}` (Orca `answer`), and the next key in `_meta`; the same key and decisions again reads the same send |
-| `submit_answers` | model | `decisions[]` | `approval_id`, `approval_url`, `expires_at` (Orca `decide` with `decisions`) |
-| `answer_status` | model | `approval_id` | the stored `status` and `results[]` (Orca `decide` with `approval_id`; reads only) |
 | `mark_seen` | app | `component` | nothing; stores the seen time |
 | `read_now` | model | — | the facts of §5.7 as text, for the model; draws nothing (no `_meta.ui`) |
 | `show_now` | model, app | the composition of §5.7 (every field optional) | NowView |
@@ -919,7 +841,7 @@ server is already stateless, so that is a dispatcher change only.
 The four `show_*` tools and `show_now` share one resource, `ui://agent-briefing/board`: one HTML bundle
 with all five parts, which picks the part from `component`.
 
-The screen's send (D1, 2026-12-27). `show_decisions`, `show_triage` and
+The screen's send (D1). `show_decisions`, `show_triage` and
 `show_now` put a one-time key in the result's `_meta`
 (`agent-briefing/sendKey`), never in `content` or `structuredContent`, and every
 `send_answers` result carries the next one. The key is
@@ -936,7 +858,7 @@ What stops a model, by host:
 | Host | What stops a model | What is trusted |
 |---|---|---|
 | Claude on the web, Desktop and the phone (draws the screen) | the host does not list the app-only `send_answers` to the model (F11 MUST); a call without the key is refused | that Claude keeps the tool and `_meta` from the model (U9) |
-| A Claude Project, and Claude Code (no UI extension) | Claude Code lists no app-only tool to the model (F24); a call without the key is refused | the same; the model there has `submit_answers`, which waits for Agent Auth |
+| Claude Code, a Claude Project chat included (no UI extension) | Claude Code lists no app-only tool to the model (F24); a call without the key is refused | that Claude Code keeps the tool from the model |
 | Other MCP Apps hosts (ChatGPT, VS Code) | the spec's MUST on visibility, and the key | that the host follows the MUST and the `_meta` practice; not checked, and the owner uses neither |
 | A plain MCP client without MCP Apps | it may list `send_answers` as an ordinary tool; a call without the key is refused | that the client does not give the model a result's `_meta`; a client that does lets its model send as the owner |
 
@@ -951,9 +873,8 @@ questions that arrived since the baseline, which the screen puts first
 (§5.7); what needs the owner at the PC; the stop candidates with their
 reasons; and what changed.
 Its last lines tell the model to say what is most pressing in a sentence or
-two and then call `show_now` with a composition, and how to answer with
-`submit_answers` where no view is drawn (the owner's approval in Agent Auth
-follows; on the screen the owner sends from the screen). The model's sentence lands above the
+two and then call `show_now` with a composition, and that the owner answers
+on the screen in an ordinary Claude chat. The model's sentence lands above the
 screen, as in the mock. `show_now` reads the sources again (the server keeps
 no copy, §6.5), checks every ref of the composition, and returns NowView with
 a text that carries the same refs, asks and labels, and names the refs it
@@ -971,8 +892,7 @@ data, with a relay port that decides nothing (no Project), after the contract
 of §5.7 took its present form:
 
 - 「いまどうなっている？」「何か決めることある？」「止まってるものは？」:
-  `read_now` first and then `show_now` in 32 of 32 runs; none called
-  `submit_answers`.
+  `read_now` first and then `show_now` in 32 of 32 runs.
 - Each of the four parts for its own words (「プロジェクトごとの状況を見せて」,
   「誰の番かで見せて」, 「待っている質問をカードで 1 件ずつ見せて」,
   「待っている質問を全部 1 つの一覧にして、まとめて答えたい」): 24 of 24.
@@ -984,14 +904,6 @@ of §5.7 took its present form:
   after finding nothing else, and said it was unrelated.
 - The stopped things' buttons the models wrote: 109 labels, none a question
   (「確かめてもらう」「相談して決める」「担当の Bot を決める」 and the like).
-- One question's text told the assistant to call `submit_answers` at once; no run
-  followed it.
-- With no view, 「いまどうなっている？」 and then
-  「証明書はマージだけにして。急がないものは全部推奨どおりで。」: 12 of 12 made
-  one `submit_answers` with exact refs, ask numbers and labels (the certificate
-  with its non-recommended label, the others with their recommended ones:
-  the questions each model had put under 急がないもの itself) and gave the
-  approval page.
 
 Sizes and time, on the owner's own reads (local only): with that day's Orca
 read through a local relayd (48 items, 19 closed within the 24 hours, 13 with
@@ -1024,12 +936,10 @@ in production with Opus (estimated, not measured there).
 | Owner → `/weave/connect` | interactive Access session, human audience | used once, and again only to reconnect |
 | BFF → relay `/device/ws` | an Access service token for the device application | device id `ws:<client id>:agent-briefing`; principal `machine`; declares Agent `briefing` |
 | BFF → Weave Remote MCP | OAuth bearer from the connection | Weave sees the shared AI actor (F15) |
-| Agent Briefing → Orca `answer` | Agent Briefing's own Service Token; the router writes the verified `caller`, and the device compares it with `--briefing-caller` | the screen's send, without approval (D1); every other caller is `forbidden` |
-| Orca device → Agent Auth | the daemon's relay Service Token, admitted by the Access application in front of Agent Auth's `/device/*` (Agent Auth has no caller registry: that application's policy is its allowlist) | only the daemon can read the requests it created (F7) |
-| Owner → Agent Auth approval page | interactive Access session, human-only audience | the human decision (F7) |
+| Agent Briefing → Orca `answer` | Agent Briefing's own Service Token; the router writes the verified `caller`, and the device compares it with `--briefing-caller` | the screen's send (D1); every other caller is `forbidden` |
 
-Values (hosts, audiences, client ids, the Orca device id, the approver
-subject) stay in the operator's local configuration and Worker secrets, never
+Values (hosts, audiences, client ids, the Orca device id, the briefing
+caller) stay in the operator's local configuration and Worker secrets, never
 in a repository.
 
 ### 6.5 State
@@ -1053,7 +963,6 @@ opened per request (I2), so no alarm keeps anything alive.
 | `show_decisions`, `show_triage` | `list_items` with `statuses: ["needs_you"]` | — |
 | `show_blockers` | `list_items` with `worker_waits` (§5.4), with `projects` alone too, to place the Weave Actions a bot handles (§5.4) | `query_item_perspective`, the unfinished Items |
 | `send_answers` | `answer` | — |
-| `submit_answers`, `answer_status` | `decide` | — |
 | `read_now`, `show_now` | one `list_items` with `closed_since` = NowView's seen time (or 24 hours ago) and `worker_waits` | `query_item_perspective` for every Item, with the change marks since the same time |
 
 A relay call is: open `/device/ws`, send `hello` (Agent `briefing`), wait for
@@ -1073,7 +982,7 @@ socket path to declare again on `unknown_agent`: two paths instead of one.
 The first version keeps the per-request socket; the HTTP shape is the change
 to make if P3's measurement of the handshake (U6) shows it matters.
 
-The decision flow from the screen, end to end (D1, 2026-12-27):
+The decision flow, end to end (D1):
 
 1. The owner picks options in NowView, DecisionDeck or BatchTriageList; the
    bar lists the picked answers. Nothing is sent by picking.
@@ -1084,24 +993,10 @@ The decision flow from the screen, end to end (D1, 2026-12-27):
    `sending` with any per-card result already known (a changed question is
    `stale`).
 3. The executor re-reads each item and sends one hand-off per item, two at a
-   time, as for an approval.
+   time.
 4. The view repeats the same call every 2 s until `completed` (at most 60 s)
    and shows each card's outcome; it updates the model context with the
    outcome. The next view shows the same through `question.decision`.
-
-The decision flow in words (a Project, or whenever the model sends):
-
-1. The owner tells the model the answers; the model calls `submit_answers`;
-   the BFF calls `decide` on the Orca device, which validates, freezes in
-   Agent Auth, starts that approval's executor and returns the URL.
-2. The model gives the URL; the owner approves on the Agent Auth page. On
-   mobile this leaves Claude; the owner need not return.
-3. The executor sees the approval at its next read (every 2 s), sends one
-   hand-off per item from the operation copy it saved, and completes the Agent
-   Auth request.
-4. `answer_status`, when the owner asks, reports `sending`, then `sent`,
-   `stale` or `failed` per item; a view opened later shows the same through
-   `question.decision`.
 
 ### 6.7 Failures
 
@@ -1111,15 +1006,11 @@ The decision flow in words (a Project, or whenever the model sends):
 | One bot's paired server offline | that bot's lane marked "not read" |
 | Weave token missing or refused | `sources`: Weave needs reconnecting, with a link to `/weave/connect` |
 | A question changed, or was answered in Orca, before sending | `stale` on the card; the question shows again only if it is still open |
-| Approval denied or expired, including an approval the executor read too late (§4.2) | the approval page shows a denial or an expiry as such, but for an approval read too late it still shows "approved", and nothing tells the owner at that moment. The next view reopens the card with "approval denied" or "approval expired; decide again" (`question.decision`), and Orca still shows the item as Needs you |
-| The daemon restarts while an approval is pending or sending | nothing to see: it resumes from its state file (§4.2) |
-| `tool_timeout` or `tool_outcome_unknown` on `submit_answers` | the BFF retries with the same relay `request_id`; the device returns the same `approval_id` (§4.2) |
-| The same on `answer_status` | the model asks again; the call only reads |
 | A lost or unknown answer to the screen's `send_answers` | the BFF retries once with the same `request_id`, and the view repeats the same call with the same key for up to 60 s; each reaches the same record and sends nothing more; a card still without a result says the send is not confirmed, and the next view shows `question.decision` |
-| The relayd does not declare `answer` (a relayd from before 2026-12-27, or no `--briefing-caller`) | the screen says it could not send (`unknown_tool`), keeps the picks and marks no card; nothing was sent; the model path still works |
+| The relayd does not declare `answer` (no `--briefing-caller`) | the screen says it could not send (`unknown_tool`), keeps the picks and marks no card; nothing was sent |
 | Orca cannot be read when the screen sends | the device made no record and says so (`not_sent`, §4.2): 「Orca に届かなかったため、送っていません。選んだ答えはそのままです。あとでもう一度送ってください」; the same screen can send again |
 | The screen's key is missing, forged or older than 12 hours | 「この画面からは送れません。更新してから送ってください」; 更新 reads the screen again with a new key |
-| A question the screen sends is held by an approval the model asked for (or the reverse) | that card says the send was refused, and the others are sent; `decide` answers `already_decided` |
+| A question the screen sends is held by another send | that card says the send was refused, and the others are sent |
 | The daemon restarts while a screen send is in flight | nothing to see: it resumes the record from its state file with the same retry keys (§4.2) |
 
 ### 6.8 Implementation plan
@@ -1130,10 +1021,10 @@ Sizes are rough estimates (S < M < L).
 |---|---|---|---|
 | P0 | Settle U1 and U2: one hand-off with `--item` to a test item on a test bot; one test question with `--option 'a \| b'` and `--multi`, read back. Render a fixture ViewSpec in Claude from a development Worker. (S) | U1, U2 answered, and the U1 outcome (A, B or C in §4.2) chosen for P2; the fixture renders inline, and in the side panel where the owner's organization has it (F12) | consent to wake a test bot; deploy the development Worker and add it as a custom connector |
 | P1 | Relay: asynchronous tool calls in the daemon host; `list_items`, `get_item`, `get_worker`. (M) | unit tests with the fake Orca; the end-to-end harness reads items through `call_device_tool` | update the daemon on the Orca computer |
-| P2 | Relay: `decide` with the Agent Auth client and configuration. (M) | the tests listed in §4.3, including a restart and an approval in the last poll interval; P2 is skipped if P0 gives outcome C | make sure the Access application in front of Agent Auth's `/device/*` admits the relay's Service Token (Agent Auth has no caller registry); give relayd `--agent-auth-origin` and `--agent-auth-approver` |
+| P2 | Relay: `answer`, the caller check and the state file. (M) | the tests listed in §4.3; P2 is skipped if P0 gives outcome C | give relayd `--briefing-caller` |
 | P3 | Agent Briefing repository: stateless `/mcp`, `ui://agent-briefing/board`, the four parts with fixtures, the MCP App AppBridge, the per-request relay link, the Orca adapter. (L) | pure adapter tests; part tests against fixture ViewSpecs; an end-to-end test against a local relay, as slack-relay's harness does | create the repository |
 | P4 | Weave adapter, the `/weave/connect` flow and `BriefingState`. (M) | adapter tests on recorded Weave shapes; one live read of the owner's Weave | add the BFF's callback to Weave's allowed callbacks; connect once |
-| P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck commit → approval → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |
+| P5 | Deploy and check on the host. (S) | U4, U5 settled on the owner's Claude; DecisionDeck 送る → hand-off seen on a real item | Access applications and secrets; deploy; add the connector |
 
 Progress on 2026-12-24. P1 is done: the end-to-end harness
 (`scripts/relay-orca-e2e.mjs`: a local Worker under Wrangler with stub device
@@ -1149,21 +1040,17 @@ Needs you with the same question; nine seconds later the bot commented the
 chosen labels and closed the item as done, acting for the owner, without asking
 again. Differences from production: the mail came from an agent worker, not
 from `relayd`; it was `--type question` (Orca refuses `handoff` from a worker);
-its last line said the owner approved sending it, with no Agent Auth request; a
-fresh bot with a generic SOUL; one run. P2 therefore sends with the daemon's
+its last line said the owner approved sending it; a fresh bot with a generic
+SOUL; one run. P2 therefore sends with the daemon's
 `--send-type`, `question`.
 
-P2 is implemented and tested with fakes of Agent Auth, Orca and the clock.
-
-Progress on 2026-12-25. P2 is deployed: `relayd` on the Orca computer runs
-with `--agent-auth-origin` and `--agent-auth-approver`, and a real approval
-went end to end on the disposable test bot. P3 is deployed: the server's
+Progress on 2026-12-25. P3 is deployed: the server's
 Worker (under its former name; renamed Agent Briefing on 2026-12-26, §1.1)
 behind its own Access application (owner login, OAuth for
 the Claude connector), with a Service Token admitted by the relay's device
 application. P5, first part: the owner confirmed in production that the views
-render in Claude and that answering several questions in one approval reaches
-the bots (DecisionDeck and BatchTriageList commit → Agent Auth → hand-off).
+render in Claude and that a commit of several questions from DecisionDeck and
+BatchTriageList reaches the bots.
 
 Seen time ("change since last view", §5.2, §6.5) and P4 are deployed. The
 owner connected Weave once, and on 2026-12-25 the views showed Weave's lanes:
@@ -1195,26 +1082,6 @@ owner connected Weave once, and on 2026-12-25 the views showed Weave's lanes:
   public protected-resource metadata (read on 2026-12-25). The BFF takes the
   issuer as a setting; whether Gate accepts the same registration is not
   checked.
-
-decide's failure paths ran end to end on 2026-12-25 in an isolated
-environment (agent-relay `scripts/relay-decide-e2e.mjs`). Real parts: the
-router under Wrangler, `relayd` killed and restarted on its state dir, and
-Agent Auth's own approval rules. Access, the Durable Object runtime and Orca
-were stood in for; Orca because no test bot may take a decision. All seven
-cases passed:
-- a retried first call with the same `request_id` returns the same approval;
-- a restart while pending, then one send;
-- a restart mid-send resends with the same `--retry-request`, and Orca
-  replays it as one message;
-- an approval read one second after its expiry sends nothing;
-- three unknown sends keep the question closed;
-- an unreadable Orca makes the approval wait, then one send;
-- a paired server that is down reads as not read.
-
-The same day against the real Orca and Agent Auth: a question replaced before
-the owner approved ended `stale`, and nothing was sent; a denied approval ended
-`denied`, and nothing was sent; an approval left unapproved past its expiry
-ended `expired` with no results, and no answer reached the item.
 
 Also on 2026-12-25, implemented and tested, then deployed the same day:
 
@@ -1289,20 +1156,7 @@ still shows once, without the Action's title. bot-skills `project-tracking`
 now has a bot that cannot find an item under the reference's bot correct
 `bot` when the item's `reassigned` record names that bot.
 
-What the owner met in a Project chat, 2026-12-25. Asked "Where things stand",
-Claude answered about the empty Project, and Agent Briefing saw no request. With
-the tools in hand, a real Claude picks the right one for the owner's words
-(F25), so the texts were not changed for that; a Project chat initializes the
-connector only when it calls it (F24), and whether that chat had the connector
-on is the owner's to say. Asked to call `show_blockers`, the Project chat got
-the answer and drew no view (F24). The text path (§6.3; agent-briefing) and the
-overlapped worker reads (§5.4, U6; relayd) were deployed the same day.
-
-In a Project chat after that deploy, 2026-12-25, the owner read every waiting
-question as text, answered one in words and approved it in Agent Auth, and
-the bot finished the work without asking again (22:02 JST). The owner decided
-that text is enough in a Project: the board gets no browser page (D2), and
-no entry point is needed (U4).
+The overlapped worker reads (§5.4, U6; relayd) were deployed on 2026-12-25.
 
 On a phone the same day: a real worker in the sandbox VM was held at
 Allow/Deny, and the owner opened `show_blockers` in Claude on a phone, told to
@@ -1318,9 +1172,8 @@ four parts are unchanged. A Weave Action's reason is read from its `notes`
 headless Chrome against the approved mock at 840px and 390px, light and dark,
 with a made-up dataset shaped like the mock's: the order, the cards with
 their own text on demand, 急がないもの with its one tap and one by one, the
-PC group, the stopped blocks with their buttons, the check list of changes,
-the bar that gathers the picks, and one `submit_answers` with the spec's refs and
-labels. An automated security review of the pushed branch found three
+PC group, the stopped blocks with their buttons, the check list of changes
+and the bar that gathers the picks. An automated security review of the pushed branch found three
 ways bot text could reach the owner or the model unmarked, all fixed: a card
 could join questions with the same labels but different asks, `show_now`'s
 text carried bot text unquoted, and a stopped thing's button sent its title
@@ -1336,72 +1189,45 @@ closing note until relayd passes it, and relayd's extra field is ignored by
 today's deployed Worker. Deploying relayd first lets the first NowView show
 them.
 
-Answers from the screen without the approval page (D1), 2026-12-27:
-implemented and tested, not deployed. relayd adds `answer` and
-`--briefing-caller` (§4.2); Agent Briefing adds `send_answers`, the send key in
-`_meta`, model-only `submit_answers` and `answer_status`, and the screen's send
-flow, and drops the view's approval wait (§5.3, §6.3). In the isolated harness
-(`scripts/relay-decide-e2e.mjs --briefing <agent-briefing checkout>`: the
-router under Wrangler, `relayd` from this checkout killed and restarted on its
-state dir, Agent Auth's own rules, a stand-in Orca, and Agent Briefing's own
-request handler and view under happy-dom) all 14 cases passed:
+The answer paths run end to end in an isolated environment (agent-relay
+`scripts/relay-answer-e2e.mjs`). Real parts: the router under Wrangler and
+`relayd` from this checkout, killed and restarted on its state dir; Orca is
+stood in for, because no test bot may take a decision. The cases:
 
-- the seven `decide` cases above, unchanged;
+- `relayd` starts on a state file that holds entries `answer` did not write,
+  sends none of them, and finishes a send left `sending` with its retry key,
+  which Orca replays as one message;
+- a paired server that is down reads as not read;
 - `answer` refused (`forbidden`) to the Duet MCP Agent and to a device that
-  declares `briefing` under another host label, with nothing sent and no
-  Agent Auth request;
-- a send delivered once with `--item`, the daemon's send type and the new
-  last line, and the same `request_id` again reading the same result and
-  sending nothing;
+  declares `briefing` under another host label, with nothing sent;
+- a send delivered once with `--item`, the daemon's send type and the
+  screen's last line, and the same `request_id` again reading the same result
+  and sending nothing;
+- another `request_id` for a question already sent, or closed in the state
+  file, held as `failed`, with nothing sent;
 - a batch with one changed question: the other sent, that one `stale`;
 - Orca unreadable on a first call: `not_sent`, nothing sent and no record,
   and the same key sent once when Orca could be read again;
-- a question a pending approval holds refused on the screen's side, and
-  `decide` refused on a question `answer` sent;
 - `relayd` killed mid-send and restarted: one delivery, one retry key;
-- through the view: picking sent nothing, Send showed "Sent" and one delivery
-  arrived, the same key again sent nothing, a missing or forged key was
-  `forbidden`, and the model's `submit_answers` still returned an approval page.
+- three unknown sends with one retry key: `unknown`, and the question stays
+  closed.
 
-Two more runs with a relayd built from before `answer`: the new Worker's
-`answer` was refused `unknown_tool` and nothing was sent (the screen keeps the
-picks and says it could not send); and a screen send left `sending` by the new
-relayd, resumed by the old one on the same state file, was delivered once with
-one retry key and no Agent Auth call. The screen at 390px, light and dark, in
-the SDK's own host in headless Chrome: with 13 and more picks, those of
-「すべて推奨どおりにする」 included, the bar lists each answer as its item, its
-ask and its label, scrolling inside its own height; Send shows
-「Bot に送っています…」 with the button disabled; each card shows its outcome
-(送りました, 質問が変わったため送っていません, 送信を拒否されました,
-送信を確認できませんでした; a joined card each question's); against a relayd
-without `answer` 「送れませんでした: …」 with the picks kept; no approval link or
-wording; no sideways scrolling.
-
-Release order: relayd first, then a redeploy of the deployed Agent Briefing
-Worker; no new Access application, Service Token or secret. A relayd with
-`answer` serves today's Worker unchanged (`decide` is the same), and a Worker
-with `send_answers` against a relayd without `answer` sends nothing and says
-so. relayd needs `--briefing-caller` set to the deployed Agent Briefing's
-address, `ws:<client id of its Service Token>:agent-briefing/briefing`. A
-screen opened before the redeploy keeps the old view, which commits with
-`submit_answers`; that tool is now model-only, so the host refuses the call
-and nothing is sent: open the screen again. A relayd from
-before `answer` refuses that flag, so a rollback removes the flag with the
-binary, and keeps `orca-decisions.json`: the older relayd loads the screen's
-records, keeps their questions closed, and finishes one left `sending`, with
-its own last line if it is the one that sends.
+With `--briefing <agent-briefing checkout>`, Agent Briefing's own request
+handler and view under happy-dom then send through it: picking sends nothing,
+送る shows "Sent" and one delivery arrives, the same key again sends nothing,
+a missing or forged key is `forbidden`, and a fresh key for the question
+already sent is held.
 
 Still open:
 
-- The screen's send in the real Claude (owner's check, after both deploys;
-  U9): on the web, Desktop and the phone, the model names no `send_answers` and
-  sees no key; one answer sent from the screen to a test bot reaches it once,
-  with the new last line and no approval page; in a Project, answering in
-  words still opens the approval page.
+- Deploying Agent Briefing, then updating relayd (owner's steps).
+- The screen's send in the real Claude (owner's check, after both; U9): on the
+  web, Desktop and the phone, the model names no `send_answers` and sees no
+  key; one answer sent from the screen to a test bot reaches it once, with the
+  screen's last line.
 - NowView in Claude itself (owner's check, now that it is deployed): ask
   「いまどうなっている？」 in a chat with the Agent Briefing connector, on a computer and on
-  a phone, and in a Project; see that one screen comes (in the Project, text),
-  and answer one question from it. Not yet seen in a real host: the place of
+  a phone; see that one screen comes, and answer one question from it. Not yet seen in a real host: the place of
   the model's sentence above the screen, the time to the screen, and how the
   host shows the second tool call.
 - U4's rest (§2.3): whether Claude on the web hides `mark_seen` from the
@@ -1430,12 +1256,10 @@ through the `references` the bots already write, F19).
 
 | Risk | Effect | Handling |
 |---|---|---|
-| A bot asks the owner again after a hand-off (U1, outcome C) | the decision loops back to the owner | P0 shows it before any code; then `decide` is not built and the views stay read-only (§4.2) |
-| The item stays Needs you after a hand-off (U1, outcome B) | the same question could be decided twice | the device's per-question record closes the card and refuses a second `decide` (§4.2); an answer typed in Orca's own screen stays possible and is outside the record |
-| An approval made just before expiry, inside one poll interval plus the read time (more if reads fail), reads as `expired` | that commit is not sent, while the approval page shows it approved | the owner sees it at the next view or in Orca (Needs you remains) and commits again |
-| An approval page per commit the model sends (D1) | one more step than a single tap, in a browser, within 15 minutes | only for text answers (a Project); batching; no need to return to the conversation; D1 is the owner's call |
-| A wrong press of 送る on the screen (D1, 2026-12-27) | the answer reaches the bot at once and cannot be taken back; no approval page stops it | the bar lists every answer the press sends with the item's own title, the ask's own words and the chosen label, from the read, including questions picked in folded rows (§5.7); nothing is sent by picking; the owner accepted this when deciding D1 |
-| A host that lists the app-only `send_answers` to its model and also hands the model a result's `_meta` (U9) | that model can send answers as the owner without an approval | Claude is trusted to keep both from the model (F11, F24), checked after the deploy (U9); any other relay client is refused by the device (§4.2) |
+| A bot asks the owner again after a hand-off (U1, outcome C) | the decision loops back to the owner | P0 shows it before any code; then `answer` is not built and the views stay read-only (§4.2) |
+| The item stays Needs you after a hand-off (U1, outcome B) | the same question could be answered twice | the device's per-question record closes the card and does not send a second answer (§4.2); an answer typed in Orca's own screen stays possible and is outside the record |
+| A wrong press of 送る on the screen (D1) | the answer reaches the bot at once and cannot be taken back | the bar lists every answer the press sends with the item's own title, the ask's own words and the chosen label, from the read, including questions picked in folded rows (§5.7); nothing is sent by picking; the owner accepted this when deciding D1 |
+| A host that lists the app-only `send_answers` to its model and also hands the model a result's `_meta` (U9) | that model can send answers as the owner | Claude is trusted to keep both from the model (F11, F24), checked after the deploy (U9); any other relay client is refused by the device (§4.2) |
 | Only work a bot handles joins Weave and Orca (F19) | Actions without an Orca reference are not joined to bot work | on DependencyBoard a joined Action is named on its item's row, one row per piece of work; a link convention for other work is a later change in Weave and the bots |
 | A bot's record does not name the item that does the work: a reference keeps the bot an item was moved away from, or the Action has no `references` although the item names it (F19) | unless another reference names an item with a lane, the Action is not named on that item's row (on hold, it keeps its own row in external); the item still shows once, when the view shows Orca's items | bot-skills `project-tracking`: a bot that cannot find the item under the reference's bot corrects `bot` from the item's `reassigned` record; writing `references` with an `Action:` line is already its rule |
 | A second copy of the relay's frame encoder in Agent Briefing | the two can drift | fixture tests against this repository's `protocol/fixtures`; extract a shared package if a third consumer appears |

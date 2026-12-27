@@ -53,8 +53,7 @@ with `tools/list` authoritative. A device additionally publishes its own tools
 to the router (`hello.tools`, `tools_snapshot`); they appear in no mount's
 `tools/list` and are reached with `get_device_tools` and `call_device_tool`.
 The Orca device declares three read-only device tools (`list_items`,
-`get_item`, `get_worker`), and `decide` when the daemon has an Agent Auth
-configuration; any declared Agent may call them. With `decide` and a configured
+`get_item`, `get_worker`); any declared Agent may call them. With a configured
 Agent Briefing caller it also declares `answer`, which only that one caller may
 call.
 
@@ -104,18 +103,16 @@ the daemon host. It declares the Orca bots it can reach as Agents.
 ### Orca device tools
 
 When configured with an Orca reader, the Orca device declares three read-only
-tools in `hello.tools`, and `decide` when the daemon has an Agent Auth
-configuration (`--agent-auth-origin`, `--agent-auth-approver`). Any declared Agent
-may call them. With `decide` and `--briefing-caller` it also declares `answer`,
-which answers `forbidden` to every caller but that one.
+tools in `hello.tools`. Any declared Agent may call them. With
+`--briefing-caller` it also declares `answer`, which answers `forbidden` to
+every caller but that one.
 
 | Tool | Arguments |
 |---|---|
 | `list_items` | `bots?` (bot Agent ids; default every declared bot), `statuses?` (`needs_you`, `in_progress`, `waiting`, `planned`; default all four), `closed_since?` (RFC 3339: also items closed at or after it), `limit?` (1–100 per bot, default 50), `worker_waits?` (also each running worker's `waiting_on_human`, read as `get_worker` reads it, four at a time; one not read before the call's deadline is `unknown`) |
 | `get_item` | `bot`, `item` (number), `after_event?` |
 | `get_worker` | `bot`, `dispatch` |
-| `decide` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask), or `approval_id` |
-| `answer` | `decisions`, as `decide`; the relay's `request_id` (32 lower-case hex) is required |
+| `answer` | `decisions` (1–20: `bot`, `item`, `question_event`, and one `{ask, choices}` per ask); the relay's `request_id` (32 lower-case hex) is required |
 
 A `list_items` (and `get_item`) item carries `close_note`, Orca's closing note, when a closed item has one.
 
@@ -139,42 +136,7 @@ only a summary of it (no projection, the server's name), and the device reads
 the worker again with `--environment <server>`, with an executors file too:
 the executor that holds the bot reads it through its Orca's pairing.
 
-`decide` makes an answer to a Needs-you question the owner's before any bot
-gets it:
-
-- **A call sends nothing.** With `decisions`, the device checks each one
-  against the live item (still Needs you, the same question event, each ask
-  answered with its own labels), refuses a question another approval holds
-  (`already_decided`), freezes the decisions and the verified caller in Agent
-  Auth (tool `orca.decide`, the owner as approver, 15 minutes) and returns the
-  approval URL. With `approval_id`, it only reports.
-- **The daemon sends after approval.** Each approval has an executor in the
-  daemon that reads Agent Auth every 2 seconds. On approval it saves the
-  operation Agent Auth returned and sends only that: per item, it skips one that
-  left Needs you or asks a new question (`stale`), and otherwise sends one mail
-  to the chat that owns the item (`orca orchestration send --item`, the
-  daemon's `--send-type`), keyed by `--retry-request`; a send whose outcome is
-  unknown is repeated with the same key, so Orca replays it rather than
-  delivering twice. A bot whose items Orca cannot read at that moment (its
-  server offline) does not use the approval up: its decisions wait, still
-  reserved and shown as `sending`, and are read again with growing pauses (at
-  most 5 minutes) and checked as above right before they are sent; only if
-  Orca stays unreadable until 10 minutes before Agent Auth forgets the request
-  (24 hours) do they fail. It then completes the Agent Auth request with the
-  per-item outcomes. Nobody has to call again.
-- **One decision per question.** `list_items` shows the record as
-  `question.decision`, and a question opens again only when its approval was
-  denied or expired, or its send went stale or was refused; a send that stays
-  unknown may have reached the bot and keeps it closed. The record covers only
-  decisions made through `decide`.
-- **Restart.** The approvals, their saved operations and the record live in
-  `<state-dir>/orca-decisions.json`; a restarted daemon resumes them, and an
-  approval with no saved operation is never sent. A send is marked as started
-  before it runs, so one the resumed daemon cannot confirm is recorded as
-  unknown, never as failed or stale.
-
-`answer` sends the answers the owner chose and sent on Agent Briefing's screen,
-with no Agent Auth approval:
+`answer` sends the answers the owner chose and sent on Agent Briefing's screen:
 
 - **One caller.** The device compares the `caller` of the `tool_call` with
   `--briefing-caller` (`AGENT_RELAY_BRIEFING_CALLER`), the exact Agent address
@@ -183,17 +145,25 @@ with no Agent Auth approval:
   arguments cannot set it, so only a holder of Agent Briefing's own Service
   Token can match it. Any other caller gets `forbidden`, before Orca or the
   state file is read.
-- **The same checks, the same executor.** The device checks each decision
-  against the live item as `decide` does. An answer to a question that changed
-  is a `stale` result for that question and is not sent; a question another
-  approval or send holds is a `failed` result; an ask or a label the question
-  does not have refuses the whole call. The rest become one record in
-  `orca-decisions.json`, ID `direct-<request_id>`, already `sending`, with the
-  device's own canonical copy as the operation it sends from. The executor
-  `decide` uses sends it (re-read before each send, `--retry-request`, resume
-  on restart) and never calls Agent Auth for it. The mail is the one `decide`
-  sends, except that its last line says the owner chose the answer on Agent
-  Briefing's screen.
+- **Checked against the live question.** The device checks each decision
+  against the live item: still Needs you, the same question event, each ask
+  answered once with its own labels. An answer to a question that changed is a
+  `stale` result for that question and is not sent; a question another send
+  holds is a `failed` result; an ask or a label the question does not have
+  refuses the whole call. The rest become one record in
+  `<state-dir>/orca-decisions.json`, already `sending`, with the device's own
+  canonical copy of the decisions, which is all it sends.
+- **Sent once.** The daemon's executor sends the record at once: per item, it
+  reads the item again and skips one that left Needs you or asks a new
+  question (`stale`), and otherwise sends one mail to the chat that owns the
+  item (`orca orchestration send --item`, the daemon's `--send-type`), keyed by
+  `--retry-request`. A send whose outcome is unknown is repeated with the same
+  key, so Orca replays it rather than delivering twice. A bot whose items Orca
+  cannot read at that moment (its server offline) waits, shown as `sending`,
+  and is read again with growing pauses (at most 5 minutes) and checked as
+  above right before it is sent; if Orca stays unreadable for 24 hours, it
+  fails. The mail lists each ask and the chosen labels, and its last line says
+  the owner chose the answer on Agent Briefing's screen.
 - **Nothing sent, said only when certain.** A first call holds its
   `request_id` from the check for a record until it has made the record or
   failed; another first call with it meanwhile gets `busy`. A first call that
@@ -204,9 +174,18 @@ with no Agent Auth approval:
   long as the record is kept, and never sends: this is how a retry after a lost
   response, and the screen's progress, are served. The same `request_id` with
   other decisions is `invalid_arguments`.
-- **One decision per question, across both tools.** `decide` refuses a
-  question an `answer` record holds (`already_decided`), and `answer` does not
-  send a question a pending approval holds.
+- **One answer per question.** `list_items` shows the record as
+  `question.decision`, and a question opens again only when its send went
+  stale or was refused; a send that stays unknown may have reached the bot and
+  keeps it closed. The record covers only answers sent through `answer`; an
+  answer typed in Orca's own screen is outside it.
+- **Restart.** The records live in `orca-decisions.json` for 7 days; a
+  restarted daemon resumes the ones still sending with the same retry keys. A
+  send is marked as started before it runs, so one the resumed daemon cannot
+  confirm is recorded as unknown, never as failed or stale. A record that is
+  neither sending nor completed is dropped when the file is read, and a
+  sending record that `answer` did not make is closed as unknown and never
+  sent.
 
 ### How a message reaches an Orca bot
 

@@ -436,8 +436,8 @@ func TestGetWorkerProjectsAndTimesOut(t *testing.T) {
 
 func TestUnknownToolIsRefused(t *testing.T) {
 	d := newItemsDevice(t, &fakeItems{}, orca.Bot{ID: itemsBotA, Name: "Developer"})
-	result := d.ToolCall(context.Background(), callFrame("tc_1", "decide", `{}`))
-	if result.OK || result.Error == nil || result.Error.Code != "unknown_tool" || !strings.Contains(result.Error.Message, "decide") {
+	result := d.ToolCall(context.Background(), callFrame("tc_1", "delete_item", `{}`))
+	if result.OK || result.Error == nil || result.Error.Code != "unknown_tool" || !strings.Contains(result.Error.Message, "delete_item") {
 		t.Fatalf("result = %+v", result)
 	}
 	noItems := newItemsDevice(t, nil, orca.Bot{ID: itemsBotA, Name: "Developer"})

@@ -1,8 +1,8 @@
-// A stand-in Orca CLI for scripts/relay-decide-e2e.mjs. relayd runs it as its
+// A stand-in Orca CLI for scripts/relay-answer-e2e.mjs. relayd runs it as its
 // Orca binary (through a small shim, since relayd execs one program). It keeps
 // its state in FAKE_ORCA_DIR/state.json and its deliveries in
 // FAKE_ORCA_DIR/sends.json, so every CLI call is a fresh process as with Orca.
-// It answers only what relayd asks for decide: bot list, item list and show,
+// It answers only what relayd asks for answer: bot list, item list and show,
 // orchestration send with --retry-request, --version. The modes in state.json
 // make reads fail, make a send hang or take time, and stand for a paired
 // server that is down. It never reaches a real Orca.

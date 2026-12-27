@@ -98,7 +98,7 @@ const getWorkerDefinition = `{
   "annotations": {"readOnlyHint": true}
 }`
 
-// decisionsSchema is the decisions array schema decide and answer share.
+// decisionsSchema is answer's decisions array.
 const decisionsSchema = `{
         "type": "array",
         "minItems": 1,
@@ -129,51 +129,30 @@ const decisionsSchema = `{
         }
       }`
 
-const decisionsProperty = `"decisions": ` + decisionsSchema
-
-const decideDefinition = `{
-  "name": "decide",
-  "title": "Pass the owner's answers to bots",
-  "description": "Freeze the owner's answers to Needs-you questions in Agent Auth and return the approval URL the owner opens. Once the owner approves, the device sends each bot its answer, even if nobody calls again. With approval_id instead, report that approval's status and per-item results. Nothing is sent during a call.",
-  "inputSchema": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      ` + decisionsProperty + `,
-      "approval_id": {"type": "string", "description": "An approval id a decide call returned."}
-    }
-  },
-  "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}
-}`
-
 const answerDefinition = `{
   "name": "answer",
   "title": "Send the owner's answers from Agent Briefing's screen",
-  "description": "Send the owner's answers from Agent Briefing's screen to the bots at once, without an Agent Auth approval. Only Agent Briefing's device may call this tool; other callers get forbidden.",
+  "description": "Send the owner's answers from Agent Briefing's screen to the bots at once. Only Agent Briefing's device may call this tool; other callers get forbidden.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,
     "required": ["decisions"],
     "properties": {
-      ` + decisionsProperty + `
+      "decisions": ` + decisionsSchema + `
     }
   }
 }`
 
 // Definitions returns the device's MCP Tool definitions in hello.tools order:
-// the three reads, decide when the device can reach Agent Auth, and answer
-// when decide is on and Agent Briefing's caller is configured.
-func Definitions(withDecide, withAnswer bool) []json.RawMessage {
+// the three reads, and answer when Agent Briefing's caller is configured.
+func Definitions(withAnswer bool) []json.RawMessage {
 	definitions := []json.RawMessage{
 		json.RawMessage(listItemsDefinition),
 		json.RawMessage(getItemDefinition),
 		json.RawMessage(getWorkerDefinition),
 	}
-	if withDecide {
-		definitions = append(definitions, json.RawMessage(decideDefinition))
-		if withAnswer {
-			definitions = append(definitions, json.RawMessage(answerDefinition))
-		}
+	if withAnswer {
+		definitions = append(definitions, json.RawMessage(answerDefinition))
 	}
 	return definitions
 }
