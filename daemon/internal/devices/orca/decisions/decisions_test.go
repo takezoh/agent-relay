@@ -44,6 +44,8 @@ type fakeAuth struct {
 	decided     map[string]approval.Status
 	completions map[string]string
 	creates     int
+	results     int
+	completes   int
 	createErr   error
 	resultErr   error
 }
@@ -66,6 +68,7 @@ func (f *fakeAuth) Create(_ context.Context, id string, op approval.Operation) (
 func (f *fakeAuth) Result(_ context.Context, id string) (approval.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.results++
 	if f.resultErr != nil {
 		return approval.State{}, f.resultErr
 	}
@@ -89,8 +92,15 @@ func (f *fakeAuth) Result(_ context.Context, id string) (approval.State, error) 
 func (f *fakeAuth) Complete(_ context.Context, id, result string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.completes++
 	f.completions[id] = result
 	return nil
+}
+
+func (f *fakeAuth) counts() (creates, results, completes int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.creates, f.results, f.completes
 }
 
 func (f *fakeAuth) decide(id string, status approval.Status) {
@@ -120,6 +130,9 @@ type fakeOrca struct {
 	honorCtx bool
 	// listErr makes a bot's item list fail (its server offline).
 	listErr map[string]error
+	// replayByKey records every attempt but returns the first message id for a
+	// repeated IdempotencyKey without recording a second send, as Orca does.
+	replayByKey bool
 }
 
 func (f *fakeOrca) setListErr(bot string, err error) {
@@ -170,6 +183,13 @@ func (f *fakeOrca) SendDetailed(ctx context.Context, req orca.SendRequest) (orca
 	}
 	if f.sendErr != nil {
 		return orca.SendResult{}, f.sendErr
+	}
+	if f.replayByKey {
+		for i, prev := range f.sends {
+			if prev.IdempotencyKey == req.IdempotencyKey {
+				return orca.SendResult{MessageID: fmt.Sprintf("msg_%012d", i+1)}, nil
+			}
+		}
 	}
 	f.sends = append(f.sends, req)
 	return orca.SendResult{MessageID: fmt.Sprintf("msg_%012d", len(f.sends))}, nil
@@ -862,5 +882,472 @@ func TestABotUnreadableUntilTheRetentionFails(t *testing.T) {
 	}
 	if q := h.svc.QuestionDecision(botB, 13, "e130"); q == nil || !q.Open() {
 		t.Fatalf("question = %+v, want open", q)
+	}
+}
+
+const (
+	directCaller = "ws:stub:agent-briefing/briefing"
+	directKey    = "0123456789abcdef0123456789abcdef"
+)
+
+func (h *harness) submitDirect(requestID string, request []tools.DecisionArg, candidates []tools.Decision, stale []Result) (DirectStatus, error) {
+	h.t.Helper()
+	return h.svc.SubmitDirect(directCaller, requestID, request, candidates, stale)
+}
+
+func directRequest(ds ...tools.Decision) []tools.DecisionArg {
+	request := make([]tools.DecisionArg, 0, len(ds))
+	for _, d := range ds {
+		answers := make([]tools.AnswerArg, 0, len(d.Answers))
+		for _, a := range d.Answers {
+			answers = append(answers, tools.AnswerArg{Ask: a.Ask, Choices: append([]string(nil), a.Choices...)})
+		}
+		request = append(request, tools.DecisionArg{Bot: d.Bot, Item: d.Item, QuestionEvent: d.QuestionEvent, Answers: answers})
+	}
+	return request
+}
+
+func readState(t *testing.T, path string) stateFile {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file stateFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// waitAttempted waits until the executor has persisted the Attempted mark,
+// under the service lock, so a test can read the state file without racing a
+// rename on Windows.
+func (h *harness) waitAttempted(id string) {
+	h.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h.svc.mu.Lock()
+		a := h.svc.approvals[id]
+		marked := a != nil && len(a.Attempted) > 0
+		h.svc.mu.Unlock()
+		if marked {
+			return
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("send %s never marked attempted", id)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestDirectSendCreatesASendingRecordAndNeverCallsAgentAuth(t *testing.T) {
+	h := newHarness(t)
+	h.orca.hold = make(chan struct{})
+	d := decision(botA, 12, "e100", "Yes")
+	st, err := h.submitDirect(directKey, directRequest(d), []tools.Decision{d}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "direct-" + directKey
+	if st.Status != Sending || len(st.Results) != 0 {
+		t.Fatalf("submit = %+v", st)
+	}
+	h.waitAttempted(id)
+	// The record is persisted before the call returns, with the batch in Input
+	// and the operation tool that tells it apart from an Agent Auth approval.
+	file := readState(t, h.path)
+	if len(file.Approvals) != 1 {
+		t.Fatalf("state = %+v", file)
+	}
+	rec := file.Approvals[0]
+	if rec.ID != id || rec.Caller != directCaller || rec.Status != Sending || !rec.Reported ||
+		rec.CreatedAt != h.clock.Now().UnixMilli() || rec.UpdatedAt != rec.CreatedAt || rec.ExpiresAt != rec.CreatedAt ||
+		rec.Input == "" || rec.Operation == nil || rec.Operation.Tool != tools.AnswerOperation || rec.Operation.Input != rec.Input {
+		t.Fatalf("record = %+v", rec)
+	}
+	input, err := tools.ParseInput(rec.Input)
+	if err != nil || input.Caller != directCaller || len(input.Decisions) != 1 || input.Decisions[0].Item != 12 {
+		t.Fatalf("record input = %q (%v)", rec.Input, err)
+	}
+	if len(file.Requests) != 0 {
+		t.Fatalf("a direct record must not add a request ref: %+v", file.Requests)
+	}
+	if q := h.svc.QuestionDecision(botA, 12, "e100"); q == nil || q.Status != "sending" || q.ApprovalID != id || q.ApprovalURL != "" || q.ExpiresAt != "" {
+		t.Fatalf("question decision while sending = %+v", q)
+	}
+	// A repeat while sending returns the current status and sends nothing.
+	repeat, ok, err := h.svc.RepeatDirect(directCaller, directKey, directRequest(d))
+	if err != nil || !ok || repeat.Status != Sending || len(repeat.Results) != 0 {
+		t.Fatalf("repeat while sending = %+v ok=%v err=%v", repeat, ok, err)
+	}
+	close(h.orca.hold)
+	h.orca.hold = nil
+	view := h.waitStatus(id, Completed)
+	sends := h.orca.sent()
+	if len(sends) != 1 || sends[0].Item != 12 || sends[0].IdempotencyKey != "orca.decide/"+id+"/"+botA+"/12" ||
+		sends[0].Subject != "Owner decision on item #12" ||
+		!strings.HasSuffix(sends[0].Body, "The owner chose this answer on Agent Briefing's screen.\n") ||
+		strings.Contains(sends[0].Body, directCaller) || strings.Contains(sends[0].Body, "Agent Auth") {
+		t.Fatalf("sends = %+v", sends)
+	}
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeSent || view.Results[0].MessageID == "" {
+		t.Fatalf("results = %+v", view.Results)
+	}
+	if creates, results, completes := h.auth.counts(); creates != 0 || results != 0 || completes != 0 {
+		t.Fatalf("Agent Auth calls = create %d, result %d, complete %d; want zero", creates, results, completes)
+	}
+	if q := h.svc.QuestionDecision(botA, 12, "e100"); q == nil || q.Status != "sent" || q.ApprovalID != id || q.ApprovalURL != "" || q.ExpiresAt != "" {
+		t.Fatalf("question decision after send = %+v", q)
+	}
+}
+
+func TestDirectRepeatSurvivesRequestMemoryAndRestart(t *testing.T) {
+	h := newHarness(t)
+	d := decision(botA, 12, "e100", "Yes")
+	st, err := h.submitDirect(directKey, directRequest(d), []tools.Decision{d}, nil)
+	if err != nil || st.Status != Sending {
+		t.Fatalf("submit = %+v %v", st, err)
+	}
+	id := "direct-" + directKey
+	h.waitStatus(id, Completed)
+	h.clock.Advance(RequestMemory + time.Minute)
+	repeat, ok, err := h.svc.RepeatDirect(directCaller, directKey, directRequest(d))
+	if err != nil || !ok || repeat.Status != Completed || len(repeat.Results) != 1 || repeat.Results[0].Outcome != OutcomeSent {
+		t.Fatalf("repeat after RequestMemory = %+v ok=%v err=%v", repeat, ok, err)
+	}
+	if got := len(h.orca.sent()); got != 1 {
+		t.Fatalf("repeat sent again: %d sends", got)
+	}
+	h.restart()
+	repeat, ok, err = h.svc.RepeatDirect(directCaller, directKey, directRequest(d))
+	if err != nil || !ok || repeat.Status != Completed || len(repeat.Results) != 1 || repeat.Results[0].Outcome != OutcomeSent {
+		t.Fatalf("repeat after restart = %+v ok=%v err=%v", repeat, ok, err)
+	}
+	if got := len(h.orca.sent()); got != 1 {
+		t.Fatalf("repeat after restart sent again: %d sends", got)
+	}
+	if creates, results, completes := h.auth.counts(); creates != 0 || results != 0 || completes != 0 {
+		t.Fatalf("Agent Auth calls = create %d, result %d, complete %d; want zero", creates, results, completes)
+	}
+}
+
+func TestDirectRepeatRefusesAnotherCallerAndOtherDecisions(t *testing.T) {
+	h := newHarness(t)
+	d := decision(botA, 12, "e100", "Yes")
+	id := "direct-" + directKey
+	if _, err := h.submitDirect(directKey, directRequest(d), []tools.Decision{d}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.waitStatus(id, Completed)
+	repeat, ok, err := h.svc.RepeatDirect("cf:duet/duet", directKey, directRequest(d))
+	if !ok || !errors.Is(err, ErrDirectCaller) {
+		t.Fatalf("other caller repeat = %+v ok=%v err=%v", repeat, ok, err)
+	}
+	other := decision(botA, 14, "e140", "Yes")
+	repeat, ok, err = h.svc.RepeatDirect(directCaller, directKey, directRequest(other))
+	if !ok || !errors.Is(err, ErrDirectMismatch) || err.Error() != "this send key already sent other answers; read the screen again" {
+		t.Fatalf("other decision repeat = %+v ok=%v err=%v", repeat, ok, err)
+	}
+	changedEvent := decision(botA, 12, "e099", "Yes")
+	if _, _, err := h.svc.RepeatDirect(directCaller, directKey, directRequest(changedEvent)); !errors.Is(err, ErrDirectMismatch) {
+		t.Fatalf("changed event repeat = %v", err)
+	}
+	if got := len(h.orca.sent()); got != 1 {
+		t.Fatalf("repeat sent again: %d sends", got)
+	}
+
+	// A pre-filled stale card is matched by bot and item (its event is not
+	// stored in the record); the batch decision still needs its exact event.
+	h2 := newHarness(t)
+	good := decision(botA, 12, "e100", "Yes")
+	badArg := tools.DecisionArg{Bot: botA, Item: 14, QuestionEvent: "e099",
+		Answers: []tools.AnswerArg{{Ask: 0, Choices: []string{"Yes"}}}}
+	stale := Result{Bot: botA, Item: 14, Outcome: OutcomeStale, Error: "item 14 of Bot 11 now asks a different question"}
+	request := []tools.DecisionArg{
+		{Bot: botA, Item: 12, QuestionEvent: "e100", Answers: []tools.AnswerArg{{Ask: 0, Choices: []string{"Yes"}}}},
+		badArg,
+	}
+	id2 := "direct-1123456789abcdef0123456789abcdef"
+	if _, err := h2.submitDirect("1123456789abcdef0123456789abcdef", request, []tools.Decision{good}, []Result{stale}); err != nil {
+		t.Fatal(err)
+	}
+	h2.waitStatus(id2, Completed)
+	// The same bot and item match even with another event for the pre-filled card.
+	otherStaleEvent := append([]tools.DecisionArg(nil), request...)
+	otherStaleEvent[1] = tools.DecisionArg{Bot: botA, Item: 14, QuestionEvent: "e140",
+		Answers: []tools.AnswerArg{{Ask: 0, Choices: []string{"Yes"}}}}
+	if _, ok, err := h2.svc.RepeatDirect(directCaller, "1123456789abcdef0123456789abcdef", otherStaleEvent); err != nil || !ok {
+		t.Fatalf("pre-filled card must match by bot and item: ok=%v err=%v", ok, err)
+	}
+	if _, _, err := h2.svc.RepeatDirect(directCaller, "1123456789abcdef0123456789abcdef", directRequest(good)); !errors.Is(err, ErrDirectMismatch) {
+		t.Fatalf("a repeat missing the pre-filled card must be refused: %v", err)
+	}
+}
+
+func TestTwoDirectFirstCallsAtOnceMakeOneRecord(t *testing.T) {
+	h := newHarness(t)
+	d := decision(botA, 12, "e100", "Yes")
+	id := "direct-" + directKey
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	stats := make([]DirectStatus, 8)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			stats[i], errs[i] = h.submitDirect(directKey, directRequest(d), []tools.Decision{d}, nil)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if stats[i].Status != Sending && stats[i].Status != Completed {
+			t.Fatalf("call %d status = %q", i, stats[i].Status)
+		}
+	}
+	h.waitStatus(id, Completed)
+	file := readState(t, h.path)
+	if len(file.Approvals) != 1 || file.Approvals[0].ID != id {
+		t.Fatalf("state has %d approvals, want one direct record", len(file.Approvals))
+	}
+	if got := len(h.orca.sent()); got != 1 {
+		t.Fatalf("sends = %d, want 1", got)
+	}
+	if creates, results, completes := h.auth.counts(); creates != 0 || results != 0 || completes != 0 {
+		t.Fatalf("Agent Auth calls = create %d, result %d, complete %d; want zero", creates, results, completes)
+	}
+}
+
+func TestDirectAndDecideHoldEachOther(t *testing.T) {
+	// A pending Agent Auth approval holds its question: the direct card fails,
+	// the rest of the batch still sends.
+	h := newHarness(t)
+	if _, err := h.submit("req-pending", decision(botA, 12, "e100", "Yes")); err != nil {
+		t.Fatal(err)
+	}
+	good := decision(botA, 14, "e140", "No")
+	request := append([]tools.DecisionArg{
+		{Bot: botA, Item: 12, QuestionEvent: "e100", Answers: []tools.AnswerArg{{Ask: 0, Choices: []string{"Yes"}}}},
+	}, directRequest(good)...)
+	st, err := h.submitDirect(directKey, request, []tools.Decision{good, decision(botA, 12, "e100", "Yes")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != Sending || len(st.Results) != 1 || st.Results[0].Bot != botA || st.Results[0].Item != 12 ||
+		st.Results[0].Outcome != OutcomeFailed || !strings.Contains(st.Results[0].Error, "already has a decision waiting or sent") {
+		t.Fatalf("direct batch against pending decide = %+v", st)
+	}
+	id := "direct-" + directKey
+	view := h.waitStatus(id, Completed)
+	if len(view.Results) != 2 || len(h.orca.sent()) != 1 || h.orca.sent()[0].Item != 14 {
+		t.Fatalf("results = %+v sends = %+v", view.Results, h.orca.sent())
+	}
+	file := readState(t, h.path)
+	var direct *Approval
+	for _, a := range file.Approvals {
+		if a.ID == id {
+			direct = a
+		}
+	}
+	if direct == nil {
+		t.Fatalf("direct record missing: %+v", file.Approvals)
+	}
+	if input, err := tools.ParseInput(direct.Input); err != nil || len(input.Decisions) != 1 || input.Decisions[0].Item != 14 {
+		t.Fatalf("direct record must hold only the sendable batch: %+v (%v)", direct, err)
+	}
+	if creates, _, _ := h.auth.counts(); creates != 1 {
+		t.Fatalf("direct must not create an approval: creates = %d, want 1 (the pending decide)", creates)
+	}
+
+	// A direct record holds its question: decide is refused with already_decided.
+	h2 := newHarness(t)
+	h2.orca.hold = make(chan struct{})
+	d := decision(botA, 12, "e100", "Yes")
+	if _, err := h2.submitDirect(directKey, directRequest(d), []tools.Decision{d}, nil); err != nil {
+		t.Fatal(err)
+	}
+	directID := "direct-" + directKey
+	if _, err := h2.submit("req-later", decision(botA, 12, "e100", "No")); !isAlreadyDecided(err, directID) {
+		t.Fatalf("decide on a direct record = %v, want already_decided naming %s", err, directID)
+	}
+	close(h2.orca.hold)
+	h2.orca.hold = nil
+	h2.waitStatus(directID, Completed)
+	if got := len(h2.orca.sent()); got != 1 {
+		t.Fatalf("sends = %d, want 1", got)
+	}
+}
+
+func TestDirectBatchWithNothingSendableCreatesNoRecord(t *testing.T) {
+	h := newHarness(t)
+	stale := Result{Bot: botA, Item: 12, Outcome: OutcomeStale, Error: "item 12 of Bot 11 now asks a different question"}
+	request := []tools.DecisionArg{{Bot: botA, Item: 12, QuestionEvent: "e099", Answers: []tools.AnswerArg{{Ask: 0, Choices: []string{"Yes"}}}}}
+	st, err := h.submitDirect(directKey, request, nil, []Result{stale})
+	if err != nil || st.Status != Completed || len(st.Results) != 1 || st.Results[0].Outcome != OutcomeStale {
+		t.Fatalf("stale-only batch = %+v %v", st, err)
+	}
+	if _, ok, err := h.svc.RepeatDirect(directCaller, directKey, request); ok || err != nil {
+		t.Fatalf("stale-only batch must create no record: ok=%v err=%v", ok, err)
+	}
+	if file := readState(t, h.path); len(file.Approvals) != 0 {
+		t.Fatalf("state approvals = %d, want 0", len(file.Approvals))
+	}
+
+	// A held-only batch also creates no record.
+	if _, err := h.submit("req-pending", decision(botB, 13, "e130", "Yes")); err != nil {
+		t.Fatal(err)
+	}
+	d := decision(botB, 13, "e130", "Yes")
+	st, err = h.submitDirect("1123456789abcdef0123456789abcdef", directRequest(d), []tools.Decision{d}, nil)
+	if err != nil || st.Status != Completed || len(st.Results) != 1 || st.Results[0].Outcome != OutcomeFailed {
+		t.Fatalf("held-only batch = %+v %v", st, err)
+	}
+	file := readState(t, h.path)
+	if len(file.Approvals) != 1 {
+		t.Fatalf("state approvals = %d, want the pending decide only", len(file.Approvals))
+	}
+}
+
+func TestDirectRecordResumesAfterRestartWithSameRetryKey(t *testing.T) {
+	h := newHarness(t)
+	h.orca.hold = make(chan struct{})
+	h.orca.replayByKey = true
+	d := decision(botA, 12, "e100", "Yes")
+	reqID := "2223456789abcdef0123456789abcdef"
+	if _, err := h.submitDirect(reqID, directRequest(d), []tools.Decision{d}, nil); err != nil {
+		t.Fatal(err)
+	}
+	id := "direct-" + reqID
+	h.waitStatus(id, Sending)
+	h.waitAttempted(id)
+	h.stop()
+	close(h.orca.hold)
+	h.svc.Wait()
+	// Simulate a daemon killed after Orca took the send and before the outcome
+	// was written: the record is still sending, marked attempted, with no result.
+	file := readState(t, h.path)
+	found := false
+	for _, a := range file.Approvals {
+		if a.ID == id {
+			a.Status, a.Results = Sending, nil
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("direct record missing: %s", mustRead(t, h.path))
+	}
+	writeState(t, h.path, file)
+	// Orca already delivered once, and will replay that receipt for the same key.
+	before := h.orca.sent()
+	if len(before) != 1 || before[0].IdempotencyKey != "orca.decide/"+id+"/"+botA+"/12" {
+		t.Fatalf("first delivery = %+v", before)
+	}
+	h.orca.hold = nil
+	h.restart()
+	view := h.waitStatus(id, Completed)
+	sends := h.orca.sent()
+	h.orca.mu.Lock()
+	attempts := append([]orca.SendRequest(nil), h.orca.attempts...)
+	h.orca.mu.Unlock()
+	if len(sends) != 1 || len(attempts) < 2 || attempts[len(attempts)-1].IdempotencyKey != attempts[0].IdempotencyKey ||
+		attempts[0].IdempotencyKey != "orca.decide/"+id+"/"+botA+"/12" {
+		t.Fatalf("attempts = %+v sends = %+v", attempts, sends)
+	}
+	if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeSent || view.Results[0].MessageID != "msg_000000000001" {
+		t.Fatalf("results = %+v", view.Results)
+	}
+	if creates, results, completes := h.auth.counts(); creates != 0 || results != 0 || completes != 0 {
+		t.Fatalf("Agent Auth calls = create %d, result %d, complete %d; want zero", creates, results, completes)
+	}
+}
+
+func TestDirectAttemptedThenCrashIsUnknownNotFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*harness)
+		error  string
+	}{
+		{"question moved", func(h *harness) { h.orca.setStatus(botA, 12, "in_progress") }, ""},
+		{"Orca refused", func(h *harness) { h.orca.sendErr = refused() }, "refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.orca.hold = make(chan struct{})
+			h.orca.honorCtx = true
+			d := decision(botA, 12, "e100", "Yes")
+			reqID := "3323456789abcdef0123456789abcdef"
+			if _, err := h.submitDirect(reqID, directRequest(d), []tools.Decision{d}, nil); err != nil {
+				t.Fatal(err)
+			}
+			id := "direct-" + reqID
+			h.waitStatus(id, Sending)
+			h.waitAttempted(id)
+			h.stop()
+			h.svc.Wait()
+			h.orca.hold, h.orca.honorCtx = nil, false
+			if len(h.orca.sent()) != 0 {
+				t.Fatalf("the aborted send must not have been delivered: %+v", h.orca.sent())
+			}
+			tc.change(h)
+			h.restart()
+			view := h.waitStatus(id, Completed)
+			if len(view.Results) != 1 || view.Results[0].Outcome != OutcomeUnknown {
+				t.Fatalf("results = %+v, want unknown", view.Results)
+			}
+			if tc.error != "" && !strings.Contains(view.Results[0].Error, tc.error) {
+				t.Fatalf("result error = %q, want %q", view.Results[0].Error, tc.error)
+			}
+			if len(h.orca.sent()) != 0 {
+				t.Fatalf("nothing may be sent after a crash with a changed/refused card: %+v", h.orca.sent())
+			}
+			if q := h.svc.QuestionDecision(botA, 12, "e100"); q == nil || q.Status != OutcomeUnknown || q.Open() {
+				t.Fatalf("question = %+v, want unknown and closed", q)
+			}
+		})
+	}
+}
+
+func TestDirectRecordIsPrunedAfterRetention(t *testing.T) {
+	h := newHarness(t)
+	d := decision(botA, 12, "e100", "Yes")
+	reqID := "4423456789abcdef0123456789abcdef"
+	if _, err := h.submitDirect(reqID, directRequest(d), []tools.Decision{d}, nil); err != nil {
+		t.Fatal(err)
+	}
+	id := "direct-" + reqID
+	h.waitStatus(id, Completed)
+	h.clock.Advance(Retention + time.Minute)
+	h.restart()
+	if _, ok, err := h.svc.RepeatDirect(directCaller, reqID, directRequest(d)); ok || err != nil {
+		t.Fatalf("repeat after retention = ok=%v err=%v, want gone", ok, err)
+	}
+	if _, ok := h.svc.Status(id); ok {
+		t.Fatal("a direct record past the retention must be pruned")
+	}
+	if got := len(h.orca.sent()); got != 1 {
+		t.Fatalf("sends = %d, want 1", got)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func writeState(t *testing.T, path string, file stateFile) {
+	t.Helper()
+	raw, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

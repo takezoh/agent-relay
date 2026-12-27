@@ -124,6 +124,13 @@ type Result struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// DirectStatus is a direct answer's answer to the caller: the record's
+// status (sending or completed) and the results recorded so far.
+type DirectStatus struct {
+	Status  Status   `json:"status"`
+	Results []Result `json:"results"`
+}
+
 // Approval is one decide commit and what became of it. Times are Unix ms.
 type Approval struct {
 	ID        string `json:"approval_id"`
@@ -187,6 +194,18 @@ func (e *AlreadyDecided) Error() string {
 // creating its approval.
 var ErrInFlight = errors.New("the first call with this request_id is still creating its approval; retry")
 
+// ErrDirectCaller refuses a repeat of a direct send from another caller.
+var ErrDirectCaller = errors.New("this send key belongs to another caller")
+
+// ErrDirectMismatch refuses a repeat of a direct send with other decisions.
+var ErrDirectMismatch = errors.New("this send key already sent other answers; read the screen again")
+
+// TooLargeError is a direct send whose canonical input is over the limit.
+type TooLargeError struct{ Err error }
+
+func (e *TooLargeError) Error() string { return e.Err.Error() }
+func (e *TooLargeError) Unwrap() error { return e.Err }
+
 // New loads the state file. A state file that cannot be read is an error, not
 // an empty state: forgetting it could let a question be decided twice.
 func New(opts Options) (*Service, error) {
@@ -223,6 +242,8 @@ func New(opts Options) (*Service, error) {
 			return nil, fmt.Errorf("decisions: %s is not readable: %w", opts.Path, err)
 		}
 		for _, a := range file.Approvals {
+			// Direct records keep their batch in Input in the same canonical
+			// form (Operation.Tool is AnswerOperation), so they load as-is.
 			input, err := tools.ParseInput(a.Input)
 			if err != nil {
 				return nil, fmt.Errorf("decisions: approval %s in %s: %w", a.ID, opts.Path, err)
@@ -355,6 +376,135 @@ func (s *Service) Submit(ctx context.Context, caller, requestID string, decision
 	s.mu.Unlock()
 	s.start(a.ID)
 	return sub, nil
+}
+
+// Direct record ids cannot collide with an Agent Auth request id.
+func directID(requestID string) string { return "direct-" + requestID }
+
+// RepeatDirect returns the direct record of request_id, if one exists. The
+// caller and the request's cards must match the record; it never re-validates
+// against Orca, sends, or changes the record.
+func (s *Service) RepeatDirect(caller, requestID string, request []tools.DecisionArg) (DirectStatus, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.approvals[directID(requestID)]
+	if !ok {
+		return DirectStatus{}, false, nil
+	}
+	st, err := repeatDirectLocked(a, caller, request)
+	return st, true, err
+}
+
+// SubmitDirect creates one direct record and starts its send, or behaves as
+// a repeat when the record already exists. checked are the live-checked cards;
+// stale are the per-card stale results found before the lock. Under the lock
+// it rechecks the request record, turns cards held by another record into
+// failed results, persists the new record before sending, and returns the
+// pre-filled results as the sending status. With nothing sendable it creates
+// no record and returns completed.
+func (s *Service) SubmitDirect(caller, requestID string, request []tools.DecisionArg, checked []tools.Decision, stale []Result) (DirectStatus, error) {
+	id := directID(requestID)
+	s.mu.Lock()
+	if existing, ok := s.approvals[id]; ok {
+		st, err := repeatDirectLocked(existing, caller, request)
+		s.mu.Unlock()
+		return st, err
+	}
+	results := make([]Result, 0, len(stale)+len(checked))
+	for _, r := range stale {
+		results = append(results, Result{Bot: r.Bot, Item: r.Item, Outcome: r.Outcome, Error: r.Error})
+	}
+	batch := make([]tools.Decision, 0, len(checked))
+	for _, d := range checked {
+		if holder := s.holderLocked(d.Key()); holder != nil {
+			message := (&AlreadyDecided{ApprovalID: holder.ID, Item: d.Item, BotName: d.BotName}).Error()
+			results = append(results, Result{Bot: d.Bot, Item: d.Item, Outcome: OutcomeFailed, Error: message})
+			continue
+		}
+		batch = append(batch, d)
+	}
+	if len(batch) == 0 {
+		s.mu.Unlock()
+		return DirectStatus{Status: Completed, Results: results}, nil
+	}
+	input, err := tools.CanonicalInput(tools.DecideInput{Caller: caller, Decisions: batch})
+	if err != nil {
+		s.mu.Unlock()
+		return DirectStatus{}, &TooLargeError{Err: err}
+	}
+	now := s.opts.Now()
+	a := &Approval{
+		ID: id, CreatedAt: now.UnixMilli(), ExpiresAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
+		Caller: caller, Input: input, Status: Sending,
+		Operation: &approval.Operation{Tool: tools.AnswerOperation, Input: input},
+		Results:   results, Reported: true, decisions: batch,
+	}
+	s.approvals[id] = a
+	if err := s.persistLocked(); err != nil {
+		delete(s.approvals, id)
+		s.mu.Unlock()
+		return DirectStatus{}, err
+	}
+	out := DirectStatus{Status: Sending, Results: append([]Result{}, results...)}
+	s.mu.Unlock()
+	s.start(id)
+	return out, nil
+}
+
+func repeatDirectLocked(a *Approval, caller string, request []tools.DecisionArg) (DirectStatus, error) {
+	if a.Caller != caller {
+		return DirectStatus{}, ErrDirectCaller
+	}
+	if !sameDirectRequest(a, request) {
+		return DirectStatus{}, ErrDirectMismatch
+	}
+	status := Sending
+	if a.Status == Completed {
+		status = Completed
+	}
+	return DirectStatus{Status: status, Results: append([]Result{}, a.Results...)}, nil
+}
+
+type directCard struct {
+	event string
+	exact bool
+}
+
+func directCardKey(bot string, item int) string {
+	return fmt.Sprintf("%s/%d", strings.ToLower(bot), item)
+}
+
+// sameDirectRequest compares the request's (bot, item, question_event) set
+// with the record's: batch decisions keep their exact event, and pre-filled
+// stale/failed results (which store no event) match by bot and item.
+func sameDirectRequest(a *Approval, request []tools.DecisionArg) bool {
+	cards := make(map[string]directCard, len(a.decisions)+len(a.Results))
+	for _, d := range a.decisions {
+		cards[directCardKey(d.Bot, d.Item)] = directCard{event: d.QuestionEvent, exact: true}
+	}
+	for _, r := range a.Results {
+		key := directCardKey(r.Bot, r.Item)
+		if _, ok := cards[key]; ok {
+			continue
+		}
+		cards[key] = directCard{}
+	}
+	if len(cards) != len(request) {
+		return false
+	}
+	seen := make(map[string]bool, len(request))
+	for _, d := range request {
+		key := directCardKey(d.Bot, d.Item)
+		card, ok := cards[key]
+		if !ok || seen[key] {
+			return false
+		}
+		if card.exact && d.QuestionEvent != card.event {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
 }
 
 func (s *Service) forgetLocked(id, key string) {
@@ -618,6 +768,7 @@ func (s *Service) send(ctx context.Context, id string) {
 		return
 	}
 	opInput := a.Operation.Input
+	fromBriefing := a.Operation.Tool == tools.AnswerOperation
 	done := map[string]bool{}
 	for _, r := range a.Results {
 		done[fmt.Sprintf("%s/%d", strings.ToLower(r.Bot), r.Item)] = true
@@ -660,7 +811,7 @@ func (s *Service) send(ctx context.Context, id string) {
 				ready = append(ready, d)
 			}
 		}
-		s.sendAll(ctx, id, ready, live)
+		s.sendAll(ctx, id, ready, live, fromBriefing)
 		if ctx.Err() != nil {
 			return
 		}
@@ -686,7 +837,7 @@ func (s *Service) send(ctx context.Context, id string) {
 }
 
 // sendAll sends decisions two at a time and records each outcome.
-func (s *Service) sendAll(ctx context.Context, id string, decisions []tools.Decision, live map[string]liveBot) {
+func (s *Service) sendAll(ctx context.Context, id string, decisions []tools.Decision, live map[string]liveBot, fromBriefing bool) {
 	sem := make(chan struct{}, sendConcurrency)
 	var wg sync.WaitGroup
 	for _, d := range decisions {
@@ -695,7 +846,7 @@ func (s *Service) sendAll(ctx context.Context, id string, decisions []tools.Deci
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			result := s.sendOne(ctx, id, d, live[d.Bot])
+			result := s.sendOne(ctx, id, d, live[d.Bot], fromBriefing)
 			if ctx.Err() != nil && result.Outcome != OutcomeSent {
 				// Stopped mid-send: record nothing, so the resumed executor
 				// sends again with the same retry key.
@@ -738,7 +889,7 @@ func (s *Service) liveItems(ctx context.Context, decisions []tools.Decision) map
 	return out
 }
 
-func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live liveBot) Result {
+func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live liveBot, fromBriefing bool) Result {
 	result := Result{Bot: d.Bot, Item: d.Item}
 	// A send started by an earlier run may have reached the bot. Whatever
 	// stops this run from confirming it is then unknown, not failed or stale.
@@ -760,7 +911,7 @@ func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live
 	if s.sentByAnother(d, id) {
 		return unconfirmed(OutcomeStale, "")
 	}
-	subject, body := tools.DecisionMessage(id, d)
+	subject, body := tools.DecisionMessage(id, d, fromBriefing)
 	req := orca.SendRequest{
 		BotUUID: d.Bot, Subject: subject, Body: body, Item: d.Item,
 		IdempotencyKey: fmt.Sprintf("%s/%s/%s/%d", tools.DecideOperation, id, d.Bot, d.Item),

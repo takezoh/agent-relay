@@ -146,7 +146,7 @@ func TestDecisionMessageCarriesOnlyTheDecision(t *testing.T) {
 	subject, body := DecisionMessage(approvalID1, Decision{
 		Bot: decideBot, Item: 12, QuestionEvent: "e100", Title: "Rotate the certificate",
 		Answers: []Answer{{Ask: 0, Question: "Merge and deploy now?", Choices: []string{"Merge and deploy"}}, {Ask: 1, Question: "Which checks?", Choices: []string{"unit", "e2e"}}},
-	})
+	}, false)
 	if subject != "Owner decision on item #12" {
 		t.Fatalf("subject = %q", subject)
 	}
@@ -156,6 +156,85 @@ func TestDecisionMessageCarriesOnlyTheDecision(t *testing.T) {
 		"The owner approved this answer in Agent Auth (approval " + approvalID1 + ").\n"
 	if body != want {
 		t.Fatalf("body = %q\nwant %q", body, want)
+	}
+}
+
+func TestDecisionMessageFromBriefingKeepsEveryLineButTheLast(t *testing.T) {
+	d := Decision{
+		Bot: decideBot, Item: 12, QuestionEvent: "e100", Title: "Rotate the certificate",
+		Answers: []Answer{{Ask: 0, Question: "Merge and deploy now?", Choices: []string{"Merge and deploy"}}, {Ask: 1, Question: "Which checks?", Choices: []string{"unit", "e2e"}}},
+	}
+	subject, body := DecisionMessage(approvalID1, d, true)
+	if subject != "Owner decision on item #12" {
+		t.Fatalf("subject = %q", subject)
+	}
+	want := "The owner answered the question of event e100 on item #12:\n" +
+		"- Merge and deploy now? → Merge and deploy\n" +
+		"- Which checks? → unit, e2e\n" +
+		"The owner chose this answer on Agent Briefing's screen.\n"
+	if body != want {
+		t.Fatalf("body = %q\nwant %q", body, want)
+	}
+	if strings.Contains(body, approvalID1) || strings.Contains(body, "Agent Auth") {
+		t.Fatalf("a direct message must not mention Agent Auth or an approval: %q", body)
+	}
+	_, decideBody := DecisionMessage(approvalID1, d, false)
+	if strings.TrimSuffix(body, "The owner chose this answer on Agent Briefing's screen.\n") !=
+		strings.TrimSuffix(decideBody, "The owner approved this answer in Agent Auth (approval "+approvalID1+").\n") {
+		t.Fatalf("decide and briefing messages must share every earlier line:\n%q\n%q", decideBody, body)
+	}
+}
+
+func TestParseAnswerChecksTheDecisionArrayShape(t *testing.T) {
+	raw := `{"decisions":[{"bot":"` + decideBot + `","item":12,"question_event":"e100","answers":[{"ask":0,"choices":["Merge only"]}]}]}`
+	args, err := ParseAnswer(json.RawMessage(raw))
+	if err != nil || len(args) != 1 || args[0].Bot != decideBot || args[0].Item != 12 || args[0].Answers[0].Choices[0] != "Merge only" {
+		t.Fatalf("args = %+v err = %v", args, err)
+	}
+	refused := map[string]string{
+		`{}`:                                    "decisions",
+		`null`:                                  "JSON object",
+		`{"approval_id":"` + approvalID1 + `"}`: "unknown property",
+		`{"decisions":[],"caller":"x"}`:         "unknown property",
+		`{"decisions":[],"approval_id":"x"}`:    "unknown property",
+		`{"caller":"ws:stub:agent-briefing/briefing","decisions":` + raw[len(`{"decisions":`):]: "unknown property",
+		`{"decisions":[]}`: "1 to 20",
+		`{"decisions":[{"bot":"b","item":0,"question_event":"e1","answers":[{"ask":0,"choices":["a"]}]}]}`:                                                                                  "at least 1",
+		`{"decisions":[{"bot":"b","item":1,"question_event":"-x","answers":[{"ask":0,"choices":["a"]}]}]}`:                                                                                  "event id",
+		`{"decisions":[{"bot":"b","item":1,"question_event":"e1","answers":[]}]}`:                                                                                                           "non-empty",
+		`{"decisions":[{"bot":"b","item":1,"question_event":"e1","answers":[{"ask":0,"choices":[]}]}]}`:                                                                                     "must not be empty",
+		`{"decisions":[{"bot":"b","item":1,"question_event":"e1","answers":[{"ask":0,"choices":["a"]},{"ask":0,"choices":["b"]}]}]}`:                                                        "twice",
+		`{"decisions":[{"bot":"b","item":1,"question_event":"e1","answers":[{"ask":0,"choices":["a"]}]},{"bot":"B","item":1,"question_event":"e1","answers":[{"ask":0,"choices":["a"]}]}]}`: "repeats",
+		`{"decisions":[{"bot":"b","item":1,"question_event":"e1","answers":[{"ask":0,"choices":["a"]}],"extra":1}]}`:                                                                        "unknown property",
+		`{"decisions":[{"bot":"b","item":1,"answers":[{"ask":0,"choices":["a"]}]}]}`:                                                                                                        "required",
+		`{"decisions":[{"bot":"b","item":1,"question_event":"e1","answers":[{"ask":0,"choices":["a"]}]}],"approval_id":"x"}`:                                                                "unknown property",
+	}
+	for raw, want := range refused {
+		if _, err := ParseAnswer(json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseAnswer(%s) error = %v, want %q", raw, err, want)
+		}
+	}
+}
+
+func TestValidateDecisionIsThePerCardCheck(t *testing.T) {
+	arg := DecisionArg{Bot: decideBot, Item: 12, QuestionEvent: "e100", Answers: []AnswerArg{
+		{Ask: 1, Choices: []string{"unit", "e2e"}},
+		{Ask: 0, Choices: []string{"Merge only"}},
+	}}
+	bot := liveFixture()[decideBot]
+	got, problem := ValidateDecision(arg, bot, 0)
+	if problem != nil || got.Bot != decideBot || got.Item != 12 || len(got.Answers) != 2 {
+		t.Fatalf("decision = %+v problem = %+v", got, problem)
+	}
+	changed := arg
+	changed.QuestionEvent = "e099"
+	if _, problem := ValidateDecision(changed, bot, 3); problem == nil || problem.Code != "stale" || !strings.Contains(problem.Message, "different question") {
+		t.Fatalf("changed event = %+v", problem)
+	}
+	bad := arg
+	bad.Answers = []AnswerArg{{Ask: 0, Choices: []string{"Ship it"}}, {Ask: 1, Choices: []string{"unit"}}}
+	if _, problem := ValidateDecision(bad, bot, 1); problem == nil || problem.Code != "invalid_arguments" || !strings.Contains(problem.Message, "not an option") {
+		t.Fatalf("bad label = %+v", problem)
 	}
 }
 

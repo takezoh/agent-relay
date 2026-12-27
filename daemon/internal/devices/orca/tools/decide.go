@@ -16,6 +16,14 @@ const ToolDecide = "decide"
 // DecideOperation is the tool name frozen in Agent Auth.
 const DecideOperation = "orca.decide"
 
+// ToolAnswer sends the owner's answers from Agent Briefing's screen at once,
+// without an Agent Auth approval. Only Agent Briefing's device may call it.
+const ToolAnswer = "answer"
+
+// AnswerOperation is the operation tool of a direct record, telling it apart
+// from an Agent Auth approval (DecideOperation).
+const AnswerOperation = "orca.answer"
+
 // Limits of one decide call (design §4.2).
 const (
 	MaxDecisions = 20
@@ -102,90 +110,112 @@ func ParseDecide(raw json.RawMessage) (DecideArgs, error) {
 		}
 		return DecideArgs{ApprovalID: id}, nil
 	}
+	decisions, err := parseDecisions(rawDecisions, ToolDecide)
+	if err != nil {
+		return DecideArgs{}, err
+	}
+	return DecideArgs{Decisions: decisions}, nil
+}
+
+// ParseAnswer validates answer arguments: the same decisions array decide
+// takes, with no approval_id or other properties.
+func ParseAnswer(raw json.RawMessage) ([]DecisionArg, error) {
+	props, err := objectProps(raw, ToolAnswer, "decisions")
+	if err != nil {
+		return nil, err
+	}
+	rawDecisions, ok := props["decisions"]
+	if !ok {
+		return nil, fmt.Errorf("%s: decisions is required", ToolAnswer)
+	}
+	return parseDecisions(rawDecisions, ToolAnswer)
+}
+
+func parseDecisions(rawDecisions json.RawMessage, tool string) ([]DecisionArg, error) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(rawDecisions, &entries); err != nil || len(entries) < 1 || len(entries) > MaxDecisions {
-		return DecideArgs{}, fmt.Errorf("%s: decisions must be an array of 1 to %d objects", ToolDecide, MaxDecisions)
+		return nil, fmt.Errorf("%s: decisions must be an array of 1 to %d objects", tool, MaxDecisions)
 	}
-	args := DecideArgs{Decisions: make([]DecisionArg, 0, len(entries))}
+	args := make([]DecisionArg, 0, len(entries))
 	seen := map[string]bool{}
 	for i, entry := range entries {
 		where := fmt.Sprintf("decisions[%d]", i)
-		decision, err := parseDecision(entry, where)
+		decision, err := parseDecision(entry, where, tool)
 		if err != nil {
-			return DecideArgs{}, err
+			return nil, err
 		}
 		key := fmt.Sprintf("%s/%d", strings.ToLower(decision.Bot), decision.Item)
 		if seen[key] {
-			return DecideArgs{}, fmt.Errorf("%s: %s repeats item %d of bot %s", ToolDecide, where, decision.Item, decision.Bot)
+			return nil, fmt.Errorf("%s: %s repeats item %d of bot %s", tool, where, decision.Item, decision.Bot)
 		}
 		seen[key] = true
-		args.Decisions = append(args.Decisions, decision)
+		args = append(args, decision)
 	}
 	return args, nil
 }
 
-func parseDecision(raw json.RawMessage, where string) (DecisionArg, error) {
-	props, err := objectProps(raw, ToolDecide+": "+where, "bot", "item", "question_event", "answers")
+func parseDecision(raw json.RawMessage, where, tool string) (DecisionArg, error) {
+	props, err := objectProps(raw, tool+": "+where, "bot", "item", "question_event", "answers")
 	if err != nil {
 		return DecisionArg{}, err
 	}
 	for _, name := range []string{"bot", "item", "question_event", "answers"} {
 		if _, ok := props[name]; !ok {
-			return DecisionArg{}, fmt.Errorf("%s: %s.%s is required", ToolDecide, where, name)
+			return DecisionArg{}, fmt.Errorf("%s: %s.%s is required", tool, where, name)
 		}
 	}
 	var decision DecisionArg
-	if decision.Bot, err = rawString(props["bot"], ToolDecide, where+".bot"); err != nil {
+	if decision.Bot, err = rawString(props["bot"], tool, where+".bot"); err != nil {
 		return DecisionArg{}, err
 	}
 	if strings.TrimSpace(decision.Bot) == "" {
-		return DecisionArg{}, fmt.Errorf("%s: %s.bot must be a non-empty string", ToolDecide, where)
+		return DecisionArg{}, fmt.Errorf("%s: %s.bot must be a non-empty string", tool, where)
 	}
-	if decision.Item, err = rawInt(props["item"], ToolDecide, where+".item"); err != nil {
+	if decision.Item, err = rawInt(props["item"], tool, where+".item"); err != nil {
 		return DecisionArg{}, err
 	}
 	if decision.Item < 1 {
-		return DecisionArg{}, fmt.Errorf("%s: %s.item must be at least 1", ToolDecide, where)
+		return DecisionArg{}, fmt.Errorf("%s: %s.item must be at least 1", tool, where)
 	}
-	if decision.QuestionEvent, err = rawString(props["question_event"], ToolDecide, where+".question_event"); err != nil {
+	if decision.QuestionEvent, err = rawString(props["question_event"], tool, where+".question_event"); err != nil {
 		return DecisionArg{}, err
 	}
 	if !safeID.MatchString(decision.QuestionEvent) {
-		return DecisionArg{}, fmt.Errorf("%s: %s.question_event is not an event id", ToolDecide, where)
+		return DecisionArg{}, fmt.Errorf("%s: %s.question_event is not an event id", tool, where)
 	}
 	var answers []json.RawMessage
 	if err := json.Unmarshal(props["answers"], &answers); err != nil || len(answers) < 1 {
-		return DecisionArg{}, fmt.Errorf("%s: %s.answers must be a non-empty array", ToolDecide, where)
+		return DecisionArg{}, fmt.Errorf("%s: %s.answers must be a non-empty array", tool, where)
 	}
 	seenAsk := map[int]bool{}
 	for j, rawAnswer := range answers {
 		at := fmt.Sprintf("%s.answers[%d]", where, j)
-		answerProps, err := objectProps(rawAnswer, ToolDecide+": "+at, "ask", "choices")
+		answerProps, err := objectProps(rawAnswer, tool+": "+at, "ask", "choices")
 		if err != nil {
 			return DecisionArg{}, err
 		}
 		if _, ok := answerProps["ask"]; !ok {
-			return DecisionArg{}, fmt.Errorf("%s: %s.ask is required", ToolDecide, at)
+			return DecisionArg{}, fmt.Errorf("%s: %s.ask is required", tool, at)
 		}
 		if _, ok := answerProps["choices"]; !ok {
-			return DecisionArg{}, fmt.Errorf("%s: %s.choices is required", ToolDecide, at)
+			return DecisionArg{}, fmt.Errorf("%s: %s.choices is required", tool, at)
 		}
 		var answer AnswerArg
-		if answer.Ask, err = rawInt(answerProps["ask"], ToolDecide, at+".ask"); err != nil {
+		if answer.Ask, err = rawInt(answerProps["ask"], tool, at+".ask"); err != nil {
 			return DecisionArg{}, err
 		}
 		if answer.Ask < 0 {
-			return DecisionArg{}, fmt.Errorf("%s: %s.ask must be at least 0", ToolDecide, at)
+			return DecisionArg{}, fmt.Errorf("%s: %s.ask must be at least 0", tool, at)
 		}
 		if seenAsk[answer.Ask] {
-			return DecisionArg{}, fmt.Errorf("%s: %s answers ask %d twice", ToolDecide, where, answer.Ask)
+			return DecisionArg{}, fmt.Errorf("%s: %s answers ask %d twice", tool, where, answer.Ask)
 		}
 		seenAsk[answer.Ask] = true
-		if answer.Choices, err = rawStrings(answerProps["choices"], ToolDecide, at+".choices"); err != nil {
+		if answer.Choices, err = rawStrings(answerProps["choices"], tool, at+".choices"); err != nil {
 			return DecisionArg{}, err
 		}
 		if len(answer.Choices) < 1 {
-			return DecisionArg{}, fmt.Errorf("%s: %s.choices must not be empty", ToolDecide, at)
+			return DecisionArg{}, fmt.Errorf("%s: %s.choices must not be empty", tool, at)
 		}
 		decision.Answers = append(decision.Answers, answer)
 	}
@@ -238,48 +268,64 @@ func ValidateDecisions(args []DecisionArg, bots map[string]LiveBot) ([]Decision,
 		if !ok {
 			return nil, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: %s: unknown bot %q", ToolDecide, where, arg.Bot)}
 		}
-		item, ok := bot.Items[arg.Item]
-		if !ok || item.Status != "needs_you" || item.Question == nil {
-			return nil, &DecisionProblem{Code: "stale", Message: fmt.Sprintf("%s: item %d of %s is not waiting on the owner now.", ToolDecide, arg.Item, bot.Name)}
-		}
-		if item.Question.EventID != arg.QuestionEvent {
-			return nil, &DecisionProblem{Code: "stale", Message: fmt.Sprintf("%s: item %d of %s now asks a different question (event %s, not %s).", ToolDecide, arg.Item, bot.Name, item.Question.EventID, arg.QuestionEvent)}
-		}
-		asks := item.Question.Decisions
-		if len(arg.Answers) != len(asks) {
-			return nil, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: %s must answer each of the %d asks of item %d once.", ToolDecide, where, len(asks), arg.Item)}
-		}
-		decision := Decision{
-			Bot: strings.ToLower(bot.ID), BotName: bot.Name, Item: arg.Item, Title: item.Title,
-			QuestionEvent: arg.QuestionEvent, Answers: make([]Answer, len(asks)),
-		}
-		for _, answer := range arg.Answers {
-			if answer.Ask >= len(asks) {
-				return nil, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: item %d has no ask %d.", ToolDecide, arg.Item, answer.Ask)}
-			}
-			ask := asks[answer.Ask]
-			if len(answer.Choices) > 1 && (ask.Multi == nil || !*ask.Multi) {
-				return nil, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: ask %d of item %d takes one choice.", ToolDecide, answer.Ask, arg.Item)}
-			}
-			labels := map[string]bool{}
-			for _, reply := range ask.Replies {
-				labels[reply.Label] = true
-			}
-			chosen := map[string]bool{}
-			for _, choice := range answer.Choices {
-				if !labels[choice] {
-					return nil, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: %q is not an option of ask %d of item %d.", ToolDecide, choice, answer.Ask, arg.Item)}
-				}
-				if chosen[choice] {
-					return nil, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: %q is chosen twice for ask %d of item %d.", ToolDecide, choice, answer.Ask, arg.Item)}
-				}
-				chosen[choice] = true
-			}
-			decision.Answers[answer.Ask] = Answer{Ask: answer.Ask, Question: ask.Question, Choices: append([]string(nil), answer.Choices...)}
+		decision, problem := validateDecision(arg, bot, i, ToolDecide)
+		if problem != nil {
+			return nil, problem
 		}
 		out = append(out, decision)
 	}
 	return out, nil
+}
+
+// ValidateDecision checks one decision against its bot's live Needs-you
+// items. ValidateDecisions stops at the first problem; answer collects each
+// card's problem so a changed question becomes a per-card stale result.
+func ValidateDecision(arg DecisionArg, bot LiveBot, index int) (Decision, *DecisionProblem) {
+	return validateDecision(arg, bot, index, ToolAnswer)
+}
+
+func validateDecision(arg DecisionArg, bot LiveBot, index int, tool string) (Decision, *DecisionProblem) {
+	where := fmt.Sprintf("decisions[%d]", index)
+	item, ok := bot.Items[arg.Item]
+	if !ok || item.Status != "needs_you" || item.Question == nil {
+		return Decision{}, &DecisionProblem{Code: "stale", Message: fmt.Sprintf("%s: item %d of %s is not waiting on the owner now.", tool, arg.Item, bot.Name)}
+	}
+	if item.Question.EventID != arg.QuestionEvent {
+		return Decision{}, &DecisionProblem{Code: "stale", Message: fmt.Sprintf("%s: item %d of %s now asks a different question (event %s, not %s).", tool, arg.Item, bot.Name, item.Question.EventID, arg.QuestionEvent)}
+	}
+	asks := item.Question.Decisions
+	if len(arg.Answers) != len(asks) {
+		return Decision{}, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: %s must answer each of the %d asks of item %d once.", tool, where, len(asks), arg.Item)}
+	}
+	decision := Decision{
+		Bot: strings.ToLower(bot.ID), BotName: bot.Name, Item: arg.Item, Title: item.Title,
+		QuestionEvent: arg.QuestionEvent, Answers: make([]Answer, len(asks)),
+	}
+	for _, answer := range arg.Answers {
+		if answer.Ask >= len(asks) {
+			return Decision{}, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: item %d has no ask %d.", tool, arg.Item, answer.Ask)}
+		}
+		ask := asks[answer.Ask]
+		if len(answer.Choices) > 1 && (ask.Multi == nil || !*ask.Multi) {
+			return Decision{}, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: ask %d of item %d takes one choice.", tool, answer.Ask, arg.Item)}
+		}
+		labels := map[string]bool{}
+		for _, reply := range ask.Replies {
+			labels[reply.Label] = true
+		}
+		chosen := map[string]bool{}
+		for _, choice := range answer.Choices {
+			if !labels[choice] {
+				return Decision{}, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: %q is not an option of ask %d of item %d.", tool, choice, answer.Ask, arg.Item)}
+			}
+			if chosen[choice] {
+				return Decision{}, &DecisionProblem{Code: "invalid_arguments", Message: fmt.Sprintf("%s: %q is chosen twice for ask %d of item %d.", tool, choice, answer.Ask, arg.Item)}
+			}
+			chosen[choice] = true
+		}
+		decision.Answers[answer.Ask] = Answer{Ask: answer.Ask, Question: ask.Question, Choices: append([]string(nil), answer.Choices...)}
+	}
+	return decision, nil
 }
 
 // CanonicalInput is the exact string frozen in Agent Auth, or an error when it
@@ -316,8 +362,10 @@ func ParseInput(raw string) (DecideInput, error) {
 }
 
 // DecisionMessage is the mail one bot receives for one decision: only the
-// decision and the approval that made it the owner's.
-func DecisionMessage(approvalID string, d Decision) (subject, body string) {
+// decision and where the owner chose it. fromBriefing is true for a record
+// sent from Agent Briefing's screen (Operation.Tool == AnswerOperation); the
+// subject and every earlier line are the same either way.
+func DecisionMessage(approvalID string, d Decision, fromBriefing bool) (subject, body string) {
 	subject = fmt.Sprintf("Owner decision on item #%d", d.Item)
 	var b strings.Builder
 	fmt.Fprintf(&b, "The owner answered the question of event %s on item #%d:", d.QuestionEvent, d.Item)
@@ -325,7 +373,11 @@ func DecisionMessage(approvalID string, d Decision) (subject, body string) {
 	for _, answer := range d.Answers {
 		fmt.Fprintf(&b, "- %s → %s\n", answer.Question, strings.Join(answer.Choices, ", "))
 	}
-	fmt.Fprintf(&b, "The owner approved this answer in Agent Auth (approval %s).\n", approvalID)
+	if fromBriefing {
+		b.WriteString("The owner chose this answer on Agent Briefing's screen.\n")
+	} else {
+		fmt.Fprintf(&b, "The owner approved this answer in Agent Auth (approval %s).\n", approvalID)
+	}
 	return subject, b.String()
 }
 
