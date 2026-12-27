@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // HostHeader is the WebSocket handshake header that carries HostName. The Worker
@@ -67,6 +68,10 @@ const (
 	// stop the daemon from starting.
 	EnvAgentAuthOrigin   = "AGENT_RELAY_AGENT_AUTH_ORIGIN"
 	EnvAgentAuthApprover = "AGENT_RELAY_AGENT_AUTH_APPROVER"
+	// EnvBriefingCaller is the exact Agent address allowed to call answer.
+	// Empty leaves answer undeclared; when set it must be <device>/<agent>
+	// with no whitespace.
+	EnvBriefingCaller = "AGENT_RELAY_BRIEFING_CALLER"
 )
 
 // Secret is a string that is never rendered by String, GoString or JSON.
@@ -158,6 +163,9 @@ type Config struct {
 	AgentAuthOrigin string
 	// AgentAuthApprover is the owner's Access subject, the human who approves.
 	AgentAuthApprover string
+	// BriefingCaller is the exact Agent address of Agent Briefing allowed to
+	// call answer. Empty leaves answer undeclared.
+	BriefingCaller string
 
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
@@ -184,6 +192,7 @@ type Flags struct {
 	OrcaTargets       string
 	AgentAuthOrigin   string
 	AgentAuthApprover string
+	BriefingCaller    string
 	Heartbeat         time.Duration
 	SnapshotTTL       time.Duration
 	SendTimeout       time.Duration
@@ -218,6 +227,7 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 		OrcaTargetsPath:   pick(flags.OrcaTargets, EnvOrcaTargets),
 		AgentAuthOrigin:   pick(flags.AgentAuthOrigin, EnvAgentAuthOrigin),
 		AgentAuthApprover: pick(flags.AgentAuthApprover, EnvAgentAuthApprover),
+		BriefingCaller:    briefingCaller(flags.BriefingCaller, getenv(EnvBriefingCaller)),
 		Heartbeat:         firstDuration(flags.Heartbeat, DefaultHeartbeat),
 		SnapshotTTL:       firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
 		SendTimeout:       firstDuration(flags.SendTimeout, DefaultSendTimeout),
@@ -395,6 +405,9 @@ func (c Config) Validate() error {
 	if c.AgentAuthOrigin != "" && !exactOrigin(c.AgentAuthOrigin) {
 		add("%s %q must be an exact https:// origin with no path (http:// only for localhost)", EnvAgentAuthOrigin, c.AgentAuthOrigin)
 	}
+	if c.BriefingCaller != "" && !validBriefingCaller(c.BriefingCaller) {
+		add("%s must be an Agent address <device>/<agent> with no whitespace", EnvBriefingCaller)
+	}
 	if strings.TrimSpace(c.OrcaBin) == "" {
 		add("ORCA_BIN is empty")
 	}
@@ -475,6 +488,25 @@ func Redact(value string) string {
 
 // DecideEnabled reports whether decide is configured.
 func (c Config) DecideEnabled() bool { return c.AgentAuthOrigin != "" && c.AgentAuthApprover != "" }
+
+// briefingCaller takes the flag when set, else the environment variable,
+// without trimming: the setting is compared exactly and whitespace is refused.
+func briefingCaller(flagValue, envValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	return envValue
+}
+
+// validBriefingCaller requires exactly one slash with both parts non-empty
+// and no whitespace anywhere.
+func validBriefingCaller(value string) bool {
+	if strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+		return false
+	}
+	device, agent, ok := strings.Cut(value, "/")
+	return ok && device != "" && agent != "" && !strings.Contains(agent, "/")
+}
 
 // exactOrigin accepts scheme://host[:port] with nothing after it: https, or
 // http on a loopback host for a local Agent Auth.

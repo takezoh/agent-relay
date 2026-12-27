@@ -44,6 +44,7 @@ func (cf *configFlags) add(fs *flag.FlagSet) {
 	fs.StringVar(&cf.values.OrcaTargets, "orca-targets", "", "JSON file naming the Orca executors (local and sbx chains); empty = this computer only (env "+config.EnvOrcaTargets+")")
 	fs.StringVar(&cf.values.AgentAuthOrigin, "agent-auth-origin", "", "Agent Auth origin for decide; set with --agent-auth-approver (env "+config.EnvAgentAuthOrigin+")")
 	fs.StringVar(&cf.values.AgentAuthApprover, "agent-auth-approver", "", "the owner's Access subject who approves decide (env "+config.EnvAgentAuthApprover+")")
+	fs.StringVar(&cf.values.BriefingCaller, "briefing-caller", "", "exact Agent address allowed to call answer (env "+config.EnvBriefingCaller+"); empty disables answer")
 	fs.DurationVar(&cf.values.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
 	fs.DurationVar(&cf.values.SnapshotTTL, "snapshot-ttl", 0, "how long a bot list snapshot is reused (default 5m)")
 	fs.DurationVar(&cf.values.SendTimeout, "send-timeout", 0, "timeout for one orca CLI send (default 120s)")
@@ -163,17 +164,23 @@ func runCommand(args []string) error {
 		decide.Start(ctx)
 		logf("decide: on (Agent Auth %s)", redactURL(cfg.AgentAuthOrigin))
 	}
+	if decide != nil && cfg.BriefingCaller != "" {
+		logf("answer: on")
+	} else {
+		logf("answer: off")
+	}
 
 	orcaDevice, err := device.New(device.Options{
-		Resolver:      resolver,
-		Declare:       registrar.Declare,
-		Delivery:      delivery,
-		Items:         items,
-		Decisions:     decide,
-		DeviceName:    cfg.DeviceName,
-		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
-		DaemonVersion: Version,
-		Log:           logf,
+		Resolver:       resolver,
+		Declare:        registrar.Declare,
+		Delivery:       delivery,
+		Items:          items,
+		Decisions:      decide,
+		BriefingCaller: cfg.BriefingCaller,
+		DeviceName:     cfg.DeviceName,
+		Platform:       runtime.GOOS + "/" + runtime.GOARCH,
+		DaemonVersion:  Version,
+		Log:            logf,
 	})
 	if err != nil {
 		return err

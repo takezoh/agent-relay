@@ -40,6 +40,11 @@ func (d *Device) ToolCall(ctx context.Context, frame contract.Inbound) contract.
 			return unknownTool(frame)
 		}
 		return d.decide(ctx, frame)
+	case tools.ToolAnswer:
+		if d.opts.Decisions == nil {
+			return unknownTool(frame)
+		}
+		return d.answer(ctx, frame)
 	default:
 		return unknownTool(frame)
 	}

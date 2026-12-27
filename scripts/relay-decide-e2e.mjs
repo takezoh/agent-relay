@@ -16,7 +16,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -25,7 +25,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const server = join(root, "server");
 const wrangler = join(server, "node_modules", "wrangler", "bin", "wrangler.js");
 const windows = process.platform === "win32";
-const { values: options } = parseArgs({ options: { "agent-auth": { type: "string" } } });
+const { values: options } = parseArgs({ options: { "agent-auth": { type: "string" }, briefing: { type: "string" } } });
 assert.ok(options["agent-auth"], "Pass --agent-auth <checkout of the agent-auth repository>.");
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(AGENT_RELAY_|CLOUDFLARE_|WRANGLER_|ORCA_BIN$)/i.test(name)));
@@ -112,7 +112,7 @@ const item = (number) => ({
   description: "", createdAt: now, updatedAt: now, lastActivityAt: now,
   question: { eventId: `e${number}`, gist: `Pick for case ${number}`, text: `Pick for case ${number}.`, decisions: [{ question: "Which one?", replies: [{ label: "Alpha", recommended: true }, { label: "Beta", recommended: false }] }] },
 });
-const orcaState = { bots: [BOT, DOWN], items: { [BOT.name]: [1, 2, 3, 4, 5, 6, 7].map(item), [DOWN.name]: [item(50)] }, modes: { downBots: [DOWN.name] } };
+const orcaState = { bots: [BOT, DOWN], items: { [BOT.name]: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(item), [DOWN.name]: [item(50)] }, modes: { downBots: [DOWN.name] } };
 const writeOrca = () => writeFileSync(join(orcaDir, "state.json"), JSON.stringify(orcaState));
 writeOrca();
 const setMode = (modes) => {
@@ -192,7 +192,8 @@ func main() {
     const entry = start("relayd", daemon, ["run", "--url", remote.replace("http:", "ws:") + "/device/ws",
       "--state-dir", join(state, "daemon"), "--mcp-addr", `127.0.0.1:${mcpPort}`, "--orca", shim,
       "--device-name", "relay-decide-e2e", "--register-tools=false", "--send-timeout", "3s",
-      "--agent-auth-origin", authOrigin, "--agent-auth-approver", approver], {
+      "--agent-auth-origin", authOrigin, "--agent-auth-approver", approver,
+      "--briefing-caller", `ws:${runID}:agent-briefing/briefing`], {
       env: { ...env, AGENT_RELAY_CLIENT_ID: runID, AGENT_RELAY_CLIENT_SECRET: secret, FAKE_ORCA_DIR: orcaDir, FAKE_ORCA_NODE: process.execPath, FAKE_ORCA_SCRIPT: join(root, "scripts", "e2e", "fake-orca.mjs") },
     });
     entry.watch = true;
@@ -325,6 +326,297 @@ func main() {
   assert.equal(down?.ok, false);
   assert.equal(up?.ok, true);
   pass("paired server down", `list_items: the paired bot reads ok:false (${down.error?.code}), the other ok:true; Agent Briefing shows the first as "Not read"`);
+
+  // ------------------------------------------------------- direct answers
+
+  await waitFor("answer declared", async () => (await tool("get_device_tools", { device: deviceId })).tools.some((entry) => entry.name === "answer"), 60_000);
+  const recordsBaseline = (await authCall("/_test/records")).length;
+  const directLastLine = "The owner chose this answer on Agent Briefing's screen.";
+  const lastLine = (body) => body.trimEnd().split(/\r?\n/).at(-1);
+  const newKey = () => randomBytes(16).toString("hex");
+  const directArgs = (number, event, label = "Alpha") => ({
+    decisions: [{ bot: BOT.id, item: number, question_event: event, answers: [{ ask: 0, choices: [label] }] }],
+  });
+  const openDevice = async (host, agent = "briefing") => {
+    const socket = new WebSocket(remote.replace(/^http:/, "ws:") + "/device/ws", {
+      headers: { "CF-Access-Client-Id": runID, "CF-Access-Client-Secret": secret, "X-Relay-Host": host },
+    });
+    const pending = new Map();
+    let seq = 0;
+    const id = await new Promise((welcomeResolve, welcomeReject) => {
+      socket.addEventListener("error", welcomeReject);
+      socket.addEventListener("open", () => {
+        socket.send(JSON.stringify({
+          type: "hello", protocol: 1, observed_at: new Date().toISOString(),
+          device: { name: `relay-decide-e2e-${host}`, platform: "test", version: "0" },
+          agents: [{ agent_id: agent, name: host }],
+        }));
+      });
+      socket.addEventListener("message", (event) => {
+        let frame;
+        try {
+          frame = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        if (frame.type === "welcome") {
+          welcomeResolve(frame.device_id);
+        } else if (frame.type === "ping") {
+          socket.send(JSON.stringify({ type: "pong" }));
+        } else if (frame.type === "call_result" && pending.has(frame.call_id)) {
+          const done = pending.get(frame.call_id);
+          pending.delete(frame.call_id);
+          done(frame);
+        }
+      });
+    });
+    return {
+      deviceId: id,
+      call(targetDevice, toolName, args, requestId) {
+        const callId = `ingress_${++seq}_${Date.now()}`;
+        const argsPayload = {
+          device: targetDevice, tool: toolName, arguments: args,
+          ...(requestId !== undefined ? { request_id: requestId } : {}),
+        };
+        return new Promise((done) => {
+          pending.set(callId, (frame) => {
+            if (!frame.ok) done({ ok: false, error: frame.error });
+            else done({ ok: true, result: frame.result.result });
+          });
+          socket.send(JSON.stringify({ type: "call", call_id: callId, sender: { kind: "agent", agent_id: agent }, op: "call_device_tool", args: argsPayload }));
+        });
+      },
+      close() {
+        try {
+          socket.close();
+        } catch {
+          // Already closed.
+        }
+      },
+    };
+  };
+  const errorCodeOf = (mcpResult) => {
+    if (mcpResult?.structuredContent?.error?.code !== undefined) return mcpResult.structuredContent.error.code;
+    try {
+      return JSON.parse(mcpResult?.content?.[0]?.text ?? "{}").error?.code;
+    } catch {
+      return undefined;
+    }
+  };
+  const briefing = await openDevice("agent-briefing");
+  const intruder = await openDevice("intruder");
+  const answerCall = async (socket, args, requestId) => {
+    const outcome = await socket.call(deviceId, "answer", args, requestId);
+    if (!outcome.ok) return { ok: false, error: outcome.error };
+    return { ok: true, result: outcome.result, structured: outcome.result?.structuredContent };
+  };
+  const pollAnswer = (socket, args, requestId, timeout = 60_000) =>
+    waitFor(`answer ${requestId} to complete`, async () => {
+      const outcome = await answerCall(socket, args, requestId);
+      return outcome.ok && outcome.structured?.status === "completed" ? outcome : null;
+    }, timeout);
+
+  // 8. Only Agent Briefing's device may call answer.
+  const foreignArgs = directArgs(8, "e8");
+  const foreignKey = newKey();
+  const duetForeign = await call(mcp, "tools/call", {
+    name: "call_device_tool",
+    arguments: { device: deviceId, tool: "answer", arguments: foreignArgs, request_id: foreignKey },
+  });
+  assert.equal(duetForeign.isError, true, "the duet MCP agent must be refused");
+  assert.equal(errorCodeOf(duetForeign), "forbidden");
+  const intruderOutcome = await answerCall(intruder, foreignArgs, foreignKey);
+  assert.equal(intruderOutcome.ok, false, "the intruder device must be refused");
+  assert.equal(intruderOutcome.error?.code, "forbidden");
+  assert.equal(sendsFor(8).length, 0, "a refused caller must send nothing");
+  assert.equal((await authCall("/_test/records")).length, recordsBaseline, "a refused caller must create no Agent Auth record");
+  pass("answer foreign callers", "the duet MCP agent and an intruder device declaring briefing got forbidden, nothing was sent or recorded in Agent Auth");
+
+  // 9. A direct send, then the same request_id again.
+  const key8 = newKey();
+  const args8 = directArgs(8, "e8");
+  const first8 = await answerCall(briefing, args8, key8);
+  assert.equal(first8.ok, true, `answer 8: ${first8.error?.message}`);
+  assert.notEqual(first8.result?.isError, true, `answer 8: ${first8.result?.content?.[0]?.text}`);
+  assert.ok(["sending", "completed"].includes(first8.structured?.status), `answer 8 status: ${first8.structured?.status}`);
+  const settled8 = await pollAnswer(briefing, args8, key8);
+  const result8 = settled8.structured.results.find((entry) => entry.item === 8);
+  assert.equal(result8?.outcome, "sent");
+  assert.ok(result8.message_id, "a sent result carries message_id");
+  const sends8 = sendsFor(8);
+  assert.equal(sends8.length, 1, "one send for item 8");
+  assert.equal(sends8[0].item, 8);
+  assert.equal(sends8[0].type, "question");
+  assert.equal(lastLine(sends8[0].body), directLastLine);
+  assert.ok(sends8[0].body.includes("The owner answered the question of event e8 on item #8:"));
+  assert.equal((await authCall("/_test/records")).length, recordsBaseline, "a direct send creates no Agent Auth record");
+  const repeat8 = await answerCall(briefing, args8, key8);
+  assert.equal(repeat8.ok, true, `repeat answer 8: ${repeat8.error?.message}`);
+  assert.notEqual(repeat8.result?.isError, true);
+  assert.deepEqual(repeat8.structured, settled8.structured, "a repeat returns the same results");
+  assert.equal(sendsFor(8).length, 1, "a repeat sends nothing");
+  assert.equal((await authCall("/_test/records")).length, recordsBaseline, "a repeat creates no Agent Auth record");
+  pass("answer direct send", "item 8 sent once with --item, send type question and the briefing last line; the same request_id returned the same result and sent nothing, with no Agent Auth record");
+
+  // 10. A batch with one changed event: one stale card, one sent card.
+  const item9 = orcaState.items[BOT.name].find((entry) => entry.number === 9);
+  item9.lastEventId = "e99";
+  item9.question.eventId = "e99";
+  writeOrca();
+  const key10 = newKey();
+  const args9 = {
+    decisions: [
+      { bot: BOT.id, item: 9, question_event: "e9", answers: [{ ask: 0, choices: ["Alpha"] }] },
+      { bot: BOT.id, item: 10, question_event: "e10", answers: [{ ask: 0, choices: ["Beta"] }] },
+    ],
+  };
+  const first9 = await answerCall(briefing, args9, key10);
+  assert.equal(first9.ok, true, `answer 9/10: ${first9.error?.message}`);
+  assert.notEqual(first9.result?.isError, true, `answer 9/10: ${first9.result?.content?.[0]?.text}`);
+  const settled9 = await pollAnswer(briefing, args9, key10);
+  const outcome9 = Object.fromEntries(settled9.structured.results.map((entry) => [entry.item, entry.outcome]));
+  assert.deepEqual(outcome9, { 9: "stale", 10: "sent" });
+  assert.equal(sendsFor(9).length, 0, "the changed event sends nothing");
+  assert.equal(sendsFor(10).length, 1, "the good card sends once");
+  assert.equal(lastLine(sendsFor(10)[0].body), directLastLine);
+  assert.equal(sendsFor(10)[0].type, "question");
+  assert.equal(sendsFor(9).length, 0);
+  assert.equal((await authCall("/_test/records")).length, recordsBaseline, "a stale/sent batch creates no Agent Auth record");
+  pass("answer changed event", "one batch with item 9's event changed and item 10 good gave one stale result and one sent; only item 10 was sent, with no Agent Auth record");
+
+  // 10b. Orca unreadable on a first call: not_sent and no record; the same key sends once later.
+  const key14 = newKey();
+  setMode({ reads: "fail" });
+  const unread14 = await answerCall(briefing, directArgs(14, "e14"), key14);
+  setMode({ reads: "ok" });
+  assert.equal(unread14.ok, true, `answer 14: ${unread14.error?.message}`);
+  assert.equal(unread14.result?.isError, true, "an unreadable Orca must refuse the call");
+  assert.equal(unread14.result?.structuredContent?.error?.code, "not_sent");
+  assert.equal(sendsFor(14).length, 0, "nothing sent while Orca could not be read");
+  const settled14 = await pollAnswer(briefing, directArgs(14, "e14"), key14);
+  assert.equal(settled14.structured.results.find((entry) => entry.item === 14)?.outcome, "sent");
+  assert.equal(sendsFor(14).length, 1, "the same key sent once after Orca came back");
+  pass("answer Orca unreadable", "a first call that could not read Orca answered not_sent with nothing sent and no record; the same key then sent item 14 once");
+
+  // 11. Held in both orders against decide.
+  const pending11 = await decide(11);
+  const recordsWithPending11 = (await authCall("/_test/records")).length;
+  assert.equal(recordsWithPending11, recordsBaseline + 1, "the pending decide created one approval");
+  const key11 = newKey();
+  const args11 = directArgs(11, "e11");
+  const held11 = await answerCall(briefing, args11, key11);
+  assert.equal(held11.ok, true, `answer 11: ${held11.error?.message}`);
+  assert.equal(held11.structured?.status, "completed");
+  assert.equal(held11.structured?.results?.length, 1);
+  assert.equal(held11.structured.results[0].item, 11);
+  assert.equal(held11.structured.results[0].outcome, "failed");
+  assert.ok(held11.structured.results[0].error?.includes("already has a decision waiting or sent"));
+  assert.equal(sendsFor(11).length, 0, "a held card sends nothing");
+  assert.equal((await authCall("/_test/records")).length, recordsWithPending11, "a held direct card creates no Agent Auth record");
+
+  const key12 = newKey();
+  const args12 = directArgs(12, "e12");
+  const first12 = await answerCall(briefing, args12, key12);
+  assert.equal(first12.ok, true, `answer 12: ${first12.error?.message}`);
+  const settled12 = await pollAnswer(briefing, args12, key12);
+  assert.equal(settled12.structured.results.find((entry) => entry.item === 12)?.outcome, "sent");
+  assert.equal(sendsFor(12).length, 1, "one send for item 12");
+  const refused12 = await briefing.call(deviceId, "decide", { decisions: [{ bot: BOT.id, item: 12, question_event: "e12", answers: [{ ask: 0, choices: ["Beta"] }] }] });
+  assert.equal(refused12.ok, true);
+  assert.equal(refused12.result?.isError, true, "decide on a direct record must be refused");
+  assert.equal(refused12.result?.structuredContent?.error?.code, "already_decided");
+  assert.equal(refused12.result?.structuredContent?.error?.approval_id, `direct-${key12}`);
+  assert.equal(sendsFor(12).length, 1, "the refused decide sends nothing");
+  assert.equal((await authCall("/_test/records")).length, recordsWithPending11, "the refused decide creates no Agent Auth record");
+  pass("answer held cards", `decide pending on 11 made the direct card fail with no send; a direct send on 12 made decide refused already_decided naming direct-${key12}; no Agent Auth record was added`);
+
+  // 12. Killed mid-send, then restarted: one delivery, one retry key.
+  setMode({ send: "slow", slowMs: 8000 });
+  const key13 = newKey();
+  const args13 = directArgs(13, "e13");
+  const first13 = await answerCall(briefing, args13, key13);
+  assert.equal(first13.ok, true, `answer 13: ${first13.error?.message}`);
+  assert.notEqual(first13.result?.isError, true);
+  await waitFor("the direct send to start", () => sendsFor(13).length === 1, 30_000);
+  const retry13 = sendsFor(13)[0].retry;
+  assert.ok(retry13, "the direct send carries a --retry-request key");
+  stop(relayd);
+  setMode({ send: "ok" });
+  relayd = startDaemon();
+  const settled13 = await waitFor("answer 13 to complete after restart", async () => {
+    const outcome = await answerCall(briefing, args13, key13);
+    return outcome.ok && outcome.structured?.status === "completed" ? outcome : null;
+  }, 90_000);
+  const sends13 = sendsFor(13);
+  assert.equal(sends13.length, 1, "one delivery for item 13 after restart");
+  const retries13 = new Set(sends13.map((entry) => entry.retry));
+  assert.equal(retries13.size, 1, "one retry key for item 13");
+  const attempts13 = readJson("attempts.json").filter((entry) => entry.retry === retry13);
+  assert.ok(attempts13.length >= 2, `the resumed send tried again (${attempts13.length} attempts)`);
+  assert.equal(settled13.structured.results.find((entry) => entry.item === 13)?.outcome, "sent");
+  assert.equal(settled13.structured.results.find((entry) => entry.item === 13)?.message_id, sends13[0].messageId);
+  assert.equal(lastLine(sends13[0].body), directLastLine);
+  assert.equal((await authCall("/_test/records")).length, recordsWithPending11, "the restarted direct send creates no Agent Auth record");
+  pass("answer restart while sending", `relayd killed mid-send and restarted completed item 13 with one delivery and one retry key (${attempts13.length} attempts)`);
+
+  briefing.close();
+  intruder.close();
+
+  // ------------------------------------------- agent-briefing send chain
+
+  if (options.briefing) {
+    for (const entry of orcaState.items[BOT.name]) {
+      if (entry.status === "needs_you") entry.status = "done";
+    }
+    const chainItems = [20, 21];
+    for (const number of chainItems) {
+      orcaState.items[BOT.name].push({
+        uid: randomUUID(), number, title: `Chain case ${number}`, status: "needs_you", version: 1, lastEventId: `e${number}`,
+        description: "", createdAt: now, updatedAt: now, lastActivityAt: now,
+        question: { eventId: `e${number}`, gist: `Pick for chain ${number}`, text: `Pick for chain ${number}.`, decisions: [{ question: "Which one?", replies: [{ label: "Alpha", recommended: true }, { label: "Beta", recommended: false }] }] },
+      });
+    }
+    writeOrca();
+    const recordsBeforeSpec = await authCall("/_test/records");
+    const beforeIDs = new Set(recordsBeforeSpec.map((entry) => entry.id));
+    const briefingDir = resolve(options.briefing);
+    const specEnv = {
+      ...env,
+      RELAY_URL: remote.replace(/^http:/, "ws:"),
+      RELAY_CLIENT_ID: runID,
+      RELAY_CLIENT_SECRET: secret,
+      ORCA_DEVICE_ID: deviceId,
+      CHAIN_BOT: BOT.id,
+      CHAIN_ITEMS: JSON.stringify(chainItems),
+      FAKE_ORCA_DIR: orcaDir,
+    };
+    try {
+      execFileSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run", "--config", "test/e2e/vitest.config.ts", "test/e2e/send-chain.spec.ts"], {
+        cwd: briefingDir, env: specEnv, stdio: "inherit", timeout: 300_000,
+      });
+    } catch (error) {
+      throw new Error(`agent-briefing send-chain spec failed: ${error.message}`);
+    }
+    const chainSends = readJson("sends.json").filter((entry) => chainItems.includes(entry.item));
+    const sentChain = chainItems.filter((number) => chainSends.some((entry) => entry.item === number));
+    assert.ok(sentChain.length > 0, "the send-chain spec sent no chain item");
+    for (const number of sentChain) {
+      const entries = chainSends.filter((entry) => entry.item === number);
+      assert.equal(entries.length, 1, `exactly one send for chain item ${number}`);
+      const [entry] = entries;
+      assert.equal(entry.item, number);
+      assert.equal(entry.type, "question");
+      assert.equal(lastLine(entry.body), directLastLine);
+    }
+    const recordsAfterSpec = await authCall("/_test/records");
+    const newRecords = recordsAfterSpec.filter((entry) => !beforeIDs.has(entry.id));
+    assert.ok(newRecords.length <= 1, `the chain spec created ${newRecords.length} Agent Auth records, want at most the model-path approval`);
+    for (const record of newRecords) {
+      assert.equal(record.result, undefined, "no model-path approval in the chain spec was completed or sent");
+    }
+    pass("agent-briefing send chain", `${sentChain.length} chain item(s) sent once each with --item, send type question and the briefing last line; ${newRecords.length} pending Agent Auth record(s), none for the sent items`);
+
+  }
 
   console.log(`ALL ${results.length} PASSED`);
 } catch (error) {

@@ -349,3 +349,39 @@ func TestUnprefixedAgentAuthVariablesAreNotRead(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefingCallerSetting(t *testing.T) {
+	base := map[string]string{
+		EnvURL: "wss://relay.example.com/device/ws", EnvClientID: "id", EnvClientSecret: "secret", EnvStateDir: "/tmp/relay-state",
+	}
+	with := func(extra map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range base {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	cfg, err := Load(Flags{}, env(base))
+	if err != nil || cfg.BriefingCaller != "" {
+		t.Fatalf("briefing caller defaults to empty: %q %v", cfg.BriefingCaller, err)
+	}
+	cfg, err = Load(Flags{}, env(with(map[string]string{EnvBriefingCaller: "ws:stub:agent-briefing/briefing"})))
+	if err != nil || cfg.BriefingCaller != "ws:stub:agent-briefing/briefing" {
+		t.Fatalf("from environment = %q %v", cfg.BriefingCaller, err)
+	}
+	cfg, err = Load(Flags{BriefingCaller: "ws:other:agent-briefing/briefing"}, env(with(map[string]string{EnvBriefingCaller: "ws:stub:agent-briefing/briefing"})))
+	if err != nil || cfg.BriefingCaller != "ws:other:agent-briefing/briefing" {
+		t.Fatalf("flag must win = %q %v", cfg.BriefingCaller, err)
+	}
+	for _, bad := range []string{" ", "\t", "ws:stub", "ws:stub/", "/briefing", "a/b/c", "ws:stub /briefing", "ws:stub/briefing ", "ws:stub\t/briefing"} {
+		if _, err := Load(Flags{}, env(with(map[string]string{EnvBriefingCaller: bad}))); err == nil || !strings.Contains(err.Error(), EnvBriefingCaller) {
+			t.Errorf("environment %q: err = %v, want an error naming %s", bad, err, EnvBriefingCaller)
+		}
+		if _, err := Load(Flags{BriefingCaller: bad}, env(base)); err == nil || !strings.Contains(err.Error(), EnvBriefingCaller) {
+			t.Errorf("flag %q: err = %v, want an error naming %s", bad, err, EnvBriefingCaller)
+		}
+	}
+}

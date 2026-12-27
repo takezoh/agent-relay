@@ -124,6 +124,13 @@ type Result struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// DirectStatus is a direct answer's answer to the caller: the record's
+// status (sending or completed) and the results recorded so far.
+type DirectStatus struct {
+	Status  Status   `json:"status"`
+	Results []Result `json:"results"`
+}
+
 // Approval is one decide commit and what became of it. Times are Unix ms.
 type Approval struct {
 	ID        string `json:"approval_id"`
@@ -168,6 +175,8 @@ type Service struct {
 	approvals map[string]*Approval
 	requests  map[string]requestRef
 	running   map[string]bool
+	// claimed holds the request ids of direct first calls in progress.
+	claimed map[string]bool
 	ctx       context.Context
 	wg        sync.WaitGroup
 }
@@ -184,8 +193,17 @@ func (e *AlreadyDecided) Error() string {
 }
 
 // ErrInFlight is a retried first call that arrived while the first was still
-// creating its approval.
-var ErrInFlight = errors.New("the first call with this request_id is still creating its approval; retry")
+// creating its approval or its direct record.
+var ErrInFlight = errors.New("the first call with this request_id is still in progress; retry")
+
+// ErrDirectMismatch refuses a repeat of a direct send with other decisions.
+var ErrDirectMismatch = errors.New("this send key already sent other answers; read the screen again")
+
+// TooLargeError is a direct send whose canonical input is over the limit.
+type TooLargeError struct{ Err error }
+
+func (e *TooLargeError) Error() string { return e.Err.Error() }
+func (e *TooLargeError) Unwrap() error { return e.Err }
 
 // New loads the state file. A state file that cannot be read is an error, not
 // an empty state: forgetting it could let a question be decided twice.
@@ -211,7 +229,7 @@ func New(opts Options) (*Service, error) {
 	if opts.Log == nil {
 		opts.Log = func(string, ...any) {}
 	}
-	s := &Service{opts: opts, approvals: map[string]*Approval{}, requests: map[string]requestRef{}, running: map[string]bool{}}
+	s := &Service{opts: opts, approvals: map[string]*Approval{}, requests: map[string]requestRef{}, running: map[string]bool{}, claimed: map[string]bool{}}
 	raw, err := os.ReadFile(opts.Path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -223,6 +241,8 @@ func New(opts Options) (*Service, error) {
 			return nil, fmt.Errorf("decisions: %s is not readable: %w", opts.Path, err)
 		}
 		for _, a := range file.Approvals {
+			// Direct records keep their batch in Input in the same canonical
+			// form (Operation.Tool is AnswerOperation), so they load as-is.
 			input, err := tools.ParseInput(a.Input)
 			if err != nil {
 				return nil, fmt.Errorf("decisions: approval %s in %s: %w", a.ID, opts.Path, err)
@@ -355,6 +375,138 @@ func (s *Service) Submit(ctx context.Context, caller, requestID string, decision
 	s.mu.Unlock()
 	s.start(a.ID)
 	return sub, nil
+}
+
+// Direct record ids cannot collide with an Agent Auth request id.
+func directID(requestID string) string { return "direct-" + requestID }
+
+// StartDirect begins a direct call. When request_id already has a record,
+// it returns that record's status (found): a repeat, which never re-validates
+// against Orca, sends, or changes the record; the request's cards must match
+// it. Otherwise it claims request_id for this call until release is called, so
+// no other call can create its record meanwhile, and a call that fails before
+// SubmitDirect has sent nothing under that request_id. A second first call
+// while the claim is held gets ErrInFlight.
+func (s *Service) StartDirect(requestID string, request []tools.DecisionArg) (status DirectStatus, found bool, release func(), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a, ok := s.approvals[directID(requestID)]; ok {
+		st, err := repeatDirectLocked(a, request)
+		return st, true, nil, err
+	}
+	if s.claimed[requestID] {
+		return DirectStatus{}, false, nil, ErrInFlight
+	}
+	s.claimed[requestID] = true
+	return DirectStatus{}, false, func() {
+		s.mu.Lock()
+		delete(s.claimed, requestID)
+		s.mu.Unlock()
+	}, nil
+}
+
+// SubmitDirect creates the direct record of request_id and starts its send.
+// The caller holds request_id's claim from StartDirect. checked are the
+// live-checked cards; stale are the per-card stale results found before the
+// lock. Under the lock it turns cards held by another record into failed
+// results, persists the new record before sending, and returns the pre-filled
+// results as the sending status. With nothing sendable it creates no record
+// and returns completed.
+func (s *Service) SubmitDirect(caller, requestID string, checked []tools.Decision, stale []Result) (DirectStatus, error) {
+	id := directID(requestID)
+	s.mu.Lock()
+	results := make([]Result, 0, len(stale)+len(checked))
+	for _, r := range stale {
+		results = append(results, Result{Bot: r.Bot, Item: r.Item, Outcome: r.Outcome, Error: r.Error})
+	}
+	batch := make([]tools.Decision, 0, len(checked))
+	for _, d := range checked {
+		if holder := s.holderLocked(d.Key()); holder != nil {
+			message := (&AlreadyDecided{ApprovalID: holder.ID, Item: d.Item, BotName: d.BotName}).Error()
+			results = append(results, Result{Bot: d.Bot, Item: d.Item, Outcome: OutcomeFailed, Error: message})
+			continue
+		}
+		batch = append(batch, d)
+	}
+	if len(batch) == 0 {
+		s.mu.Unlock()
+		return DirectStatus{Status: Completed, Results: results}, nil
+	}
+	input, err := tools.CanonicalInput(tools.DecideInput{Caller: caller, Decisions: batch})
+	if err != nil {
+		s.mu.Unlock()
+		return DirectStatus{}, &TooLargeError{Err: err}
+	}
+	now := s.opts.Now()
+	a := &Approval{
+		ID: id, CreatedAt: now.UnixMilli(), ExpiresAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
+		Caller: caller, Input: input, Status: Sending,
+		Operation: &approval.Operation{Tool: tools.AnswerOperation, Input: input},
+		Results:   results, Reported: true, decisions: batch,
+	}
+	s.approvals[id] = a
+	if err := s.persistLocked(); err != nil {
+		delete(s.approvals, id)
+		s.mu.Unlock()
+		return DirectStatus{}, err
+	}
+	out := DirectStatus{Status: Sending, Results: append([]Result{}, results...)}
+	s.mu.Unlock()
+	s.start(id)
+	return out, nil
+}
+
+func repeatDirectLocked(a *Approval, request []tools.DecisionArg) (DirectStatus, error) {
+	if !sameDirectRequest(a, request) {
+		return DirectStatus{}, ErrDirectMismatch
+	}
+	status := Sending
+	if a.Status == Completed {
+		status = Completed
+	}
+	return DirectStatus{Status: status, Results: append([]Result{}, a.Results...)}, nil
+}
+
+type directCard struct {
+	event string
+	exact bool
+}
+
+func directCardKey(bot string, item int) string {
+	return fmt.Sprintf("%s/%d", strings.ToLower(bot), item)
+}
+
+// sameDirectRequest compares the request's (bot, item, question_event) set
+// with the record's: batch decisions keep their exact event, and pre-filled
+// stale/failed results (which store no event) match by bot and item.
+func sameDirectRequest(a *Approval, request []tools.DecisionArg) bool {
+	cards := make(map[string]directCard, len(a.decisions)+len(a.Results))
+	for _, d := range a.decisions {
+		cards[directCardKey(d.Bot, d.Item)] = directCard{event: d.QuestionEvent, exact: true}
+	}
+	for _, r := range a.Results {
+		key := directCardKey(r.Bot, r.Item)
+		if _, ok := cards[key]; ok {
+			continue
+		}
+		cards[key] = directCard{}
+	}
+	if len(cards) != len(request) {
+		return false
+	}
+	seen := make(map[string]bool, len(request))
+	for _, d := range request {
+		key := directCardKey(d.Bot, d.Item)
+		card, ok := cards[key]
+		if !ok || seen[key] {
+			return false
+		}
+		if card.exact && d.QuestionEvent != card.event {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
 }
 
 func (s *Service) forgetLocked(id, key string) {
@@ -618,6 +770,7 @@ func (s *Service) send(ctx context.Context, id string) {
 		return
 	}
 	opInput := a.Operation.Input
+	fromBriefing := a.Operation.Tool == tools.AnswerOperation
 	done := map[string]bool{}
 	for _, r := range a.Results {
 		done[fmt.Sprintf("%s/%d", strings.ToLower(r.Bot), r.Item)] = true
@@ -660,7 +813,7 @@ func (s *Service) send(ctx context.Context, id string) {
 				ready = append(ready, d)
 			}
 		}
-		s.sendAll(ctx, id, ready, live)
+		s.sendAll(ctx, id, ready, live, fromBriefing)
 		if ctx.Err() != nil {
 			return
 		}
@@ -686,7 +839,7 @@ func (s *Service) send(ctx context.Context, id string) {
 }
 
 // sendAll sends decisions two at a time and records each outcome.
-func (s *Service) sendAll(ctx context.Context, id string, decisions []tools.Decision, live map[string]liveBot) {
+func (s *Service) sendAll(ctx context.Context, id string, decisions []tools.Decision, live map[string]liveBot, fromBriefing bool) {
 	sem := make(chan struct{}, sendConcurrency)
 	var wg sync.WaitGroup
 	for _, d := range decisions {
@@ -695,7 +848,7 @@ func (s *Service) sendAll(ctx context.Context, id string, decisions []tools.Deci
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			result := s.sendOne(ctx, id, d, live[d.Bot])
+			result := s.sendOne(ctx, id, d, live[d.Bot], fromBriefing)
 			if ctx.Err() != nil && result.Outcome != OutcomeSent {
 				// Stopped mid-send: record nothing, so the resumed executor
 				// sends again with the same retry key.
@@ -738,7 +891,7 @@ func (s *Service) liveItems(ctx context.Context, decisions []tools.Decision) map
 	return out
 }
 
-func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live liveBot) Result {
+func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live liveBot, fromBriefing bool) Result {
 	result := Result{Bot: d.Bot, Item: d.Item}
 	// A send started by an earlier run may have reached the bot. Whatever
 	// stops this run from confirming it is then unknown, not failed or stale.
@@ -760,7 +913,7 @@ func (s *Service) sendOne(ctx context.Context, id string, d tools.Decision, live
 	if s.sentByAnother(d, id) {
 		return unconfirmed(OutcomeStale, "")
 	}
-	subject, body := tools.DecisionMessage(id, d)
+	subject, body := tools.DecisionMessage(id, d, fromBriefing)
 	req := orca.SendRequest{
 		BotUUID: d.Bot, Subject: subject, Body: body, Item: d.Item,
 		IdempotencyKey: fmt.Sprintf("%s/%s/%s/%d", tools.DecideOperation, id, d.Bot, d.Item),

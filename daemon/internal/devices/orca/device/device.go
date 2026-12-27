@@ -27,6 +27,9 @@ type Options struct {
 	// Decisions enables decide (with Items) when the daemon can reach Agent
 	// Auth.
 	Decisions *decisions.Service
+	// BriefingCaller is the exact Agent address allowed to call answer. Empty
+	// leaves answer undeclared.
+	BriefingCaller string
 	// Device labels sent in hello.
 	DeviceName    string
 	Platform      string
@@ -72,7 +75,7 @@ func (d *Device) Hello(ctx context.Context) (contract.Hello, error) {
 	declared := d.rememberDeclared(ctx, snap.Bots)
 	var definitions []json.RawMessage
 	if d.opts.Items != nil {
-		definitions = tools.Definitions(d.opts.Decisions != nil)
+		definitions = tools.Definitions(d.opts.Decisions != nil, d.opts.BriefingCaller != "")
 	}
 	return contract.NewHello(contract.Device{
 		Name:     d.opts.DeviceName,
