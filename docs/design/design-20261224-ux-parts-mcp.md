@@ -15,12 +15,14 @@ that bot's Orca item, because Weave's Item store has no collaborations (F19,
 §5.4). Claude Projects are out of scope: a Project chat draws no view (F24),
 and the tools' text there is for reading only (D2). On 2026-12-26 the owner
 approved the conversation-first screen for 「いまどうなっている？」 (§5.7) and
-renamed the server Agent Briefing
-(§1.1). Agent Briefing runs as its own Worker, deployed from its main through
-#15, that screen included; the Worker under the former name, its domain and its
-Access applications are deleted. The owner answers only on Agent Briefing's
-screen, and 送る sends the answers at once, with no approval step (D1). What is
-still open is listed in §6.8.
+renamed the server Agent Briefing (§1.1). Agent Briefing runs as its own
+Worker, deployed from its main through #15, that screen included; the Worker
+under the former name, its domain and its Access applications are deleted. In
+this design the owner answers only on Agent Briefing's screen, and 送る sends
+the answers at once, with no approval step (D1). That path ships with
+agent-relay #21 and agent-briefing #18, and it is in production once the owner
+has deployed both, Agent Briefing first and then relayd (§6.8). What is still
+open is listed in §6.8.
 
 Scope, in the order the request lists it: (a) the tools the relay's Orca device
 adds, (b) the ViewSpec schemas of four generic UX parts and the AppBridge they
