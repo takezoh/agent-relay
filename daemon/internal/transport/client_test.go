@@ -63,7 +63,7 @@ func refreshFrameInbound() contract.Inbound {
 }
 
 func testHello() contract.Hello {
-	return contract.NewHello(contract.Device{Name: "test-device", Platform: "linux", Version: "test"}, []contract.Agent{{AgentID: "b-1", Name: "Developer"}}, "2026-12-06T11:59:58Z")
+	return contract.NewHello(contract.Device{Name: "test-device", Platform: "linux", Version: "test"}, []contract.Agent{{AgentID: "b-1", Name: "Developer"}}, "2026-12-06T11:59:58Z", nil)
 }
 
 func readFrame(t *testing.T, conn *websocket.Conn) (map[string]any, error) {

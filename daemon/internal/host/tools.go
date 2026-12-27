@@ -36,9 +36,8 @@ func CallWait(op string, args json.RawMessage, usual time.Duration) time.Duratio
 	return timeout + toolCallMargin
 }
 
-// ToolCallAnswer answers a tool_call. The daemon declares no tools, so the
-// router does not send one; if it does (right after a declaration changed),
-// the answer is unknown_tool.
+// ToolCallAnswer answers a tool_call for a tool the device does not declare
+// (the router can send one right after a declaration changed): unknown_tool.
 func ToolCallAnswer(frame contract.Inbound) contract.ToolResult {
 	return contract.NewToolResultError(frame.CallID, "unknown_tool", fmt.Sprintf("This device declares no tool named %s.", frame.Tool))
 }
