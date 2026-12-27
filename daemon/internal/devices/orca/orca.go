@@ -31,7 +31,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -347,9 +346,6 @@ type SendRequest struct {
 	// keys the send by it, so a repeat replays the first outcome instead of
 	// delivering again. Empty sends without one.
 	IdempotencyKey string
-	// Item, when set, lands the mail in the chat that owns that item of the
-	// bot (`--item <n>`) instead of its Home Chat.
-	Item int
 }
 
 // SendResult is the receipt of an accepted send.
@@ -382,13 +378,8 @@ type OrcaCliAdapter struct {
 	// says, otherwise from a one-time retry hinted by the send error.
 	OrcaOn string
 	// DirectOnly says the bots this adapter sends to are held by the Orca it runs
-	// against. The adapter then adds no `--on` or `--environment` for a bot up
-	// front and never looks up a server: the fleet has already chosen the
-	// executor that holds the bot directly. Two exceptions follow Orca's own
-	// answer: a send Orca refuses as `on_required` naming a server is retried
-	// once with it (SendDetailed), and a worker of such a bot that runs on a
-	// paired server is read there, since this Orca holds only its summary
-	// (WorkerShow).
+	// against. The adapter then never adds `--on` and never looks up a server:
+	// the fleet has already chosen the executor that holds the bot directly.
 	DirectOnly bool
 	// SanitizeEnvironment detaches CLI calls from the inherited Orca session.
 	SanitizeEnvironment bool
@@ -686,11 +677,7 @@ func (c *OrcaCliAdapter) sendArgs(req SendRequest, on string) ([]string, error) 
 		"--body-file", "-",
 		"--json",
 	}
-	// No --chat: the mail lands in the bot's Home Chat, or with --item in the
-	// chat that owns the item.
-	if req.Item > 0 {
-		args = append(args, "--item", strconv.Itoa(req.Item))
-	}
+	// No --chat: the mail lands in the bot's Home Chat.
 	if from := strings.TrimSpace(c.From); from != "" {
 		args = append(args, "--from", from)
 	}

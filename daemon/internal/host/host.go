@@ -27,9 +27,8 @@ type Device interface {
 	// OnCaller gives the device the router caller and starts its background
 	// work (delivery passes, attachment cleanup).
 	OnCaller(ctx context.Context, caller *Caller)
-	// ToolCall answers a tool_call from the router. It may block; the host
-	// calls it off the read loop with a context bounded by the call's deadline.
-	ToolCall(ctx context.Context, frame contract.Inbound) contract.ToolResult
+	// ToolCall answers a tool_call from the router.
+	ToolCall(frame contract.Inbound) contract.ToolResult
 }
 
 // Options is everything the loop needs.
@@ -88,7 +87,6 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 	l.caller = NewCaller(client.Send, opts.CallTimeout)
-	l.tools = newToolRunner(client.Send, opts.Log)
 	opts.Device.OnCaller(ctx, l.caller)
 	if opts.OnCaller != nil {
 		opts.OnCaller(l.caller)
@@ -104,12 +102,10 @@ type loop struct {
 	opts   Options
 	logf   func(string, ...any)
 	caller *Caller
-	tools  *toolRunner
 }
 
 func (l *loop) hello(ctx context.Context) (contract.Hello, error) {
 	l.caller.FailAll()
-	l.tools.newConnection(ctx)
 	return l.opts.Device.Hello(ctx)
 }
 
@@ -129,8 +125,7 @@ func (l *loop) onFrame(ctx context.Context, frame contract.Inbound) (any, error)
 	case contract.TypeAgentsRefresh:
 		return l.opts.Device.Refresh(ctx), nil
 	case contract.TypeToolCall:
-		l.tools.start(l.opts.Device, frame)
-		return nil, nil
+		return l.opts.Device.ToolCall(frame), nil
 	case contract.TypeWelcome:
 		l.logf("welcome: device %s, %d agent(s) declared", frame.DeviceID, frame.Agents)
 		return nil, nil

@@ -17,7 +17,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-	"unicode"
 )
 
 // HostHeader is the WebSocket handshake header that carries HostName. The Worker
@@ -62,16 +61,6 @@ const (
 	EnvToolName     = "AGENT_RELAY_MCP_TOOL_NAME"
 	EnvSendType     = "AGENT_RELAY_SEND_TYPE"
 	EnvOrcaTargets  = "AGENT_RELAY_ORCA_TARGETS"
-	// Agent Auth (decide). The daemon calls it with its own Service Token. The
-	// names carry the daemon's prefix: Agent Auth's own scripts read
-	// AGENT_AUTH_ORIGIN, and a value set for them must not turn decide on or
-	// stop the daemon from starting.
-	EnvAgentAuthOrigin   = "AGENT_RELAY_AGENT_AUTH_ORIGIN"
-	EnvAgentAuthApprover = "AGENT_RELAY_AGENT_AUTH_APPROVER"
-	// EnvBriefingCaller is the exact Agent address allowed to call answer.
-	// Empty leaves answer undeclared; when set it must be <device>/<agent>
-	// with no whitespace.
-	EnvBriefingCaller = "AGENT_RELAY_BRIEFING_CALLER"
 )
 
 // Secret is a string that is never rendered by String, GoString or JSON.
@@ -158,14 +147,6 @@ type Config struct {
 	// OrcaTargetsPath is the JSON file naming the executors (see targets.go).
 	// Empty means the single local Orca, as before.
 	OrcaTargetsPath string
-	// AgentAuthOrigin is Agent Auth's exact origin; with AgentAuthApprover it
-	// enables decide. Both empty leaves decide undeclared.
-	AgentAuthOrigin string
-	// AgentAuthApprover is the owner's Access subject, the human who approves.
-	AgentAuthApprover string
-	// BriefingCaller is the exact Agent address of Agent Briefing allowed to
-	// call answer. Empty leaves answer undeclared.
-	BriefingCaller string
 
 	Heartbeat     time.Duration
 	SnapshotTTL   time.Duration
@@ -178,27 +159,24 @@ type Config struct {
 // Flags are the command-line overrides; zero values fall through to the
 // environment and then to the defaults.
 type Flags struct {
-	URL               string
-	DeviceName        string
-	HostName          string
-	TokenFile         string
-	StateDir          string
-	OrcaBin           string
-	OrcaOn            string
-	OrcaFrom          string
-	MCPAddr           string
-	ToolName          string
-	SendType          string
-	OrcaTargets       string
-	AgentAuthOrigin   string
-	AgentAuthApprover string
-	BriefingCaller    string
-	Heartbeat         time.Duration
-	SnapshotTTL       time.Duration
-	SendTimeout       time.Duration
-	OrcaTimeout       time.Duration
-	ReconnectBase     time.Duration
-	ReconnectMax      time.Duration
+	URL           string
+	DeviceName    string
+	HostName      string
+	TokenFile     string
+	StateDir      string
+	OrcaBin       string
+	OrcaOn        string
+	OrcaFrom      string
+	MCPAddr       string
+	ToolName      string
+	SendType      string
+	OrcaTargets   string
+	Heartbeat     time.Duration
+	SnapshotTTL   time.Duration
+	SendTimeout   time.Duration
+	OrcaTimeout   time.Duration
+	ReconnectBase time.Duration
+	ReconnectMax  time.Duration
 }
 
 // Load resolves flags, then environment, then defaults, and validates the
@@ -215,25 +193,22 @@ func Load(flags Flags, getenv func(string) string) (Config, error) {
 	}
 
 	cfg := Config{
-		WorkerURL:         pick(flags.URL, EnvURL),
-		DeviceName:        pick(flags.DeviceName, EnvDeviceName),
-		HostName:          strings.ToLower(pick(flags.HostName, EnvHostName)),
-		OrcaBin:           firstNonEmpty(flags.OrcaBin, getenv(EnvOrcaBin), "orca"),
-		OrcaOn:            pick(flags.OrcaOn, EnvOrcaOn),
-		OrcaFrom:          pick(flags.OrcaFrom, EnvOrcaFrom),
-		MCPAddr:           firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
-		ToolName:          firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
-		SendType:          firstNonEmpty(flags.SendType, getenv(EnvSendType), DefaultSendType),
-		OrcaTargetsPath:   pick(flags.OrcaTargets, EnvOrcaTargets),
-		AgentAuthOrigin:   pick(flags.AgentAuthOrigin, EnvAgentAuthOrigin),
-		AgentAuthApprover: pick(flags.AgentAuthApprover, EnvAgentAuthApprover),
-		BriefingCaller:    briefingCaller(flags.BriefingCaller, getenv(EnvBriefingCaller)),
-		Heartbeat:         firstDuration(flags.Heartbeat, DefaultHeartbeat),
-		SnapshotTTL:       firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
-		SendTimeout:       firstDuration(flags.SendTimeout, DefaultSendTimeout),
-		OrcaTimeout:       firstDuration(flags.OrcaTimeout, DefaultOrcaTimeout),
-		ReconnectBase:     firstDuration(flags.ReconnectBase, DefaultReconnectBase),
-		ReconnectMax:      firstDuration(flags.ReconnectMax, DefaultReconnectMax),
+		WorkerURL:       pick(flags.URL, EnvURL),
+		DeviceName:      pick(flags.DeviceName, EnvDeviceName),
+		HostName:        strings.ToLower(pick(flags.HostName, EnvHostName)),
+		OrcaBin:         firstNonEmpty(flags.OrcaBin, getenv(EnvOrcaBin), "orca"),
+		OrcaOn:          pick(flags.OrcaOn, EnvOrcaOn),
+		OrcaFrom:        pick(flags.OrcaFrom, EnvOrcaFrom),
+		MCPAddr:         firstNonEmpty(flags.MCPAddr, getenv(EnvMCPAddr), DefaultMCPAddr),
+		ToolName:        firstNonEmpty(flags.ToolName, getenv(EnvToolName), DefaultToolName),
+		SendType:        firstNonEmpty(flags.SendType, getenv(EnvSendType), DefaultSendType),
+		OrcaTargetsPath: pick(flags.OrcaTargets, EnvOrcaTargets),
+		Heartbeat:       firstDuration(flags.Heartbeat, DefaultHeartbeat),
+		SnapshotTTL:     firstDuration(flags.SnapshotTTL, DefaultSnapshotTTL),
+		SendTimeout:     firstDuration(flags.SendTimeout, DefaultSendTimeout),
+		OrcaTimeout:     firstDuration(flags.OrcaTimeout, DefaultOrcaTimeout),
+		ReconnectBase:   firstDuration(flags.ReconnectBase, DefaultReconnectBase),
+		ReconnectMax:    firstDuration(flags.ReconnectMax, DefaultReconnectMax),
 	}
 
 	stateDir := pick(flags.StateDir, EnvStateDir)
@@ -398,16 +373,6 @@ func (c Config) Validate() error {
 	if c.StateDir == "" {
 		add("state directory is empty")
 	}
-
-	if (c.AgentAuthOrigin == "") != (c.AgentAuthApprover == "") {
-		add("set %s and %s together (decide needs both), or neither", EnvAgentAuthOrigin, EnvAgentAuthApprover)
-	}
-	if c.AgentAuthOrigin != "" && !exactOrigin(c.AgentAuthOrigin) {
-		add("%s %q must be an exact https:// origin with no path (http:// only for localhost)", EnvAgentAuthOrigin, c.AgentAuthOrigin)
-	}
-	if c.BriefingCaller != "" && !validBriefingCaller(c.BriefingCaller) {
-		add("%s must be an Agent address <device>/<agent> with no whitespace", EnvBriefingCaller)
-	}
 	if strings.TrimSpace(c.OrcaBin) == "" {
 		add("ORCA_BIN is empty")
 	}
@@ -484,42 +449,4 @@ func Redact(value string) string {
 		return ""
 	}
 	return "[redacted]"
-}
-
-// DecideEnabled reports whether decide is configured.
-func (c Config) DecideEnabled() bool { return c.AgentAuthOrigin != "" && c.AgentAuthApprover != "" }
-
-// briefingCaller takes the flag when set, else the environment variable,
-// without trimming: the setting is compared exactly and whitespace is refused.
-func briefingCaller(flagValue, envValue string) string {
-	if flagValue != "" {
-		return flagValue
-	}
-	return envValue
-}
-
-// validBriefingCaller requires exactly one slash with both parts non-empty
-// and no whitespace anywhere.
-func validBriefingCaller(value string) bool {
-	if strings.IndexFunc(value, unicode.IsSpace) >= 0 {
-		return false
-	}
-	device, agent, ok := strings.Cut(value, "/")
-	return ok && device != "" && agent != "" && !strings.Contains(agent, "/")
-}
-
-// exactOrigin accepts scheme://host[:port] with nothing after it: https, or
-// http on a loopback host for a local Agent Auth.
-func exactOrigin(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	switch u.Scheme {
-	case "https":
-		return true
-	case "http":
-		return isLoopbackHost(u.Hostname())
-	}
-	return false
 }

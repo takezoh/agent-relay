@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,9 +87,6 @@ type Orca struct {
 	tools       map[string]string // bot/name -> URL
 	toolAdds    int
 	toolRemoves int
-	items       map[string][]orca.Item   // bot name -> items
-	itemEvents  map[int][]orca.ItemEvent // item number -> events
-	workers     map[string]orca.Worker   // dispatch id -> worker
 }
 
 // NewOrca builds an Orca whose bot lives on server ("" = local).
@@ -175,12 +171,6 @@ func (o *Orca) handle(ctx context.Context, args []string, stdin []byte, env []st
 		return o.toolsRm(args), nil
 	case len(args) >= 3 && args[0] == "bot" && args[1] == "tools" && args[2] == "--bot":
 		return o.toolsList(args[3]), nil
-	case len(args) >= 3 && args[0] == "bot" && args[1] == "item" && args[2] == "list":
-		return o.itemList(args), nil
-	case len(args) >= 3 && args[0] == "bot" && args[1] == "item" && args[2] == "show":
-		return o.itemShow(args), nil
-	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "worker-show":
-		return o.workerShow(args), nil
 	case len(args) >= 2 && args[0] == "orchestration" && args[1] == "send":
 		return o.send(ctx, args, string(stdin), env)
 	}
@@ -446,163 +436,7 @@ func (o *Orca) EnvOf() []string {
 	return append([]string(nil), o.attempts[len(o.attempts)-1].Env...)
 }
 
-// SetItems sets the items `bot item list --bot <name>` returns.
-func (o *Orca) SetItems(botName string, items []orca.Item) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.items == nil {
-		o.items = map[string][]orca.Item{}
-	}
-	o.items[botName] = append([]orca.Item(nil), items...)
-}
-
-// SetItemEvents sets the events `bot item show <n>` returns.
-func (o *Orca) SetItemEvents(number int, events []orca.ItemEvent) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.itemEvents == nil {
-		o.itemEvents = map[int][]orca.ItemEvent{}
-	}
-	o.itemEvents[number] = append([]orca.ItemEvent(nil), events...)
-}
-
-// SetWorker sets the worker `orchestration worker-show --dispatch <id>` returns.
-func (o *Orca) SetWorker(dispatch string, worker orca.Worker) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.workers == nil {
-		o.workers = map[string]orca.Worker{}
-	}
-	o.workers[dispatch] = worker
-}
-
-func flagValue(args []string, name string) string {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == name {
-			return args[i+1]
-		}
-	}
-	return ""
-}
-
-func (o *Orca) itemList(args []string) orca.Result {
-	botName := flagValue(args, "--bot")
-	statusFlag := flagValue(args, "--status")
-	limit := 50
-	if raw := flagValue(args, "--limit"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = n
-		}
-	}
-	o.mu.Lock()
-	items := append([]orca.Item(nil), o.items[botName]...)
-	o.mu.Unlock()
-	if statusFlag != "" {
-		allowed := map[string]bool{}
-		for _, status := range strings.Split(statusFlag, ",") {
-			allowed[strings.ReplaceAll(strings.TrimSpace(status), "-", "_")] = true
-		}
-		filtered := make([]orca.Item, 0, len(items))
-		for _, item := range items {
-			if allowed[item.Status] {
-				filtered = append(filtered, item)
-			}
-		}
-		items = filtered
-	}
-	nextCursor := any(nil)
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-		nextCursor = "cursor:" + strconv.Itoa(limit)
-	}
-	if items == nil {
-		items = []orca.Item{}
-	}
-	return okJSON(map[string]any{"items": items, "nextCursor": nextCursor})
-}
-
-func (o *Orca) itemShow(args []string) orca.Result {
-	number := 0
-	if len(args) >= 4 {
-		number, _ = strconv.Atoi(args[3])
-	}
-	o.mu.Lock()
-	var found *orca.Item
-	for _, list := range o.items {
-		for _, item := range list {
-			if item.Number == number {
-				copy := item
-				found = &copy
-				break
-			}
-		}
-		if found != nil {
-			break
-		}
-	}
-	events := append([]orca.ItemEvent(nil), o.itemEvents[number]...)
-	o.mu.Unlock()
-	if found == nil {
-		return orca.Result{Stdout: errorJSON("not_found", fmt.Sprintf("No item %d", number))}
-	}
-	if after := flagValue(args, "--after"); after != "" {
-		for i, event := range events {
-			if event.ID == after {
-				events = events[i+1:]
-				break
-			}
-		}
-	}
-	if events == nil {
-		events = []orca.ItemEvent{}
-	}
-	return okJSON(map[string]any{"item": found, "events": events})
-}
-
-func (o *Orca) workerShow(args []string) orca.Result {
-	dispatch := flagValue(args, "--dispatch")
-	o.mu.Lock()
-	worker, ok := o.workers[dispatch]
-	o.mu.Unlock()
-	if !ok {
-		return orca.Result{Stdout: errorJSON("not_found", "No worker "+dispatch)}
-	}
-	// A worker set with Server runs on that paired server: this Orca keeps only
-	// its summary, and `--environment <server>` reads the worker there.
-	if worker.Server != "" && flagValue(args, "--environment") != worker.Server {
-		return okJSON(map[string]any{
-			"dispatch":    map[string]any{"id": worker.DispatchID},
-			"worker":      map[string]any{"dispatchId": worker.DispatchID, "state": worker.State, "stage": "server_record"},
-			"projection":  nil,
-			"observation": map[string]any{"status": "unverifiable", "exactWorker": false},
-			"server":      map[string]any{"name": worker.Server, "reachable": true},
-		})
-	}
-	return okJSON(fullWorkerRecord(worker))
-}
-
-// fullWorkerRecord is the `worker-show --json --full` record of a worker, in
-// the nesting Orca uses, with only the fields orca.ParseWorker reads.
-func fullWorkerRecord(worker orca.Worker) map[string]any {
-	observation := map[string]any{"status": worker.Liveness, "exactWorker": true}
-	if worker.Wait.Looked {
-		observation["agentWait"] = nil
-		if worker.Wait.Waiting {
-			observation["agentWait"] = map[string]any{"reason": worker.Wait.Reason, "source": worker.Wait.Source}
-		}
-	}
-	return map[string]any{
-		"dispatch": map[string]any{"id": worker.DispatchID},
-		"worker":   map[string]any{"dispatchId": worker.DispatchID, "state": worker.State, "stage": worker.Stage},
-		"projection": map[string]any{
-			"liveness": map[string]any{"verdict": worker.Liveness},
-			"stage":    map[string]any{"worker": worker.State, "activity": worker.AgentState},
-		},
-		"observation": observation,
-	}
-}
-
-func okJSON(result any) orca.Result {
+func okJSON(result map[string]any) orca.Result {
 	raw, _ := json.Marshal(map[string]any{"ok": true, "result": result})
 	return orca.Result{Stdout: raw}
 }
