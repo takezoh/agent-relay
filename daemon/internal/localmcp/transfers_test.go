@@ -6,6 +6,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/takezoh/agent-relay/daemon/internal/attachmentfile"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -94,6 +95,62 @@ func TestMCPTransferProxyAndRecipientCopy(t *testing.T) {
 		resp.Body.Close()
 		if string(raw) != "data" {
 			t.Fatal("unavailable local copy")
+		}
+	}
+}
+
+// A bot's attachment URLs name the host its tool was registered with, whatever
+// Host its request carries: the sbx proxy hands a VM bot's request on as
+// Host: localhost:<port>, and a host bot cannot point them at another host.
+func TestAttachmentURLsUseTheHostTheBotWasRegisteredWith(t *testing.T) {
+	id := "tr_" + strings.Repeat("b", 32)
+	public := "https://relay.example/cap/transfers/" + id
+	server, tokens, ts := newTestServer(t, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"attachments": []any{map[string]any{"transfer_id": id, "download": map[string]any{
+			"url": public + "/chunks/{index}", "file_url": public, "curl": `curl -fsS -o part "` + public + `/chunks/0"`}}}})
+	})
+	parsed, _ := url.Parse(ts.URL)
+	server.addr = parsed.Host
+	_, port, _ := net.SplitHostPort(parsed.Host)
+	server.URLFor("host.docker.internal", botA)
+	server.URLFor(LoopbackHost, botB)
+	for _, tc := range []struct{ agent, sentHost, want string }{
+		{botA, "localhost:" + port, "http://host.docker.internal:" + port},
+		{botB, parsed.Host, "http://127.0.0.1:" + port},
+		{botB, "host.docker.internal:" + port, "http://127.0.0.1:" + port},
+		{botB, "attacker.example", "http://127.0.0.1:" + port},
+	} {
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+		session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
+			Endpoint:             endpointFor(t, ts, tokens, tc.agent),
+			HTTPClient:           &http.Client{Timeout: 10 * time.Second, Transport: hostRewriter{tc.sentHost}},
+			DisableStandaloneSSE: true,
+			MaxRetries:           -1,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_attachments", Arguments: map[string]any{"message_id": "msg_0123456789ab"}})
+		session.Close()
+		if err != nil || res.IsError {
+			t.Fatalf("list_attachments: %v", err)
+		}
+		var out struct {
+			Attachments []struct {
+				Download struct {
+					URL  string `json:"url"`
+					File string `json:"file_url"`
+					Curl string `json:"curl"`
+				} `json:"download"`
+			} `json:"attachments"`
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil || len(out.Attachments) != 1 {
+			t.Fatalf("result: %v", err)
+		}
+		local := tc.want + "/cap/transfers/" + id
+		got := out.Attachments[0].Download
+		if got.URL != local+"/chunks/{index}" || got.File != local || !strings.Contains(got.Curl, `"`+local+`/chunks/0"`) {
+			t.Errorf("sent Host %q: download = %+v, want origin %s", tc.sentHost, got, tc.want)
 		}
 	}
 }
