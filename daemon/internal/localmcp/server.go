@@ -77,6 +77,7 @@ type Server struct {
 	mu      sync.RWMutex
 	call    CallFunc
 	servers map[string]*mcp.Server // per agent, built on first use
+	hosts   map[string]string      // per agent, the host its endpoint names (URLFor)
 }
 
 // New validates the options and loads the tool definitions.
@@ -108,7 +109,7 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{opts: opts, tools: tools, logf: logf, servers: map[string]*mcp.Server{}}, nil
+	return &Server{opts: opts, tools: tools, logf: logf, servers: map[string]*mcp.Server{}, hosts: map[string]string{}}, nil
 }
 
 // SetCaller installs the router caller. Until it is set (the socket does not
@@ -129,11 +130,15 @@ func (s *Server) Addr() string {
 
 // URLFor is the endpoint one bot registers: its token in the path, and the
 // host its executor reaches this computer by (loopback, or the sandbox name).
+// The server keeps that host for the bot's transfer URLs (transferOrigin).
 func (s *Server) URLFor(host, agentID string) (string, bool) {
 	token, ok := s.opts.Tokens.Token(agentID)
 	if !ok {
 		return "", false
 	}
+	s.mu.Lock()
+	s.hosts[agentID] = host
+	s.mu.Unlock()
 	_, port, err := net.SplitHostPort(s.Addr())
 	if err != nil {
 		port = ""
@@ -197,7 +202,7 @@ func (s *Server) relay(ctx context.Context, agentID, op string, args json.RawMes
 		return errorResult(&contract.CallError{Code: "relay_unavailable", Message: err.Error(), Status: 503})
 	}
 	if op == "begin_transfer" || op == "transfer_status" || op == "list_attachments" {
-		origin, _ := ctx.Value(transferOriginKey{}).(string)
+		origin := s.transferOrigin(agentID)
 		result = localURLs(result, origin)
 		if op == "transfer_status" {
 			result = s.withLocalDownload(result, args, agentID, origin)
@@ -244,7 +249,7 @@ func (s *Server) Handler() http.Handler {
 			unauthorized(w)
 			return
 		}
-		r2 := r.WithContext(context.WithValue(s.transferContext(r), agentKey{}, agentID))
+		r2 := r.WithContext(context.WithValue(r.Context(), agentKey{}, agentID))
 		r2.URL.Path = "/mcp"
 		mcpHandler.ServeHTTP(w, r2)
 	}

@@ -1,7 +1,6 @@
 package localmcp
 
 import (
-	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"net"
@@ -16,8 +15,6 @@ import (
 )
 
 var transferPath = regexp.MustCompile("^/cap/transfers/tr_[a-f0-9]{32}(/chunks/[0-9]+)?$")
-
-type transferOriginKey struct{}
 
 func (s *Server) transferProxy(w http.ResponseWriter, r *http.Request) {
 	if !transferPath.MatchString(r.URL.EscapedPath()) || (r.Method != "GET" && r.Method != "PUT") {
@@ -52,13 +49,20 @@ func (s *Server) transferProxy(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-func (s *Server) transferContext(r *http.Request) context.Context {
-	host, _, _ := net.SplitHostPort(r.Host)
-	if host != "host.docker.internal" {
+// transferOrigin is where this bot reaches the transfer proxy: the host its
+// endpoint was registered with, not the request's Host. The sbx proxy hands a
+// VM bot's request on as Host: localhost:<port>, and a Host the caller chose
+// must not decide where a capability is sent. A bot registered by hand
+// (URLFor never ran for it) gets loopback.
+func (s *Server) transferOrigin(agentID string) string {
+	s.mu.RLock()
+	host, ok := s.hosts[agentID]
+	s.mu.RUnlock()
+	if !ok {
 		host = LoopbackHost
 	}
 	_, port, _ := net.SplitHostPort(s.Addr())
-	return context.WithValue(r.Context(), transferOriginKey{}, "http://"+net.JoinHostPort(host, port))
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 func localURLs(raw json.RawMessage, origin string) json.RawMessage {

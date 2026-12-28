@@ -151,7 +151,11 @@ A bot inside a sandbox VM calls the Local MCP server through
 `host.docker.internal`, or through `relayd mcp-stdio` inside the VM when its
 executor names the VM's relayd (Orca refuses a plain-http URL that is not on
 localhost). The sbx proxy forwards that name to the host's `localhost`, so the
-server stays on `127.0.0.1` and is not exposed to the network.
+server stays on `127.0.0.1` and is not exposed to the network. The proxy hands
+the request on as `Host: localhost:<port>`, so the server does not read the
+Host header: the transfer URLs a bot gets from `list_attachments`,
+`begin_transfer` and `transfer_status` name the host its tool was registered
+with (`host.docker.internal` for a VM's bot, `127.0.0.1` otherwise).
 
 - The sbx network policy must allow the MCP port on the host, for example
   `sbx policy allow network localhost:8765`. The default policy blocks
