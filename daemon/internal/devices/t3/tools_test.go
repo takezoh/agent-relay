@@ -19,6 +19,24 @@ func allowedNames() []string {
 	return names
 }
 
+// The owner's decision: reads, thread operations and workflow runs, nothing
+// else. Changing the allowlist must change this test.
+func TestAllowedIsTheDecidedToolList(t *testing.T) {
+	want := "t3_project_list,t3_project_read,t3_thread_list,t3_thread_read,t3_thread_search,t3_thread_wait," +
+		"t3_thread_launch,t3_thread_send,t3_thread_interrupt,t3_thread_update,t3_thread_organize," +
+		"t3_pending_request,t3_queue,t3_workflow"
+	if got := strings.Join(allowedNames(), ","); got != want {
+		t.Fatalf("Allowed = %s", got)
+	}
+}
+
+func TestDeclareSkipsAToolT3ListsTwice(t *testing.T) {
+	got := Declare([]json.RawMessage{definition("t3_thread_list", 0), definition("t3_thread_list", 1)})
+	if len(got.Tools) != 0 || !strings.Contains(strings.Join(got.Skipped, "\n"), "t3_thread_list: T3 lists it twice") {
+		t.Fatalf("declared %d, skipped %v", len(got.Tools), got.Skipped)
+	}
+}
+
 func TestDeclareKeepsOnlyAllowedToolsInAllowedOrder(t *testing.T) {
 	listed := []json.RawMessage{definition("t3_project_delete", 0), definition("t3_workflow", 0)}
 	for i := len(Allowed) - 1; i >= 0; i-- {

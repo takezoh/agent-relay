@@ -65,10 +65,12 @@ type Declaration struct {
 }
 
 // Declare keeps T3's definitions of the allowed tools, as T3 wrote them, in
-// Allowed order. A tool T3 does not list, one that is too large, and any past
-// the list limits are skipped with a reason.
+// Allowed order. A tool T3 does not list or lists twice (the router would drop
+// both copies too), one that is too large, and any past the list limits are
+// skipped with a reason.
 func Declare(listed []json.RawMessage) Declaration {
 	byName := map[string]json.RawMessage{}
+	twice := map[string]bool{}
 	for _, raw := range listed {
 		var head struct {
 			Name string `json:"name"`
@@ -76,14 +78,21 @@ func Declare(listed []json.RawMessage) Declaration {
 		if json.Unmarshal(raw, &head) != nil || head.Name == "" {
 			continue
 		}
+		if _, seen := byName[head.Name]; seen {
+			twice[head.Name] = true
+		}
 		byName[head.Name] = raw
 	}
 	out := Declaration{Names: map[string]Tool{}}
 	total := 0
 	for _, tool := range Allowed {
 		raw, ok := byName[tool.Name]
-		if !ok {
+		switch {
+		case !ok:
 			out.Skipped = append(out.Skipped, tool.Name+": T3 does not list it")
+			continue
+		case twice[tool.Name]:
+			out.Skipped = append(out.Skipped, tool.Name+": T3 lists it twice")
 			continue
 		}
 		var compact bytes.Buffer

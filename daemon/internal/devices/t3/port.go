@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Port reaches the T3 server's MCP. Direct talks to it over HTTP; Hop runs
@@ -98,6 +99,9 @@ type Runner func(ctx context.Context, bin string, args []string, stdin []byte) (
 // ExecRunner runs the command on this computer.
 func ExecRunner(ctx context.Context, bin string, args []string, stdin []byte) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// A child of sbx that keeps the pipes open must not hold the call past
+	// its deadline.
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

@@ -86,18 +86,29 @@ func (d *Direct) withSession(ctx context.Context, use func(*mcpSession) error) e
 	return d.run(ctx, token, use)
 }
 
+// loopbackClient talks to T3 on loopback, never through a proxy. One client,
+// so a long-running relayd t3 reuses its connections.
+var loopbackClient = &http.Client{Transport: &http.Transport{Proxy: nil}}
+
 func (d *Direct) run(ctx context.Context, token string, use func(*mcpSession) error) error {
 	client := d.HTTP
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{Proxy: nil}}
+		client = loopbackClient
 	}
 	s := &mcpSession{endpoint: strings.TrimRight(d.Origin, "/") + "/mcp", token: token, client: client}
+	var initialized struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
 	if err := s.request(ctx, "initialize", map[string]any{
 		"protocolVersion": mcpProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "agent-relay", "version": "1"},
-	}, nil); err != nil {
+	}, &initialized); err != nil {
 		return err
+	}
+	s.version = initialized.ProtocolVersion
+	if s.version == "" {
+		s.version = mcpProtocolVersion
 	}
 	defer s.close()
 	if err := s.notify(ctx, "notifications/initialized"); err != nil {
@@ -112,6 +123,7 @@ type mcpSession struct {
 	token    string
 	client   *http.Client
 	id       string
+	version  string
 	next     int
 }
 
@@ -129,7 +141,9 @@ func (s *mcpSession) post(ctx context.Context, method string, body any) (*http.R
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if s.id != "" {
 		req.Header.Set("Mcp-Session-Id", s.id)
-		req.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
+	}
+	if s.version != "" {
+		req.Header.Set("MCP-Protocol-Version", s.version)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -174,6 +188,7 @@ func (s *mcpSession) request(ctx context.Context, method string, params any, out
 		return fmt.Errorf("T3 MCP %s: %w", method, err)
 	}
 	if message.Error != nil {
+		message.Error.Message = s.hide(message.Error.Message)
 		return message.Error
 	}
 	if out == nil {
@@ -198,7 +213,7 @@ func (s *mcpSession) close() {
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("Mcp-Session-Id", s.id)
-	req.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
+	req.Header.Set("MCP-Protocol-Version", s.version)
 	if resp, err := s.client.Do(req); err == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
@@ -247,6 +262,9 @@ func readMessage(resp *http.Response, id int) (rpcMessage, error) {
 		switch {
 		case strings.HasPrefix(line, "data:"):
 			data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:"))...)
+			if len(data) > maxBody {
+				return rpcMessage{}, errors.New("an event is larger than the answer limit")
+			}
 		case line == "":
 			if m, ok := match(data); ok {
 				return m, nil

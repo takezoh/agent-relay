@@ -30,7 +30,7 @@ func t3Command(args []string) error {
 	fs.DurationVar(&flags.Heartbeat, "heartbeat", 0, "WebSocket ping interval (default 30s)")
 	fs.DurationVar(&flags.ReconnectBase, "reconnect-base", 0, "first reconnect delay (default 1s)")
 	fs.DurationVar(&flags.ReconnectMax, "reconnect-max", 0, "largest reconnect delay (default 60s)")
-	hostName := fs.String("host-name", "", "stable name of this device, part of its device id (default the OS host name with "+t3HostSuffix+")")
+	hostName := fs.String("host-name", "", "stable name of this device, part of its device id; must differ from the Orca device's (default the OS host name with "+t3HostSuffix+")")
 	deviceName := fs.String("device-name", "T3", "label shown in the relay")
 	vm := fs.String("vm", "", "sbx VM that runs T3; empty = T3 on this computer")
 	vmRelayd := fs.String("vm-relayd", "", "relayd's absolute path inside the VM (required with --vm)")
@@ -40,6 +40,11 @@ func t3Command(args []string) error {
 		return err
 	}
 	flags.StateDir = *stateDir
+	flags.HostName = strings.TrimSpace(*hostName)
+	if flags.HostName == "" {
+		osHost, _ := os.Hostname()
+		flags.HostName = strings.TrimSpace(osHost) + t3HostSuffix
+	}
 	cfg, err := config.Load(flags, func(name string) string {
 		// The host name and the device label are this device's own; the
 		// Orca device's variables would make the two devices one.
@@ -49,14 +54,6 @@ func t3Command(args []string) error {
 		return os.Getenv(name)
 	})
 	if err != nil {
-		return err
-	}
-	cfg.HostName = strings.ToLower(strings.TrimSpace(*hostName))
-	if cfg.HostName == "" {
-		osHost, _ := os.Hostname()
-		cfg.HostName = strings.ToLower(strings.TrimSpace(osHost)) + t3HostSuffix
-	}
-	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	if !cfg.Token.Present() {

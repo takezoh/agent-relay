@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// protocolVersion is the MCP revision the fake agrees to: not the one the
+// client asks for, so a client that ignores the answer is caught.
+const protocolVersion = "2025-03-26"
+
 // Call is one tools/call the server received.
 type Call struct {
 	Name      string
@@ -28,16 +32,18 @@ type Server struct {
 	tools    []json.RawMessage
 	calls    []Call
 	launched map[string]string
-	threads  int
-	sessions int
-	closed   int
-	sse      bool
-	delay    time.Duration
+	// initialized holds the MCP sessions that sent notifications/initialized.
+	initialized map[string]bool
+	threads     int
+	sessions    int
+	closed      int
+	sse         bool
+	delay       time.Duration
 }
 
 // New starts a server that accepts token and lists tools (MCP definitions).
 func New(token string, tools []json.RawMessage) *Server {
-	s := &Server{tokens: map[string]bool{token: true}, tools: tools, launched: map[string]string{}}
+	s := &Server{tokens: map[string]bool{token: true}, tools: tools, launched: map[string]string{}, initialized: map[string]bool{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -104,13 +110,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
+	session := r.Header.Get("Mcp-Session-Id")
 	if len(msg.ID) == 0 {
+		if msg.Method == "notifications/initialized" {
+			s.mu.Lock()
+			s.initialized[session] = true
+			s.mu.Unlock()
+		}
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	if msg.Method != "initialize" && r.Header.Get("Mcp-Session-Id") == "" {
-		http.Error(w, "no session", http.StatusBadRequest)
-		return
+	if msg.Method != "initialize" {
+		s.mu.Lock()
+		ready := s.initialized[session]
+		s.mu.Unlock()
+		if !ready || r.Header.Get("MCP-Protocol-Version") != protocolVersion {
+			http.Error(w, "session not initialized, or wrong MCP-Protocol-Version", http.StatusBadRequest)
+			return
+		}
 	}
 	result, rpcErr := s.answer(msg.Method, msg.Params)
 	if msg.Method == "initialize" {
@@ -141,7 +158,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 func (s *Server) answer(method string, params json.RawMessage) (any, map[string]any) {
 	switch method {
 	case "initialize":
-		return map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "T3 Code", "version": "test"}}, nil
+		return map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "T3 Code", "version": "test"}}, nil
 	case "tools/list":
 		s.mu.Lock()
 		defer s.mu.Unlock()

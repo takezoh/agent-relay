@@ -29,7 +29,9 @@ const (
 	// SessionFileName is the cached session in the state directory (mode 0600).
 	SessionFileName = "t3-session.json"
 
-	defaultCloseTimeout = 5 * time.Second
+	// defaultCloseTimeout bounds ending the MCP session after the answer is
+	// in, so a slow DELETE cannot push the answer past the call's deadline.
+	defaultCloseTimeout = time.Second
 )
 
 // Session is one T3 bearer session.
@@ -65,9 +67,8 @@ func (s *Sessions) Token(ctx context.Context, renew bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.write(issued); err != nil {
-		return "", err
-	}
+	// A cache that cannot be written only costs the next call a new session.
+	_ = s.write(issued)
 	return issued.Token, nil
 }
 
