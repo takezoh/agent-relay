@@ -236,6 +236,12 @@ func (r *Router) RequestRefresh() {
 // ToolCall pushes a tool_call frame for one device tool. timeoutMS <= 0 uses
 // the protocol default of 30 seconds.
 func (r *Router) ToolCall(callID, tool, caller string, args map[string]any, timeoutMS int64) {
+	r.ToolCallWithRequestID(callID, tool, caller, "", args, timeoutMS)
+}
+
+// ToolCallWithRequestID is ToolCall with the caller's request_id (empty sends
+// none).
+func (r *Router) ToolCallWithRequestID(callID, tool, caller, requestID string, args map[string]any, timeoutMS int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if timeoutMS <= 0 {
@@ -244,10 +250,14 @@ func (r *Router) ToolCall(callID, tool, caller string, args map[string]any, time
 	if args == nil {
 		args = map[string]any{}
 	}
-	r.pushLocked(map[string]any{
+	frame := map[string]any{
 		"type": contract.TypeToolCall, "call_id": callID, "tool": tool,
 		"arguments": args, "caller": caller, "timeout_ms": timeoutMS,
-	})
+	}
+	if requestID != "" {
+		frame["request_id"] = requestID
+	}
+	r.pushLocked(frame)
 }
 
 // ToolResults is every tool_result frame the device sent.

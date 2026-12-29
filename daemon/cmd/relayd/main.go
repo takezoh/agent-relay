@@ -7,6 +7,7 @@
 //	run        Run continuously (WebSocket + Local MCP)
 //	inventory  Show the inventory from `orca bot list --json`
 //	doctor     Check configuration and Orca CLI connectivity
+//	t3         Run the T3 device (its own WebSocket, T3's tools)
 //
 // Logs go to stderr; stdout stays free of diagnostics so a wrapper can parse
 // machine-readable output.
@@ -51,6 +52,10 @@ func run(args []string) error {
 		return mcpStdioCommand(args[1:])
 	case "handoff-stdio":
 		return handoffStdioCommand(args[1:])
+	case "t3":
+		return t3Command(args[1:])
+	case "t3-call":
+		return t3CallCommand(args[1:])
 	case "version", "--version", "-version":
 		fmt.Println(Version)
 		return nil
@@ -72,6 +77,8 @@ commands:
   doctor      check configuration and Orca CLI connectivity
   mcp-stdio   relay a bot's stdio MCP to the local MCP server (registered by run)
   handoff-stdio  relay ToolSmith stdio to the dedicated Handoff MCP endpoint
+  t3          connect the T3 device and relay its tools to the T3 server
+  t3-call     answer one T3 request on stdin (run by t3 inside the VM)
   version     print the daemon version
 
 run "relayd <command> -h" for the flags of a command.
