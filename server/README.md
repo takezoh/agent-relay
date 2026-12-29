@@ -43,7 +43,7 @@ src/
       transfers.ts      Attachment transfer implementation
   devices/              Device implementations (what the router sees as a device)
     muse/               Muse device: descriptor, the Gmail notification port, runtime
-    duet/               Duet device: descriptor and empty runtime
+    duet/               Duet device: the scheduled-task fire port, runtime
     dots/               Dots device: events, unread scan, alarm, runtime
     registry.ts         Device descriptors, runtimeFor(name, owner, ctx)
   mounts/mcp/           /<device>/mcp: MCP over HTTP with a device mounted
@@ -99,19 +99,19 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 
 Each device runs as its own `RemoteMcpDevice` host instance. Muse uses the object named `remote-mcp`, device id `cf:remote-mcp`; Duet and Dots use their own objects. The generic `/mcp/<agent>` route is retired: a client reaches a device only through its `/<device>/mcp` mount.
 
-- An MCP Agent is registered on its first call and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Active Dots subscriptions keep their agent declared. Messages stay in the router until the retention period ends.
+- An MCP Agent is registered on its first call and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Active Dots subscriptions and a configured Duet fire port keep their agent declared. Messages stay in the router until the retention period ends.
 - Each tool call becomes a `call` on the device's one WebSocket to the router. `last_call_at` is recorded before any await, and the declaration is sent before the call, so the router always sees the Agent declared before its call.
 - A call waits `RELAY_MCP_CALL_TIMEOUT_SECONDS` for the router's answer; a `call_device_tool` waits its `timeout_seconds` plus 5 seconds instead.
 - It declares no device tools and answers a `tool_call` with `unknown_tool`.
 - An alarm every `RELAY_MCP_KEEPALIVE_SECONDS` keeps the link open while Agents are declared and withdraws idle Agents. When none is left, the link is closed.
-- The router sends generic unread hints. Muse delivers every message by email, Dots can deliver an MCP Event, and Duet reads its inbox through the relay tools.
+- The router sends generic unread hints. Muse delivers every message by email, Dots can deliver an MCP Event, and Duet can fire a scheduled task once for all waiting messages.
 
 ### Dedicated client configuration
 
 The generic `/mcp/<agent>` route is retired: create one owner-only Access application and unique audience per `/<device>/mcp` URL. `ACCESS_AUD_MCP` is kept only as an optional exclusion audience. Point the Muse connector at `/muse/mcp`. The connector uses the existing agent address and inbox. `list_agents` returns the address to use when sending to any client.
 
 - **Muse** delivers one email per unread message from the owner's sending address to the fixed Muse mailbox: the message id and the delivery text (`protocol/notice.json`). Nothing else is added, and the device never marks the message read. After Gmail accepts the mail the device calls `mark_notified`; a failed or ambiguous send stays unnotified and is retried, so a duplicate is possible and a lost notification is not. The message stays available through `get_message` until the Agent acknowledges it or the retention period ends, and the Agent can list its own unread inbox. See [Muse Gmail setup and acceptance](../docs/operations/muse-gmail.md).
-- **Duet** supports all relay tools and has no outbound notification configuration.
+- **Duet** supports all relay tools. With `DUET_FIRE_URL` and `DUET_FIRE_TOKEN` set, the device fires the owner's scheduled task with the ids of the waiting messages, at most once every 3 minutes, and retries from its alarm. See [Duet notifications](../docs/operations/duet-fire.md).
 - **Dots** uses Streamable HTTP and advertises `inbox.unread` through `events/list`. Each subscription watches the authenticated subject's own Dots inbox. Configure `DOTS_ACCESS_SUBJECTS` with the allowed verified JWT subjects. Remove a subject there to revoke its event delivery as well as access to the MCP route. The subscription grants up to 24 hours and supports refresh, signing-key rotation, and idempotent unsubscribe. Events carry only `{ "message_id": "msg_…" }`, with no replay cursor; the signature says the event came from the relay. Pending events persist and retry on transport failures, 408, 429, and 5xx, up to five total attempts. HTTP 410 also removes the subscription.
 
 Dots requires a trusted HTTPS egress endpoint at `DOTS_EGRESS_URL` (the `/deliver` path). Build it with `go build ./server/dots-egress` from the repository root. Run it behind a trusted TLS terminator with a shared `DOTS_EGRESS_TOKEN` of at least 32 characters, the same exact `DOTS_CALLBACK_HOSTS` comma-separated list on both processes, and `DOTS_EGRESS_LISTEN` if the default loopback listener `127.0.0.1:8788` is unsuitable. Configure only callback hosts operated by the receiving service. The egress service resolves and checks public addresses for every request, connects to a checked address, verifies TLS using the callback hostname, and returns the callback status without following redirects. The Worker signs the callback body before passing it to egress. See the [OpenAI MCP Events reference](https://developers.openai.com/plugins/build/mcp-events).
@@ -141,6 +141,7 @@ npm run dev           # = wrangler dev --local (no deployment)
 | The router Durable Object on workerd: hello, protocol mismatch, call, notify and resync, refresh, grace, retention | `test/router.spec.ts` |
 | MCP Agent idle rules and the MCP JSON-RPC surface | `test/remote-mcp-core.spec.ts` |
 | The Remote MCP Durable Object end to end: MCP calls, registration on first call, the idle rule, messages between an MCP Agent and a daemon Agent | `test/remote-mcp.spec.ts` |
+| The Duet fire port: the request, the pace, retries, and the unconfigured device | `test/duet.spec.ts` |
 | Frames against the protocol fixtures and version | `test/wire.spec.ts` |
 | Authentication modes, Access JWT verification with a test JWKS, routing | `test/auth.spec.ts`, `test/auth-jwt.spec.ts`, `test/routing.spec.ts` |
 
@@ -177,6 +178,7 @@ Use `wrangler secret put` for the following.
 |---|---|
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD_DEVICE` | Access JWT verification for the device route |
 | `ACCESS_AUD_MCP`, `ACCESS_AUD_{MUSE,DUET,DOTS}` | Optional legacy exclusion audience and the per-device MCP audiences |
+| `DUET_FIRE_URL`, `DUET_FIRE_TOKEN` | The scheduled task that notifies Duet; without both, Duet has no delivery port |
 | `DEVICE_AUTH_STUB_CLIENT_ID`, `DEVICE_AUTH_STUB_CLIENT_SECRET` | Credentials used only for `stub` authentication |
 
 ## Observed pitfalls

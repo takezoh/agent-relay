@@ -38,6 +38,7 @@ import {
 import { isAgentId } from "../../contract/agent.js";
 import { errorToolResult, okToolResult, toolOp, TOOLS, HANDOFF_TOOLS } from "../../adapters/mcp/relay.js";
 import { DOTS_SCHEMA } from "../../devices/dots/index.js";
+import { DUET_SCHEMA } from "../../devices/duet/index.js";
 import { descriptorFor, runtimeFor } from "../../devices/registry.js";
 
 export const REMOTE_MCP_NAME = "remote-mcp";
@@ -59,6 +60,7 @@ const SCHEMA = [
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, owner TEXT NOT NULL
   )`,
   ...DOTS_SCHEMA,
+  ...DUET_SCHEMA,
 ];
 
 interface PendingCall {

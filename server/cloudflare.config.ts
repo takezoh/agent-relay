@@ -51,6 +51,8 @@ export default defineConfig(({ mode, isPreview }) => {
         ACCESS_AUD_MUSE: bindings.secret(),
         ACCESS_TEAM_DOMAIN: bindings.secret(),
         DOTS_ACCESS_SUBJECTS: bindings.secret(),
+        DUET_FIRE_TOKEN: bindings.secret(),
+        DUET_FIRE_URL: bindings.secret(),
         RELAY_MCP_ADMINS: bindings.secret(),
         ...humanBindings,
         ...(handoffsEnabled ? { HANDOFF_ENABLED: bindings.text("true") } : {}),
