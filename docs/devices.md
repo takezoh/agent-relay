@@ -19,6 +19,7 @@ implements the same contract; it does not add a new router operation.
 | server (`RemoteMcpDevice`) | Muse | `cf:remote-mcp` | `/muse/mcp` | `muse` | Gmail email | `list_messages` |
 | server (`RemoteMcpDevice`) | Duet | `cf:duet` | `/duet/mcp` | `duet` | none; shared MCP tools | `acknowledge` / `mark_read` |
 | server (`RemoteMcpDevice`) | Dots | `cf:dots:<subject hash>` | `/dots/mcp` | `dots` | MCP events | `list_messages` |
+| daemon (`relayd t3`) | T3 | `ws:<client id>:<host>-t3` | `/device/ws` | none | none | none |
 
 `Read operation` is what the device uses to find the messages it has not
 notified yet (one receipt per message, `mark_notified`; a device may deliver out
@@ -170,6 +171,27 @@ with (`host.docker.internal` for a VM's bot, `127.0.0.1` otherwise).
 
 The mail is the notification, not the message, so there is no boundary: nothing
 the sender wrote is in it. It carries the message id and the delivery text.
+
+## T3 device
+
+The T3 device is implemented in `daemon/internal/devices/t3/` and runs as `relayd t3`, a process of its own with its own device id. It declares no Agents: it is a set of device tools on the T3 Code server, which listens on a sandbox VM's loopback. Any declared Agent calls them with `call_device_tool`.
+
+The tools are T3's own MCP tools, declared as T3 lists them (`tools/list` at each `hello`; when T3 cannot be read the last list is declared again) and relayed unchanged to T3's `tools/call`. Only this allowlist is declared, in this order:
+
+| Kind | Tools |
+|---|---|
+| Read | `t3_project_list`, `t3_project_read`, `t3_thread_list`, `t3_thread_read`, `t3_thread_search`, `t3_thread_wait` |
+| Thread | `t3_thread_launch`, `t3_thread_send`, `t3_thread_interrupt`, `t3_thread_update`, `t3_thread_organize`, `t3_pending_request`, `t3_queue` |
+| Workflow | `t3_workflow` (every action) |
+
+Project and schedule management, the tools that act only inside a T3 thread, environment and MCP settings, and attachments are not declared; a call to one is `unknown_tool` and never reaches T3.
+
+- **Authority**: T3 runs every call with the device's session, issued with `orchestration:read` and `orchestration:operate` only (subject `mcp-client`, one hour, replaced 10 minutes before it expires). That is T3's own boundary: settings, files, terminals and source control are out of reach, and T3 refuses a settings change from such a client (`capability_denied`). A thread the device launches runs at most `approval-required`/`default`, the caller ceiling T3 gives this session.
+- **Repeats**: a call with `request_id` is answered once per (caller, `request_id`) for 10 minutes; a repeat while it runs is `busy`, and a call that never reached T3 is forgotten so its retry runs. `t3_thread_launch`, `t3_thread_send`, `t3_thread_interrupt` and `t3_thread_update` also get T3's `clientRequestId`, and `t3_workflow` `start` its `idempotencyKey`, derived from the caller and `request_id` (unless the caller set it), so T3 recognises the repeat after a device restart too.
+- **Unkeyed operations**: `t3_thread_organize`, `t3_pending_request`, `t3_queue` and the `t3_workflow` actions other than `start` have no T3 retry key. If T3 ran one and the answer was lost on the way back (the hop failed), the device has not remembered it, so a retry with the same `request_id` runs it again.
+- **Results**: T3's CallToolResult unchanged, `isError` included. A JSON-RPC invalid-params answer is `invalid_arguments`; T3 being unreachable is `tool_failed`.
+- **Device id**: `relayd t3` uses the Orca device's Service Token, so its host name (`<OS host name>-t3` by default) must differ from the Orca device's; the same name would make the two devices one.
+- **Reaching T3**: with `--vm`, each call is `sbx exec -i <VM> <relayd> t3-call`. The VM's relayd holds the T3 session in its state directory; the Service Token stays on the host. See [`daemon/README.md`](../daemon/README.md#the-t3-device).
 
 ## Muse
 

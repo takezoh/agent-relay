@@ -12,13 +12,14 @@ Run one `relayd` process per computer. It is the container for the Orca device (
 go.mod at repository root   github.com/takezoh/agent-relay, Go 1.26
 protocol/                   The contract, embedded for Go (version, tools.json)
 daemon/
-  cmd/relayd/main.go        Subcommands: run / inventory / doctor / mcp-stdio / version
+  cmd/relayd/main.go        Subcommands: run / inventory / doctor / mcp-stdio / t3 / t3-call / version
   cmd/relayd/run.go         Wiring: config → agent tokens → Local MCP → tool registrar → relay loop
   cmd/relayd/tools.go       Tool registration per bot; declares only the bots registered
   cmd/relayd/executors.go   Builds the Orca executors (this computer, sbx VMs)
   cmd/relayd/inventory.go   Displays the bots of every executor
   cmd/relayd/doctor.go      Checks configuration and CLI connectivity without sending
   cmd/relayd/mcpstdio.go    mcp-stdio: a bot's stdio MCP relayed to its Local MCP endpoint
+  cmd/relayd/t3.go          t3: the T3 device's own connection; t3-call: one T3 request inside the VM
   internal/config/          Reads and validates configuration. Secret values stay out of output.
   internal/transport/       Long-running WebSocket client with reconnection and heartbeats
   internal/host/            The generic device host: WSS loop, Agent-call matching, notify dispatch
@@ -27,6 +28,7 @@ daemon/
   internal/localmcp/        Streamable HTTP MCP server on loopback, one token per bot
   internal/mcpbridge/       Pure JSON-RPC relay between two MCP connections (used by mcp-stdio)
   internal/devices/orca/agents/     Bot snapshot with TTL, resolution at hand-over, Agent declaration
+  internal/devices/t3/      The T3 device: allowlisted T3 MCP tools, request_id memory, the sbx hop, the T3 session
   internal/fleet/           Bots across several Orca executors
   internal/contract/        Frame types defined by the protocol/ contract
 ```
@@ -90,6 +92,16 @@ AGENT_RELAY_MCP_TOKEN=<token> <relayd> mcp-stdio --url http://host.docker.intern
 The token is in the tool's environment, not in its arguments. Orca keeps a command source's leading `KEY=VALUE` words as the tool's environment and shows a command tool as its program and arguments only, so the token does not appear in `orca bot tools` lists or detail. The arguments carry the endpoint without the token and `--token-sha256`, the first 16 hex digits of the token's SHA-256. `mcp-stdio` refuses to start when the two disagree, and a new token changes what Orca shows, so relayd replaces the registration. A registration written before this, with `--url …/t/<token>/mcp`, still works, and relayd replaces it with the environment form at its next bot snapshot because Orca shows something else.
 
 The VM needs its own relayd binary at that path (it runs only `mcp-stdio` there). `"relayd"` must be an absolute path of letters, digits, `.`, `_`, `+`, `-` and `/`, so Orca's command parser keeps it as one word and `orca bot tools --json` shows the command back unchanged (its `detail`, without the environment); relayd compares that with the command it would register and leaves a registration that is already right alone. Without `"relayd"`, the executor's bots get the URL as before.
+
+### The T3 device
+
+`relayd t3` is a second device on the same computer: its own WebSocket, the same Service Token, and the host name `<OS host name>-t3` (`--host-name` to set another), so its device id differs from the Orca device's. It declares no Agents and the T3 tools listed in [`docs/devices.md`](../docs/devices.md#t3-device).
+
+```sh
+relayd t3 --url wss://<relay-host>/device/ws --vm <VM> --vm-relayd <relayd path in the VM>
+```
+
+With `--vm`, every call runs `sbx exec -i <VM> <relayd path> t3-call` with the request on stdin. `relayd t3-call` inside the VM issues the T3 session with the VM's `t3` CLI, keeps it in its state directory (`t3-session.json`, mode 0600), and talks to the T3 server's `/mcp` on the VM's loopback (the origin in `~/.t3/userdata/server-runtime.json`). The Service Token never enters the VM, and the T3 token never leaves it. Without `--vm`, `relayd t3` does the same with this computer's T3.
 
 ### Bots on another Orca server
 
@@ -273,6 +285,8 @@ GOOS=windows GOARCH=amd64 go build ./daemon/cmd/relayd
 | `internal/transport` | Hello and refresh round trip, reconnect, heartbeat, retry on rejected credentials and dial failures, reason codes, backoff, headers. |
 | `internal/contract`, `protocol` | Frames match the schemas; fixtures round-trip. |
 | `cmd/relayd` (tool registration) | One registration per bot, a bot that cannot be registered is not declared and is retried, a bot that left is withdrawn and keeps its token, per-executor hosts. |
+| `internal/devices/t3` | The allowlist in order, size limits, the retry key T3 gets from a request_id, one answer per (caller, request_id) for 10 minutes, busy while it runs and forgotten when T3 was not reached, sessions reused until 10 minutes before expiry and replaced once when T3 refuses one, JSON and event-stream answers, loopback-only origin. |
+| `cmd/relayd` (T3 end to end) | Against the in-memory router and an in-memory T3 MCP server through the hop: hello with the allowlist and no Agents, results relayed unchanged (`isError` too), `unknown_tool` for a tool outside the allowlist, one thread per request_id, the call deadline, `busy` past four calls. |
 | `cmd/relayd` (local end to end) | Against the in-memory router (`relay/fake.Router`) and the scripted Orca CLI: one notification per message with `--on` learning, `mark_notified` after each send and none for a refused one, no acknowledge from the device, a bot answering through its own Local MCP URL, a refused send stopping the pass and resuming in order, an unknown outcome resent and replayed once, messages stored while away handed over after `hello`, a bot that left Orca withdrawn; no `--chat` on any send, for the local and the sbx executor. |
 
 `scripts/relay-orca-e2e.mjs` runs the real Worker, the real daemon and the real Orca CLI; see `docs/operations/test-relay-orca-e2e.md`.
