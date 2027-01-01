@@ -11,9 +11,10 @@
 import type { Transfers } from "../worker/transfers.js";
 import { agentOf, formatAgentRef, isDeviceId, type AgentRef, type Sender } from "../../contract/agent.js";
 import {
-  isReachable,
+  presence,
   reachableUntil,
   snapshotStaleness,
+  type Presence,
   type RefreshOutcome,
 } from "../domain/directory.js";
 import {
@@ -54,16 +55,18 @@ export interface OpContext {
   principal: Principal;
   now: string;
   settings: OpSettings;
-  isConnected(deviceId: string): boolean;
-  /** Ask a connected device for its Agent list and wait a bounded time. */
+  /** Is one of the device's sockets open right now? */
+  hasSocket(deviceId: string): boolean;
+  /** Ask a device that holds a socket for its Agent list and wait a bounded time. */
   refreshAgents(deviceId: string): Promise<RefreshOutcome>;
-  /** Fire-and-forget `notify` to a connected device. */
+  /** Fire-and-forget `notify` to a connected device, over its socket or its route. */
   notify(deviceId: string, agentId: string): void;
   newMessageId(): string;
   handoff?(op: HandoffOp, args: Record<string, unknown>): Promise<OpResult>;
   /**
-   * Send `tool_call` to a connected device and wait for its `tool_result`, at
-   * most `timeoutMs`. The pending call lives in memory only.
+   * Send `tool_call` to a connected device (its socket, else its target) and
+   * wait for its `tool_result`, at most `timeoutMs`. The pending call lives in
+   * memory only.
    */
   callTool(deviceId: string, request: ToolCallRequest): Promise<ToolCallOutcome>;
 }
@@ -88,7 +91,7 @@ export type ToolCallOutcome =
   | { kind: "disconnected" }
   /** Too many calls are already waiting on this device. */
   | { kind: "busy" }
-  /** No open socket to send the call on. */
+  /** Neither a socket nor a target answered the call. */
   | { kind: "offline" };
 
 export type OpResult = { ok: true; result: Record<string, unknown> } | { ok: false; error: CallError };
@@ -156,20 +159,23 @@ export async function runOp(op: Op, args: Record<string, unknown>, ctx: OpContex
 
 // ------------------------------------------------------------------ agents
 
-function reachable(device: DeviceRow, ctx: OpContext): boolean {
-  // A declared delivery target is a way to answer, so it counts as reachable
-  // exactly like a held socket does.
-  const deliverable = ctx.store.deviceTarget(device.device_id) !== undefined;
-  return isReachable({
-    connected: ctx.isConnected(device.device_id) || deliverable,
+function presenceOf(device: DeviceRow, ctx: OpContext): Presence {
+  return presence({
+    socket: ctx.hasSocket(device.device_id),
+    routed:
+      ctx.store.deviceTarget(device.device_id) !== undefined || ctx.store.deviceObject(device.device_id) !== undefined,
     lastSeen: device.last_seen,
     now: ctx.now,
     graceSeconds: ctx.settings.deviceGraceSeconds,
   });
 }
 
+function reachable(device: DeviceRow, ctx: OpContext): boolean {
+  return presenceOf(device, ctx) !== "gone";
+}
+
 function deviceInfo(device: DeviceRow, ctx: OpContext): Record<string, unknown> {
-  const connected = ctx.isConnected(device.device_id);
+  const connected = presenceOf(device, ctx) === "connected";
   const staleness = snapshotStaleness({
     observedAt: device.agents_observed_at ?? null,
     connected,
@@ -185,7 +191,7 @@ function deviceInfo(device: DeviceRow, ctx: OpContext): Record<string, unknown> 
     connected,
     last_seen: device.last_seen,
     reachable_until: reachableUntil({
-      connected,
+      socket: ctx.hasSocket(device.device_id),
       lastSeen: device.last_seen,
       graceSeconds: ctx.settings.deviceGraceSeconds,
     }),
@@ -202,10 +208,11 @@ function listDevices(ctx: OpContext): OpResult {
 
 async function listAgents(ctx: OpContext): Promise<OpResult> {
   const devices = ctx.store.listDevices().filter((device) => reachable(device, ctx));
-  // A connected device is re-read first, so an Agent that was removed is not
-  // listed. A failed or slow re-read leaves the stored list as it was.
+  // A device on a socket is re-read first, so an Agent that was removed is not
+  // listed. A failed or slow re-read leaves the stored list as it was. A routed
+  // device keeps its list current itself on every check-in.
   await Promise.all(
-    devices.filter((device) => ctx.isConnected(device.device_id)).map((device) => ctx.refreshAgents(device.device_id)),
+    devices.filter((device) => ctx.hasSocket(device.device_id)).map((device) => ctx.refreshAgents(device.device_id)),
   );
   const agents: Record<string, unknown>[] = [];
   for (const device of devices) {
@@ -256,10 +263,11 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   if (previous) return previous;
 
   const device = ctx.store.getDevice(input.to.device_id);
-  const deviceReachable = device !== null && reachable(device, ctx);
-  // The recipient's current Agents: a connected device is asked first, so an
+  const recipient = device === null ? "gone" : presenceOf(device, ctx);
+  const deviceReachable = recipient !== "gone";
+  // The recipient's current Agents: a device on a socket is asked first, so an
   // Agent it no longer has is refused here instead of being stored.
-  if (deviceReachable && ctx.isConnected(input.to.device_id)) {
+  if (deviceReachable && ctx.hasSocket(input.to.device_id)) {
     await ctx.refreshAgents(input.to.device_id);
   }
   const declared = deviceReachable ? ctx.store.listAgents(input.to.device_id).map((agent) => agent.agent_id) : [];
@@ -291,7 +299,7 @@ async function sendMessage(args: Record<string, unknown>, ctx: OpContext): Promi
   const stored = requestedIds.length && ctx.transfers ? ctx.transfers.transaction(insert) : insert();
   if (!stored.inserted) return replay() ?? fail(failure("idempotency_conflict","Message already exists.",409));
 
-  if (notifyOnStore({ recipientConnected: ctx.isConnected(input.to.device_id), recipientDeclared: true })) {
+  if (notifyOnStore({ recipientConnected: recipient === "connected", recipientDeclared: true })) {
     ctx.notify(input.to.device_id, input.to.agent_id);
   }
   return ok({ message: {...publicMessage(stored.record), attachments:ctx.transfers?.refs(stored.record.id) ?? []}, idempotent_replay: false });
@@ -432,12 +440,10 @@ async function callDeviceTool(args: Record<string, unknown>, ctx: OpContext): Pr
   const input = validation.value;
 
   const device = ctx.store.getDevice(input.device);
-  if (!device || !reachable(device, ctx)) return unreachableDevice(input.device);
+  const state = device === null ? "gone" : presenceOf(device, ctx);
+  if (state === "gone") return unreachableDevice(input.device);
   // A call needs the device now: nothing is queued for later.
-  // A declared delivery target answers like a socket does, so both count.
-  if (!ctx.isConnected(input.device) && ctx.store.deviceTarget(input.device) === undefined) {
-    return deviceOffline(input.device);
-  }
+  if (state === "away") return deviceOffline(input.device);
   const tool = findTool(ctx.store.getDeviceTools(input.device)?.tools ?? [], input.tool);
   if (!tool) {
     return fail(failure("unknown_tool", `Device ${input.device} declares no tool named ${input.tool}.`, 404));

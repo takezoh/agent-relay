@@ -1,20 +1,27 @@
 /**
  * RemoteMcpDevice: shared transport for the MCP relay devices.
  *
- * To the router it is a device like the daemon: it holds one WebSocket to the
- * MessageRouter, declares its Agents with hello / agents_snapshot, and runs
- * every MCP tool call as a `call` from the Agent the path names. It lives in the same Worker as the
- * router, as its own Durable Object class, and connects through the Durable
- * Object binding. Each device has its own object and router identity. Muse
- * retains the original object and `cf:remote-mcp/muse` address.
+ * To the router it is a device like the daemon, without a socket: it lives in
+ * the same Worker, as its own Durable Object class, and hands the router one
+ * frame at a time over the binding (`/inbound`), reading the router's frames
+ * from the answer. It declares its Agents with hello / agents_snapshot and runs
+ * every MCP tool call as a `call` from the Agent the path names. Each device has
+ * its own object and router identity. Muse retains the original object and
+ * `cf:remote-mcp/muse` address.
+ *
+ * Holding no connection is what lets the object sleep between requests. The
+ * alarm's hello keeps the device within the router's grace and collects any
+ * notify it missed; the router wakes the object with a notify (`NOTIFY_PATH`)
+ * when a message arrives in between.
  *
  * The router owns inboxes. The device handles notification hints according to
  * its profile and persists delivery state locally.
  *
  * Ordering (design v6 §1.10, hole 5): a call records `last_call_at` before its
  * first await, and declaration frames are built from the registry at the moment
- * they are sent. On the one socket, frames keep their order, so the router
- * always sees an Agent declared before that Agent's call.
+ * they are sent. Declarations go one at a time, and a call is sent only after
+ * the declaration before it was answered, so the router always sees an Agent
+ * declared before that Agent's call.
  */
 
 import { DurableObject } from "cloudflare:workers";
@@ -24,9 +31,9 @@ import { runHandoff, MCP_SUBJECT_HEADER } from "../../surfaces/handoff/mcp.js";
 import { SUBJECT } from "../../shared/identity.js";
 import type { DeviceContext, DeviceRuntime } from "./device.js";
 import { readSettings, type RelaySettings } from "../../shared/settings.js";
-import { DEVICE_HEADER, PRINCIPAL_HEADER, ROUTER_NAME } from "../../router/client.js";
+import { DEVICE_HEADER, NOTIFY_PATH, OBJECT_HEADER, PRINCIPAL_HEADER, ROUTER_NAME } from "../../router/client.js";
 import { callerWaitSeconds } from "../../contract/tools.js";
-import { encodeFrame, isHandoffOp, parseRouterFrame, PROTOCOL_VERSION, type DeviceFrame, type RouterFrame } from "../../contract/frames.js";
+import { encodeFrame, isHandoffOp, PROTOCOL_VERSION, type CallError, type DeviceFrame, type Op, type RouterFrame } from "../../contract/frames.js";
 import { declarationChanged, declaredAgents, nextExpiryAt, type AgentEntry } from "./agents.js";
 import {
   handleJsonRpc,
@@ -61,17 +68,14 @@ const SCHEMA = [
   ...DOTS_SCHEMA,
 ];
 
-interface PendingCall {
-  resolve(frame: Extract<RouterFrame, { type: "call_result" }> | null): void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
 export class RemoteMcpDevice extends DurableObject<Env> {
-  private link: WebSocket | null = null;
-  private connecting: Promise<WebSocket> | null = null;
-  /** The Agent ids the router holds for this device (last hello or snapshot sent). */
+  /**
+   * The Agent ids the router holds for this device (last hello or snapshot it
+   * answered). Null when unknown: this object just started, or a send failed.
+   */
   private sentDeclaration: string[] | null = null;
-  private readonly pending = new Map<string, PendingCall>();
+  /** The declaration in flight; the next one waits for it. */
+  private declaring: Promise<void> = Promise.resolve();
   private callSeq = 0;
   private deviceName = REMOTE_MCP_NAME;
   private runtime: DeviceRuntime | undefined;
@@ -94,6 +98,10 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   // ------------------------------------------------------------------- MCP
 
   override async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname === NOTIFY_PATH) {
+      this.onFrames([await request.json<RouterFrame>()]);
+      return new Response(null, { status: 204 });
+    }
     const agentId = request.headers.get(MCP_AGENT_HEADER) ?? "";
     if (!isAgentId(agentId) || request.method !== "POST") {
       return json({ error: { code: "bad_request", message: "POST /<device>/mcp through the Worker." } }, 400);
@@ -152,6 +160,9 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       ...(this.runtime?.instructions ? { instructions: this.runtime.instructions } : {}),
     });
     await this.runtime?.onRequest?.();
+    // A request that never reached the router (initialize, events/subscribe)
+    // still registered its Agent: declare it before answering.
+    await this.declare().catch(() => undefined);
     if (response === null) return new Response(null, { status: 202, headers: mcpHeaders() });
     return json(response, 200, mcpHeaders());
   }
@@ -168,7 +179,6 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       settings: () => this.settings(),
       call: (agentId, tool, args) => this.callTool(agentId, tool, args),
       wake: () => this.scheduleAlarm(new Date().toISOString()),
-      ensureLink: () => this.ensureLink(),
       waitUntil: (promise) => this.ctx.waitUntil(promise),
       touch: (agentId, now) => this.touchAgent(agentId, now),
     };
@@ -177,39 +187,55 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   private async callTool(agentId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
     const op = toolOp(name);
     if (!op) return errorToolResult({ code: "unknown_tool", message: `No tool named ${name}.`, status: 400 });
-
-    let ws: WebSocket;
-    try {
-      ws = await this.ensureLink();
-    } catch (error) {
-      return errorToolResult({
-        code: "router_unavailable",
-        message: `The relay router is not reachable right now (${error instanceof Error ? error.message : "connect failed"}); retry with the same idempotency_key.`,
-        status: 503,
-      });
+    let answer = await this.callRouter(agentId, op, args);
+    // The router forgets a device it has not seen within the grace. The call
+    // was refused before it ran, so declare again with hello and send it once more.
+    if (!answer.ok && answer.error.code === "unknown_agent" && answer.error.status === 403) {
+      this.sentDeclaration = null;
+      answer = await this.callRouter(agentId, op, args);
     }
+    return answer.ok ? okToolResult(answer.result) : errorToolResult(answer.error);
+  }
 
-    // Synchronous from here to the send: declare first if needed, then call.
-    this.syncDeclaration(ws, new Date().toISOString());
+  private async callRouter(
+    agentId: string,
+    op: Op,
+    args: Record<string, unknown>,
+  ): Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; error: CallError }> {
+    try {
+      await this.declare();
+    } catch (error) {
+      return routerUnavailable(error);
+    }
     const callId = `m${(this.callSeq += 1).toString(36)}_${Date.now().toString(36)}`;
-    const answer = new Promise<Extract<RouterFrame, { type: "call_result" }> | null>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(callId);
-        resolve(null);
-      }, callerWaitSeconds(op, args, this.settings().mcpCallTimeoutSeconds) * 1000);
-      this.pending.set(callId, { resolve, timer });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), callerWaitSeconds(op, args, this.settings().mcpCallTimeoutSeconds) * 1000);
     });
-    sendFrame(ws, { type: "call", call_id: callId, sender: { kind: "agent", agent_id: agentId }, op, args });
-
-    const result = await answer;
-    if (!result) {
-      return errorToolResult({
+    let frames: RouterFrame[] | null;
+    try {
+      frames = await Promise.race([
+        this.send({ type: "call", call_id: callId, sender: { kind: "agent", agent_id: agentId }, op, args }),
+        timeout,
+      ]);
+    } catch (error) {
+      return routerUnavailable(error);
+    } finally {
+      clearTimeout(timer);
+    }
+    const result = frames?.find(
+      (frame): frame is Extract<RouterFrame, { type: "call_result" }> =>
+        frame.type === "call_result" && frame.call_id === callId,
+    );
+    if (result) return result.ok ? { ok: true, result: result.result } : { ok: false, error: result.error };
+    return {
+      ok: false,
+      error: {
         code: "router_timeout",
         message: "The relay router did not answer in time; retry with the same idempotency_key.",
         status: 504,
-      });
-    }
-    return result.ok ? okToolResult(result.result) : errorToolResult(result.error);
+      },
+    };
   }
 
   // -------------------------------------------------------------- registry
@@ -234,111 +260,69 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     );
   }
 
-  /** Send agents_snapshot when what the router holds differs from what should be declared. */
-  private syncDeclaration(ws: WebSocket, now: string): void {
-    const wanted = declaredAgents(this.registry(), now, this.settings().mcpAgentIdleSeconds);
-    if (!declarationChanged(this.sentDeclaration, wanted)) return;
-    sendFrame(ws, { type: "agents_snapshot", observed_at: now, agents: wanted, skipped_agents: 0 });
-    this.sentDeclaration = wanted.map((agent) => agent.agent_id);
+  /**
+   * Bring the router's copy of this device's Agents up to date. It says hello
+   * when the router may hold nothing of this device (this object just started,
+   * a send failed, or the last declaration was empty, after which the router may
+   * have swept the device), or when `hello` asks for one (the keepalive);
+   * otherwise it sends agents_snapshot, and only when the Agents changed.
+   */
+  private declare(hello = false): Promise<void> {
+    const run = this.declaring.then(async () => {
+      const now = new Date().toISOString();
+      const agents = declaredAgents(this.registry(), now, this.settings().mcpAgentIdleSeconds);
+      const sent = this.sentDeclaration;
+      if (!hello && !declarationChanged(sent, agents)) return;
+      this.sentDeclaration = null;
+      const answer = await this.send(
+        hello || sent === null || sent.length === 0
+          ? {
+            type: "hello",
+            protocol: PROTOCOL_VERSION,
+            observed_at: now,
+            device: { ...(this.runtime?.descriptor ?? descriptorFor(this.deviceName)).info(), version: SERVER_INFO.version },
+            agents,
+            skipped_agents: 0,
+          }
+          : { type: "agents_snapshot", observed_at: now, agents, skipped_agents: 0 },
+      );
+      const refused = answer.find((frame) => frame.type === "error");
+      if (refused) throw new Error(`router refused the declaration (${refused.code})`);
+      this.sentDeclaration = agents.map((agent) => agent.agent_id);
+    });
+    this.declaring = run.catch(() => undefined);
+    return run;
   }
 
   // ------------------------------------------------------------ router link
 
-  private ensureLink(): Promise<WebSocket> {
-    if (this.link && this.link.readyState === 1) return Promise.resolve(this.link);
-    if (!this.connecting) {
-      this.connecting = this.openLink().finally(() => {
-        this.connecting = null;
-      });
-    }
-    return this.connecting;
-  }
-
-  private async openLink(): Promise<WebSocket> {
+  /** One frame to the router; its answer frames are handled, and returned. */
+  private async send(frame: DeviceFrame): Promise<RouterFrame[]> {
     const namespace = this.env.RELAY_ROUTER;
     const stub = namespace.get(namespace.idFromName(ROUTER_NAME));
-    const response = await stub.fetch("https://router.internal/ws", {
+    const response = await stub.fetch("https://router.internal/inbound", {
+      method: "POST",
       headers: {
-        upgrade: "websocket",
+        "content-type": "application/json",
         [DEVICE_HEADER]: this.deviceName === REMOTE_MCP_NAME ? REMOTE_MCP_DEVICE_ID : `cf:${this.deviceName}`,
         [PRINCIPAL_HEADER]: "human",
+        [OBJECT_HEADER]: this.deviceName,
       },
+      body: encodeFrame(frame),
     });
-    const ws = response.webSocket;
-    if (!ws) throw new Error(`router refused the device socket (HTTP ${response.status})`);
-    ws.accept();
-    ws.addEventListener("message", (event) => this.onFrame(ws, event.data));
-    ws.addEventListener("close", () => this.onLinkClosed(ws));
-    ws.addEventListener("error", () => this.onLinkClosed(ws));
-    this.link = ws;
-
-    const now = new Date().toISOString();
-    const agents = declaredAgents(this.registry(), now, this.settings().mcpAgentIdleSeconds);
-    sendFrame(ws, {
-      type: "hello",
-      protocol: PROTOCOL_VERSION,
-      observed_at: now,
-      device: {
-        ...(this.runtime?.descriptor ?? descriptorFor(this.deviceName)).info(),
-        version: SERVER_INFO.version,
-      },
-      agents,
-      skipped_agents: 0,
-    });
-    this.sentDeclaration = agents.map((agent) => agent.agent_id);
-    return ws;
-  }
-
-  private onFrame(ws: WebSocket, data: unknown): void {
-    const parsed = parseRouterFrame(typeof data === "string" ? data : "");
-    if (!parsed.ok) return;
-    const frame = parsed.frame;
-    switch (frame.type) {
-      case "call_result": {
-        const pending = this.pending.get(frame.call_id);
-        if (!pending) return;
-        this.pending.delete(frame.call_id);
-        clearTimeout(pending.timer);
-        pending.resolve(frame);
-        return;
-      }
-      case "agents_refresh": {
-        const now = new Date().toISOString();
-        const agents = declaredAgents(this.registry(), now, this.settings().mcpAgentIdleSeconds);
-        sendFrame(ws, { type: "agents_snapshot", observed_at: now, agents, skipped_agents: 0 });
-        this.sentDeclaration = agents.map((agent) => agent.agent_id);
-        return;
-      }
-      case "tool_call":
-        // This device declares no tools, so the router should not send one; if it
-        // does (a declaration just changed), the answer is unknown_tool.
-        sendFrame(ws, {
-          type: "tool_result",
-          call_id: frame.call_id,
-          ok: false,
-          error: { code: "unknown_tool", message: "The Remote MCP device declares no tools." },
-        });
-        return;
-      case "error":
-        if (frame.code === "protocol_mismatch") this.onLinkClosed(ws);
-        return;
-      case "notify":
-        this.runtime?.onNotify?.(frame.agent_id);
-        return;
-      case "welcome":
-      case "pong":
-        return;
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`router refused the frame (HTTP ${response.status})`);
     }
+    const { frames } = await response.json<{ frames: RouterFrame[] }>();
+    this.onFrames(frames);
+    return frames;
   }
 
-  private onLinkClosed(ws: WebSocket): void {
-    if (this.link !== ws) return;
-    this.link = null;
-    this.sentDeclaration = null;
-    for (const [callId, pending] of this.pending) {
-      clearTimeout(pending.timer);
-      pending.resolve(null);
-      this.pending.delete(callId);
+  /** The router's notify hints, from an answer or from a wake-up. */
+  private onFrames(frames: readonly RouterFrame[]): void {
+    for (const frame of frames) {
+      if (frame.type === "notify") this.runtime?.onNotify?.(frame.agent_id);
     }
   }
 
@@ -347,9 +331,9 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   /**
    * Keepalive and the 7-day rule. While any Agent is declared, the alarm runs
    * at the keepalive interval (below the router's grace) or at the next expiry,
-   * whichever comes first: it reconnects a dropped link and sends the new
-   * declaration when an Agent's idle period has passed. With nothing declared
-   * it withdraws the last Agent, closes the link and stops; the next MCP call
+   * whichever comes first, and says hello: the router sees the device again,
+   * takes the current declaration and resends any notify it missed. With
+   * nothing declared it withdraws the last Agent and stops; the next MCP call
    * starts it again.
    */
   override async alarm(): Promise<void> {
@@ -357,22 +341,10 @@ export class RemoteMcpDevice extends DurableObject<Env> {
     const settings = this.settings();
     await this.runtime?.onAlarm?.(now);
     const declared = declaredAgents(this.registry(), now, settings.mcpAgentIdleSeconds);
-    if (declared.length > 0) {
-      try {
-        const ws = await this.ensureLink();
-        this.syncDeclaration(ws, new Date().toISOString());
-      } catch {
-        // the next alarm retries
-      }
-    } else if (this.link) {
-      const ws = this.link;
-      this.syncDeclaration(ws, now);
-      this.onLinkClosed(ws);
-      try {
-        ws.close(1000, "no agents declared");
-      } catch {
-        // already closed
-      }
+    try {
+      await this.declare(declared.length > 0);
+    } catch {
+      // the next alarm retries
     }
     await this.runtime?.drain?.(settings.retentionSeconds);
     await this.scheduleAlarm(now);
@@ -387,16 +359,23 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       return;
     }
     const keepalive = Date.parse(now) + settings.mcpKeepaliveSeconds * 1000;
-    await this.ctx.storage.setAlarm(Math.min(keepalive, expiry === null ? Infinity : Date.parse(expiry), dotsAlarm));
+    const next = Math.min(keepalive, expiry === null ? Infinity : Date.parse(expiry), dotsAlarm);
+    // Never postpone a pending alarm: requests that do not reach the router
+    // would otherwise hold off the check-in until the router forgets the device.
+    const pending = await this.ctx.storage.getAlarm();
+    await this.ctx.storage.setAlarm(pending !== null && pending > Date.now() && pending < next ? pending : next);
   }
 }
 
-function sendFrame(ws: WebSocket, frame: DeviceFrame): void {
-  try {
-    ws.send(encodeFrame(frame));
-  } catch {
-    // a closed link is noticed by its close event
-  }
+function routerUnavailable(error: unknown): { ok: false; error: CallError } {
+  return {
+    ok: false,
+    error: {
+      code: "router_unavailable",
+      message: `The relay router is not reachable right now (${error instanceof Error ? error.message : "send failed"}); retry with the same idempotency_key.`,
+      status: 503,
+    },
+  };
 }
 
 function mcpHeaders(): Record<string, string> {

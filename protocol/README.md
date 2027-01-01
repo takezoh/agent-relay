@@ -1,6 +1,6 @@
 # Router–device protocol (v1)
 
-The router (the `MessageRouter` Durable Object) and every device exchange the frames below over one WebSocket per connection. A device is anything that hosts Agents: the Go daemon (Orca bots) and the Remote MCP device (MCP clients such as Muse) speak the same protocol. The JSON Schema and fixtures in this directory are the language-independent contract.
+The router (the `MessageRouter` Durable Object) and every device exchange the frames below. The Go daemon (Orca bots) holds one WebSocket per connection; the Remote MCP device (MCP clients such as Muse), which runs inside the router's Worker, holds none and hands the router one frame at a time, reading the router's frames from the answer. A device is anything that hosts Agents, and both speak the same protocol. The JSON Schema and fixtures in this directory are the language-independent contract.
 
 | Implementation | Location |
 |---|---|
@@ -11,7 +11,7 @@ The router (the `MessageRouter` Durable Object) and every device exchange the fr
 
 ## Model
 
-- **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. There is one kind of device: every device holds a WebSocket, receives `notify`, and calls with `call`.
+- **Device**: the unit of authentication and of connection. The router derives its `device_id` from the credential, never from a frame. Every device calls with `call` and hears `notify`: over its socket, or, for a device without one, in the answer to its next frame and as a wake-up from the router (see Reachability).
 - **Agent**: a sender and a recipient of messages. It lives on exactly one device, which declares it (`hello`, `agents_snapshot`). Its address is `"<device_id>/<agent_id>"`; split it at the last `/`. An agent id is printable ASCII without `/`.
 - **Sender**: a message comes from an Agent or from the device itself. The sender is tagged: `{"kind":"agent","device_id","agent_id"}` or `{"kind":"device","device_id"}`. The tag decides; the presence of `agent_id` never does. A device sends and cannot receive, so a message from a device has no reply target.
 - **Delivery** is storing the message in the recipient Agent's inbox. That happens inside `send_message`; there is no queue, retry or expiry state. Only an Agent receives: a device has no inbox. A stored message is `delivered`; it becomes `notified` when the recipient's device says it sent the notification, and `read` once the recipient's read position reaches it. That `state` is the whole of it.
@@ -91,7 +91,7 @@ A message is `{message_id, from, to, subject, body, reply_to, thread_id, state, 
 
 - A caller tagged `sender.kind: "agent"` must name an Agent the calling device declared; otherwise `unknown_agent` (403).
 - A caller tagged `sender.kind: "device"` is the device itself. It may use `list_agents`, `list_devices`, `send_message` and the transfer operations; anything else is `agent_only` (403). It has no inbox, no read position and no tools of its own to call, and it never learns whether a message it sent was read.
-- `send_message` refuses a recipient whose device is not reachable with `device_unreachable` (404), and an Agent its device does not declare with `unknown_agent` (404). A device that is gone and one that never existed are not told apart. A connected recipient device is asked to re-read its Agents first. A device address is never a recipient.
+- `send_message` refuses a recipient whose device is not reachable with `device_unreachable` (404), and an Agent its device does not declare with `unknown_agent` (404). A device that is gone and one that never existed are not told apart. A recipient device on a socket is asked to re-read its Agents first. A device address is never a recipient.
 - `reply_to` must name a message the relay still keeps (`unknown_reply_to`, 404) and one whose sender can receive (`message_not_replyable`, 409 when a device sent it). Anyone may reply to any Agent's message: it is a thread reference, not a permission.
 - `idempotency_key` is unique per sender: an Agent's key and its device's key are separate. The same key with the same content replays the stored message (`idempotent_replay: true`); with different content it is `idempotency_conflict` (409). The key is checked before reachability. A key whose message is past the retention period is free again.
 - A message is visible to its sender and its recipient only. Anything else, and anything past the retention period, is `message_not_found` (404).
@@ -115,7 +115,24 @@ A device may declare tools: things other Agents can call on that device, synchro
 
 ## Reachability
 
-A device is reachable while one of its sockets is open, or for `RELAY_DEVICE_GRACE_SECONDS` (600 by default) after it was last seen (`hello`, any frame, or socket close). The grace is inclusive. Past it, the device and its Agents are removed from the directory; its messages stay until the retention period ends. A device that comes back sends `hello` and is listed again under the same id.
+A device reaches the router in one of two ways. It holds a socket (the daemon), or it is **routed**: the router reaches it without a socket, because it declared an HTTPS target for its tool calls (`PUT /device/tools`) or it is an object of the router's Worker (the Remote MCP device), which the router wakes with a `notify`. A routed device checks in by itself; the Remote MCP device says `hello` every `RELAY_MCP_KEEPALIVE_SECONDS` while it declares an Agent.
+
+The router decides a device's presence from that and from when it last saw the device (`hello`, any frame, socket close, a tool declaration), with one grace, `RELAY_DEVICE_GRACE_SECONDS` (600 by default, inclusive):
+
+| Presence | When | What reaches it |
+|---|---|---|
+| connected | A socket is open, or a routed device was seen within the grace | Everything: a message is stored and notified, a tool call is sent |
+| away | A device without a route lost its socket within the grace | A message is stored and its `notify` waits for the device's next `hello`; a tool call is `device_offline` |
+| gone | Not connected and not seen within the grace | Nothing: `device_unreachable`. The device and its Agents leave the directory; its messages stay until the retention period ends |
+
+A device that comes back sends `hello` (or declares its tools) and is listed again under the same id.
+
+The presence fields of `list_devices` and of `get_device_tools.device`:
+
+- `connected`: presence is connected, so a tool call or a notify reaches the device now. It is not "holds a socket": a routed device is connected while it keeps checking in.
+- `last_seen`: when the router last saw the device.
+- `reachable_until`: until when the device stays reachable if it is not seen again, `last_seen` plus the grace. `null` while it holds a socket. A routed device that keeps checking in moves it forward each time.
+- `stale`, `stale_reasons`: the Agent list may not be the device's current Agents. `offline` when the device is not connected, `ttl_exceeded` when its list is older than `RELAY_AGENTS_STALE_SECONDS`, `refresh_failed` when a re-read failed, `never_observed` when it never declared a list. Only a device on a socket is re-read; a routed device keeps its list current on every check-in.
 
 ## Retention
 

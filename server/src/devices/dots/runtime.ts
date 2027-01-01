@@ -69,7 +69,6 @@ export function dotsRuntime(name: string, owner: string, ctx: DeviceContext): De
     },
     async onRequest() {
       await ctx.wake();
-      if (events.active) ctx.waitUntil(ctx.ensureLink().then(() => undefined).catch(() => undefined));
     },
     async onAlarm(now) {
       if (!events.active) return;

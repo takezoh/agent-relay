@@ -35,7 +35,7 @@ import {
 import type { ToolCallOutcome, ToolCallRequest } from "../app/ops.js";
 import { handleFrame, type FrameHost } from "../app/frames.js";
 import { agentOf, isDeviceId, senderFor } from "../../contract/agent.js";
-import { DEVICE_HEADER, principalFrom, type Principal } from "../client.js";
+import { DEVICE_HEADER, NOTIFY_PATH, OBJECT_HEADER, principalFrom, type Principal } from "../client.js";
 import { extensionFor } from "../extensions.js";
 import { clampObservedAt, unreachableDeviceIds, type RefreshOutcome } from "../domain/directory.js";
 import { newMessageId, retentionCutoff } from "../domain/messaging.js";
@@ -200,6 +200,8 @@ export class MessageRouter extends DurableObject<Env> {
     const now = new Date().toISOString();
     const settings = this.settings();
     this.store.touchDevice(deviceId, now);
+    const object = request.headers.get(OBJECT_HEADER);
+    if (object) this.store.setDeviceObject(deviceId, object, now);
     this.maintain(now, settings);
     const frames: RouterFrame[] = [];
     await handleFrame(
@@ -336,16 +338,30 @@ export class MessageRouter extends DurableObject<Env> {
       .filter((socket) => socket.readyState === 1 && readAttachment(socket)?.deviceId === deviceId);
   }
 
-  /** Fire-and-forget: a lost notify is made good by the resync on hello. */
+  /**
+   * Fire-and-forget: a lost notify is made good by the resync on hello. A device
+   * without a socket that is an object of this Worker is woken with the same
+   * frame; any other device has nothing to hear it with.
+   */
   private notify(deviceId: string, agentId: string): void {
     const payload = encodeFrame({ type: "notify", agent_id: agentId });
-    for (const socket of this.openSockets(deviceId)) {
+    const sockets = this.openSockets(deviceId);
+    for (const socket of sockets) {
       try {
         socket.send(payload);
       } catch {
         // the socket is going away; its reconnect resyncs
       }
     }
+    const object = sockets.length === 0 ? this.store.deviceObject(deviceId) : undefined;
+    if (object === undefined) return;
+    const stub = this.env.REMOTE_MCP.get(this.env.REMOTE_MCP.idFromName(object));
+    this.ctx.waitUntil(
+      stub
+        .fetch(`https://device.internal${NOTIFY_PATH}`, { method: "POST", body: payload })
+        .then((response) => response.body?.cancel())
+        .catch(() => undefined),
+    );
   }
 
   /**

@@ -42,7 +42,7 @@ function harness(): Harness {
         principal: h.principal,
         now: h.now,
         settings: { deviceGraceSeconds: 600, retentionSeconds: 7 * 24 * 3600, agentsStaleSeconds: 900 },
-        isConnected: (deviceId) => h.connected.has(deviceId),
+        hasSocket: (deviceId) => h.connected.has(deviceId),
         refreshAgents: async () => ({ ok: true }),
         notify: () => undefined,
         newMessageId: () => "msg_000000000001",
@@ -150,6 +150,23 @@ describe("call_device_tool", () => {
       status: 503,
     });
     expect(h.calls).toEqual([]);
+  });
+
+  it("calls a device that holds no socket but declared a target, until it stops checking in for longer than the grace", async () => {
+    const h = harness();
+    h.connected.delete(BOX);
+    h.store.setDeviceTarget(BOX, "https://box.example.com/tools", T0);
+    h.now = at(600_000);
+    const listed = ok(await h.call("get_device_tools", { device: BOX }));
+    expect(listed.device).toMatchObject({ connected: true, reachable_until: at(600_000), stale_reasons: [] });
+    ok(await h.call("call_device_tool", { device: BOX, tool: "build_status" }));
+    expect(h.calls.map((call) => call.deviceId)).toEqual([BOX]);
+    h.now = at(600_001);
+    expect(refused(await h.call("call_device_tool", { device: BOX, tool: "build_status" }))).toEqual({
+      code: "device_unreachable",
+      status: 404,
+    });
+    expect(h.calls).toHaveLength(1);
   });
 
   it.each([

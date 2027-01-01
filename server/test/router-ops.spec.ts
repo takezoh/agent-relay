@@ -49,7 +49,7 @@ function harness(): Harness {
         principal: "machine",
         now: h.now,
         settings: { deviceGraceSeconds: 600, retentionSeconds: SEVEN_DAYS, agentsStaleSeconds: 900 },
-        isConnected: (deviceId) => h.connected.has(deviceId),
+        hasSocket: (deviceId) => h.connected.has(deviceId),
         refreshAgents: async (deviceId) => {
           h.refreshed.push(deviceId);
           return h.refreshAnswer(deviceId);
@@ -163,6 +163,46 @@ describe("list_devices", () => {
       stale: true,
       stale_reasons: ["refresh_failed"],
     });
+  });
+});
+
+describe("a routed device (no socket)", () => {
+  beforeEach(() => {
+    h.connected.delete(MCP);
+    h.store.setDeviceObject(MCP, "remote-mcp", T0);
+  });
+
+  it("is connected while it checks in within the grace, with no offline reason", async () => {
+    h.now = at(600_000);
+    const devices = result(await h.call(DEV_BOT, "list_devices")).devices as Record<string, unknown>[];
+    expect(devices.find((device) => device.device_id === MCP)).toMatchObject({
+      connected: true,
+      last_seen: T0,
+      reachable_until: at(600_000),
+      stale: false,
+      stale_reasons: [],
+    });
+    const agents = result(await h.call(DEV_BOT, "list_agents")).agents as Record<string, unknown>[];
+    expect(agents.map((agent) => agent.agent)).toContain(`${MCP}/muse`);
+    // Its Agent list is what it declared; only a device on a socket is re-read.
+    expect(h.refreshed).toEqual([LAPTOP]);
+  });
+
+  it("is notified of a stored message without being re-read", async () => {
+    h.now = at(60_000);
+    result(await h.call(DEV_BOT, "send_message", { to: `${MCP}/muse`, body: "hello muse" }));
+    expect(h.notified).toEqual([`${MCP}/muse`]);
+    expect(h.refreshed).toEqual([]);
+  });
+
+  it("is gone once it has not checked in for longer than the grace", async () => {
+    h.now = at(600_001);
+    const devices = result(await h.call(DEV_BOT, "list_devices")).devices as Record<string, unknown>[];
+    expect(devices.map((device) => device.device_id)).toEqual([LAPTOP]);
+    expect(errorCode(await h.call(DEV_BOT, "send_message", { to: `${MCP}/muse`, body: "anyone?" }))).toBe(
+      "device_unreachable",
+    );
+    expect(h.notified).toEqual([]);
   });
 });
 

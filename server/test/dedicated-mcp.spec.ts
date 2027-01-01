@@ -1,7 +1,8 @@
-import { env, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RELAY_NOTICE } from "../src/contract/notice.js";
 import { sha256 } from "../src/devices/dots/index.js";
+import { RemoteMcpDevice } from "../src/mounts/mcp/host.js";
 import { authHeaders, BOT_DEVELOPER, connectDevice, fetchAs, okResult, ORIGIN, routerStub, sayHello, TEST_CLIENT_ID } from "./helpers.js";
 
 const MUSE = "cf:remote-mcp/muse";
@@ -105,13 +106,10 @@ it("delivers one notification per message to Muse and never moves its read posit
     expect((await tool("/muse/mcp", "list_messages", { unnotified_only: true })).messages).toEqual([]);
     expect(gmail).toHaveBeenCalledTimes(4);
 
-    // A reconnect must not send the same notice again: the router holds the
-    // notified state.
-    await runInDurableObject(routerStub(), (_instance, state) => {
-      for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "reconnect");
-    });
-    await vi.waitFor(async () => expect(await runInDurableObject(routerStub(), (_instance, state) =>
-      state.getWebSockets("cf:remote-mcp").filter(socket => socket.readyState === 1).length)).toBe(0));
+    // The router wakes Muse without a socket, and a check-in must not send the
+    // same notice again: the router holds the notified state.
+    expect(await runInDurableObject(routerStub(), (_instance, state) => state.getWebSockets().length)).toBe(1);
+    expect(await runDurableObjectAlarm(muse)).toBe(true);
     await tool("/muse/mcp", "list_agents");
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(notices).toHaveLength(2);
@@ -314,3 +312,117 @@ it("verifies and signs Dots deliveries, retries with the same ID, and isolates s
     await laptop.closed;
   }
 });
+
+type CallTool = (agentId: string, tool: string, args: Record<string, unknown>) => Promise<unknown>;
+
+/** The Remote MCP device's router calls, as (agent, tool), across every instance. */
+function spyRouterCalls() {
+  const spy = vi.spyOn(RemoteMcpDevice.prototype as unknown as { callTool: CallTool }, "callTool");
+  return (tool: string) => spy.mock.calls.filter((call) => call[1] === tool).length;
+}
+
+/**
+ * Mark the live instance, evict it, and return a check that a later instance is
+ * a new one. Eviction waits for the instance's pending work, such as a Dots
+ * callback challenge's 10 s abort timer.
+ */
+async function evict(object: DurableObjectStub) {
+  await runInDurableObject(object, (instance) => { Reflect.set(instance, "evictionMarker", true); });
+  await evictDurableObject(object);
+  return () => runInDurableObject(object, (instance) => Reflect.get(instance, "evictionMarker"));
+}
+
+it("wakes an evicted Muse with the router's notify and mails a new message once", async () => {
+  const muse = stub("remote-mcp");
+  const notices: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
+    const url = String(target);
+    if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "fake-access" });
+    if (url === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") {
+      const { raw } = JSON.parse(String(init?.body));
+      const bytes = Uint8Array.from(atob(String(raw).replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+      notices.push(new TextDecoder().decode(bytes));
+      return Response.json({ id: "fake-gmail-id" });
+    }
+    throw new Error("unexpected fetch: " + url);
+  });
+  const routerCalls = spyRouterCalls();
+  // The Worker's env object outlives an instance, so the credentials survive the eviction.
+  await runInDurableObject(muse, (instance) => {
+    Object.assign(Reflect.get(instance, "env"), {
+      MUSE_GMAIL_CLIENT_ID: "fake-client", MUSE_GMAIL_CLIENT_SECRET: "fake-secret", MUSE_GMAIL_REFRESH_TOKEN: "fake-refresh",
+    });
+  });
+  const laptop = await connectDevice({ host: "evict-tests" });
+  try {
+    await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
+    await tool("/muse/mcp", "list_agents");
+    const marker = await evict(muse);
+
+    const sent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "after sleep" }));
+    const id = (sent.message as { message_id: string }).message_id;
+    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    await vi.waitFor(() => expect(routerCalls("mark_notified")).toBe(1));
+    expect(notices[0]).toContain(id);
+    expect(await marker()).toBeUndefined();
+    expect((await tool("/muse/mcp", "get_message", { message_id: id })).message.state).toBe("notified");
+
+    // The next check-in resyncs only what is unnotified: nothing is sent twice.
+    expect(await runDurableObjectAlarm(muse)).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(notices).toHaveLength(1);
+    expect(routerCalls("mark_notified")).toBe(1);
+  } finally {
+    laptop.close();
+    await laptop.closed;
+  }
+});
+
+it("wakes an evicted Dots with its name and owner restored and delivers a new message once", async () => {
+  const deliveries: SignedDelivery[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_target, init) => {
+    const request: SignedDelivery = JSON.parse(String(init?.body));
+    const body = JSON.parse(request.body);
+    if (body.type === "verification") {
+      return Response.json({ challenge: body.challenge }, { headers: { "x-dots-callback-status": "200" } });
+    }
+    deliveries.push(request);
+    return new Response(null, { headers: { "x-dots-callback-status": "204" } });
+  });
+  const routerCalls = spyRouterCalls();
+  const path = "/dots/mcp";
+  expect((await rpc(path, "events/subscribe", {
+    name: "inbox.unread", arguments: {}, delivery: { mode: "webhook", url: callback, secret },
+  })).result.id).toEqual(expect.any(String));
+  const dotsName = `dots:${await sha256(TEST_CLIENT_ID)}`;
+  const dots = stub(dotsName);
+  const laptop = await connectDevice({ host: "dots-evict-tests" });
+  try {
+    await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
+    await tool(path, "list_agents");
+    const marker = await evict(dots);
+
+    const sent = okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: `cf:${dotsName}/dots`, body: "after sleep" }));
+    const id = (sent.message as { message_id: string }).message_id;
+    await vi.waitFor(() => expect(deliveries).toHaveLength(1), { timeout: 4000 });
+    expect(JSON.parse(deliveries[0]!.body).data).toEqual({ message_id: id });
+    expect(routerCalls("mark_notified")).toBe(1);
+    expect(await marker()).toBeUndefined();
+    // The new instance read its name and owner back from storage: it spoke to
+    // the router as the same device, and the owner still holds the subscription.
+    const devices = okResult(await laptop.call(BOT_DEVELOPER, "list_devices")).devices as { device_id: string; name: string; connected: boolean }[];
+    expect(devices.find((device) => device.device_id === `cf:${dotsName}`)).toMatchObject({ name: "Dots", connected: true });
+    expect(await runInDurableObject(dots, (_instance, state) =>
+      state.storage.sql.exec("SELECT owner FROM mcp_device").one().owner)).toBe(TEST_CLIENT_ID);
+    expect(await runInDurableObject(dots, (_instance, state) =>
+      state.storage.sql.exec("SELECT count(*) AS n FROM dots_outbox WHERE message_id = ?", id).one().n)).toBe(1);
+
+    expect(await runDurableObjectAlarm(dots)).toBe(true);
+    expect(deliveries).toHaveLength(1);
+    expect(routerCalls("mark_notified")).toBe(1);
+  } finally {
+    laptop.close();
+    await laptop.closed;
+  }
+}, 30_000);
+

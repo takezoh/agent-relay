@@ -88,9 +88,9 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 | `relay_read_positions` | One read position (`seq`) per recipient Agent |
 | `relay_device_tools` | Each device's declared tool list, as JSON |
 
-- `send_message` stores the message and sends `notify` to the recipient's device if it is connected. That is delivery; nothing is queued or retried, and there is no alarm.
+- `send_message` stores the message and sends `notify` to the recipient's device if it is connected: over its socket, or, for a Remote MCP device, as a wake-up of its object. That is delivery; nothing is queued or retried, and there is no alarm.
 - After every `hello`, the router sends `notify` for each of the device's Agents that has a message the device has not notified yet.
-- Before a send, the router asks a connected recipient device to re-read its Agents (`agents_refresh`) and waits up to `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`. `list_agents` does the same for every connected device.
+- Before a send, the router asks a recipient device on a socket to re-read its Agents (`agents_refresh`) and waits up to `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS`. `list_agents` does the same for every device on a socket.
 - Maintenance runs lazily on incoming frames: devices past the grace period are removed, and up to 200 messages past the retention period are deleted per frame. Every read path applies the retention rule itself, so when deletion runs does not change what anyone sees.
 - A `hello` with another protocol revision gets `error` (`protocol_mismatch`) and the socket is closed with 1002.
 - Device tools: `hello` and `tools_snapshot` replace a device's stored tool list. `call_device_tool` sends one `tool_call` to the target device's newest socket and waits in memory for its `tool_result`: at most the call's `timeout_seconds`, at most 16 calls per device, and the call ends as `tool_outcome_unknown` if that socket closes. Only the target device can answer its call. Nothing about a call is stored. See "Device tools" in `protocol/README.md`.
@@ -100,10 +100,11 @@ One `MessageRouter` named `router` holds every device's WebSocket through the Hi
 Each device runs as its own `RemoteMcpDevice` host instance. Muse uses the object named `remote-mcp`, device id `cf:remote-mcp`; Duet and Dots use their own objects. The generic `/mcp/<agent>` route is retired: a client reaches a device only through its `/<device>/mcp` mount.
 
 - An MCP Agent is registered on its first call and declared to the router. It stops being declared `RELAY_MCP_AGENT_IDLE_SECONDS` after its last call; its next call declares it again. Active Dots subscriptions keep their agent declared. Messages stay in the router until the retention period ends.
-- Each tool call becomes a `call` on the device's one WebSocket to the router. `last_call_at` is recorded before any await, and the declaration is sent before the call, so the router always sees the Agent declared before its call.
+- The device holds no socket. Each tool call becomes one `call` frame posted to the router's internal `/inbound` over the Durable Object binding, and the router's frames come back in the answer. `last_call_at` is recorded before any await, and a call is sent only after the declaration before it was answered, so the router always sees the Agent declared before its call.
 - A call waits `RELAY_MCP_CALL_TIMEOUT_SECONDS` for the router's answer; a `call_device_tool` waits its `timeout_seconds` plus 5 seconds instead.
 - It declares no device tools and answers a `tool_call` with `unknown_tool`.
-- An alarm every `RELAY_MCP_KEEPALIVE_SECONDS` keeps the link open while Agents are declared and withdraws idle Agents. When none is left, the link is closed.
+- An alarm every `RELAY_MCP_KEEPALIVE_SECONDS` says `hello` while Agents are declared, so the router sees the device within its grace and resends any notify it missed, and withdraws idle Agents. When none is left, the alarm stops.
+- Between alarms the router wakes the object with the `notify` frame (`POST /notify` over the binding) when one of its Agents gets a message; the object sleeps otherwise. The router learns the object's name from the `x-relay-object` header on each frame the device posts.
 - The router sends generic unread hints. Muse delivers every message by email, Dots can deliver an MCP Event, and Duet reads its inbox through the relay tools.
 
 ### Dedicated client configuration
@@ -161,13 +162,13 @@ Nonsecret settings are in `[vars]` in `wrangler.toml`. All boundaries are inclus
 | Name | Default | Meaning |
 |---|---|---|
 | `DEVICE_AUTH` | `reject` | `access-jwt` or `stub`. All other values deny access. |
-| `RELAY_DEVICE_GRACE_SECONDS` | `600` | How long a disconnected device stays reachable and keeps its Agents |
+| `RELAY_DEVICE_GRACE_SECONDS` | `600` | How long a device stays reachable after it was last seen, unless it holds a socket (`protocol/README.md`, Reachability) |
 | `RELAY_MESSAGE_RETENTION_SECONDS` | `604800` | Messages are deleted this long after they were created, read or not |
 | `RELAY_AGENTS_STALE_SECONDS` | `900` | How old a device's Agent list may be before `list_devices` calls that device stale |
 | `RELAY_AGENTS_REFRESH_TIMEOUT_SECONDS` | `5` | How long the router waits for a device's Agent re-read. A late answer is still stored. |
 | `RELAY_MCP_AGENT_IDLE_SECONDS` | `604800` | An MCP Agent stops being declared this long after its last call |
 | `RELAY_MCP_CALL_TIMEOUT_SECONDS` | `15` | How long one MCP call waits for the router |
-| `RELAY_MCP_KEEPALIVE_SECONDS` | `120` | How often the Remote MCP device checks its link |
+| `RELAY_MCP_KEEPALIVE_SECONDS` | `120` | How often the Remote MCP device says `hello` to the router while it declares an Agent |
 
 The Worker refuses every request with `invalid_configuration` when the retention period is shorter than the MCP idle period (an MCP client that reads its inbox once per idle period must never lose an unread message), or when the keepalive is not below the grace period.
 

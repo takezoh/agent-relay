@@ -2,7 +2,7 @@
   {
     "name": "list_agents",
     "title": "List agents",
-    "description": "Every Agent on every reachable device, including yourself (self: true). Each entry carries device_id and agent, its address (\"<device_id>/<agent_id>\"), which send_message takes as `to`. A connected device is re-read first, so this call may wait a few seconds and drops an Agent the device no longer declares.",
+    "description": "Every Agent on every reachable device, including yourself (self: true). Each entry carries device_id and agent, its address (\"<device_id>/<agent_id>\"), which send_message takes as `to`. A device on a socket is re-read first, so this call may wait a few seconds and drops an Agent the device no longer declares.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -12,7 +12,7 @@
   {
     "name": "list_devices",
     "title": "List devices",
-    "description": "Every device the relay can reach, with its identity and presence. A device hosts Agents (see list_agents) and may publish tools (see get_device_tools). reachable_until is when a disconnected device stops being reachable; stale says its Agent list may be out of date.",
+    "description": "Every device the relay can reach, with its identity and presence. A device hosts Agents (see list_agents) and may publish tools (see get_device_tools). connected means a call or a notify reaches the device now: it holds a socket, or it has no socket but the relay reaches it without one and it checked in within the grace period. reachable_until is when the device stops being reachable unless it is seen again (null while it holds a socket); stale says its Agent list may be out of date, with offline among stale_reasons when the device is not connected.",
     "inputSchema": {
       "type": "object",
       "properties": {},
