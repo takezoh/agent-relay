@@ -14,7 +14,7 @@ import { readSettings, settingsProblems } from "../src/shared/settings.js";
 import { formatAgentRef, parseAgentRef, type Sender } from "../src/contract/agent.js";
 import {
   clampObservedAt,
-  isReachable,
+  presence,
   reachableUntil,
   snapshotStaleness,
   unreachableDeviceIds,
@@ -66,18 +66,25 @@ describe("agent addresses", () => {
   });
 });
 
-describe("reachability (one grace for every device)", () => {
+describe("presence (one grace for every device)", () => {
   const facts = { lastSeen: T0, graceSeconds: 600 };
 
-  it("is inclusive at the grace and off one millisecond later", () => {
-    expect(isReachable({ ...facts, connected: false, now: at(600_000) })).toBe(true);
-    expect(isReachable({ ...facts, connected: false, now: at(600_001) })).toBe(false);
+  it("keeps a device that lost its socket away until the grace, inclusive, and gone one millisecond later", () => {
+    expect(presence({ ...facts, socket: false, routed: false, now: at(600_000) })).toBe("away");
+    expect(presence({ ...facts, socket: false, routed: false, now: at(600_001) })).toBe("gone");
   });
 
-  it("is always reachable while connected", () => {
-    expect(isReachable({ ...facts, connected: true, now: at(10 * 600_000) })).toBe(true);
-    expect(reachableUntil({ ...facts, connected: true })).toBeNull();
-    expect(reachableUntil({ ...facts, connected: false })).toBe(at(600_000));
+  it("is connected while a socket is open, however long ago the device was seen", () => {
+    expect(presence({ ...facts, socket: true, routed: false, now: at(10 * 600_000) })).toBe("connected");
+    expect(reachableUntil({ ...facts, socket: true })).toBeNull();
+    expect(reachableUntil({ ...facts, socket: false })).toBe(at(600_000));
+  });
+
+  it("calls a routed device connected while it checks in, and gone once it stops for longer than the grace", () => {
+    expect(presence({ ...facts, socket: false, routed: true, now: at(0) })).toBe("connected");
+    expect(presence({ ...facts, socket: false, routed: true, now: at(600_000) })).toBe("connected");
+    expect(presence({ ...facts, socket: false, routed: true, now: at(600_001) })).toBe("gone");
+    expect(presence({ lastSeen: "not a time", graceSeconds: 600, socket: false, routed: true, now: T0 })).toBe("gone");
   });
 
   it("sweeps only devices that are disconnected and past the grace", () => {

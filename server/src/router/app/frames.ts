@@ -134,7 +134,7 @@ export async function handleFrame(
           transfers: host.transfers,
           now,
           settings,
-          isConnected: (id) => host.openSockets(id).length > 0,
+          hasSocket: (id) => host.openSockets(id).length > 0,
           refreshAgents: (id) => host.requestRefresh(id, settings),
           notify: (id, agentId) => host.notify(id, agentId),
           newMessageId,

@@ -65,6 +65,8 @@ export class MemoryStore implements StorePort {
     this.devices.delete(deviceId);
     this.agents.delete(deviceId);
     this.tools.delete(deviceId);
+    this.targets.delete(deviceId);
+    this.objects.delete(deviceId);
   }
 
   listAgents(deviceId: string): AgentRow[] {
@@ -89,12 +91,13 @@ export class MemoryStore implements StorePort {
   }
 
   private readonly targets = new Map<string, string>();
+  private readonly objects = new Map<string, string>();
 
   replaceDeviceTools(deviceId: string, tools: readonly ToolDefinition[], skipped: number, now: string): void {
     this.tools.set(deviceId, { tools: [...tools], updated_at: now, skipped });
   }
 
-  setDeviceTarget(deviceId: string, url: string): void {
+  setDeviceTarget(deviceId: string, url: string, _now: string): void {
     this.targets.set(deviceId, url);
   }
 
@@ -104,6 +107,14 @@ export class MemoryStore implements StorePort {
 
   deviceTarget(deviceId: string): string | undefined {
     return this.targets.get(deviceId);
+  }
+
+  setDeviceObject(deviceId: string, name: string, _now: string): void {
+    this.objects.set(deviceId, name);
+  }
+
+  deviceObject(deviceId: string): string | undefined {
+    return this.objects.get(deviceId);
   }
 
   setAgentsRefreshError(deviceId: string, error: string): void {

@@ -63,7 +63,7 @@ export interface StorePort {
   /** Insert or update; absent optional fields keep their stored value. */
   upsertDevice(row: Omit<DeviceRow, "agents_observed_at" | "agents_refresh_error">): void;
   touchDevice(deviceId: string, now: string): void;
-  /** Remove a device, its Agents and its tools. Messages stay (they expire on their own). */
+  /** Remove a device, its Agents, its tools and its routes. Messages stay (they expire on their own). */
   deleteDevice(deviceId: string): void;
 
   listAgents(deviceId: string): AgentRow[];
@@ -83,6 +83,14 @@ export interface StorePort {
   setDeviceTarget(deviceId: string, url: string, now: string): void;
   clearDeviceTarget(deviceId: string): void;
   deviceTarget(deviceId: string): string | undefined;
+
+  /**
+   * The object in this Worker that is this device (its Durable Object name),
+   * which the router wakes with a notify when the device holds no socket.
+   * Absent means the device is not an object of this Worker.
+   */
+  setDeviceObject(deviceId: string, name: string, now: string): void;
+  deviceObject(deviceId: string): string | undefined;
 
   /** Store a message; `duplicate` when its idempotency key is already used. */
   insertMessage(record: MessageRecord): { inserted: true; record: MessageRecord } | { inserted: false };
