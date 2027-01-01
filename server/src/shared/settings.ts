@@ -20,7 +20,7 @@ export const DEFAULT_AGENTS_REFRESH_TIMEOUT_SECONDS = 5;
 export const DEFAULT_MCP_AGENT_IDLE_SECONDS = 7 * 24 * 60 * 60;
 /** How long the Remote MCP device waits for the router's answer to one call. */
 export const DEFAULT_MCP_CALL_TIMEOUT_SECONDS = 15;
-/** How often the Remote MCP device checks its router connection (under the grace). */
+/** How often the Remote MCP device checks in with the router (under the grace). */
 export const DEFAULT_MCP_KEEPALIVE_SECONDS = 120;
 
 export interface RelaySettings {

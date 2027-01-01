@@ -105,13 +105,10 @@ it("delivers one notification per message to Muse and never moves its read posit
     expect((await tool("/muse/mcp", "list_messages", { unnotified_only: true })).messages).toEqual([]);
     expect(gmail).toHaveBeenCalledTimes(4);
 
-    // A reconnect must not send the same notice again: the router holds the
-    // notified state.
-    await runInDurableObject(routerStub(), (_instance, state) => {
-      for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "reconnect");
-    });
-    await vi.waitFor(async () => expect(await runInDurableObject(routerStub(), (_instance, state) =>
-      state.getWebSockets("cf:remote-mcp").filter(socket => socket.readyState === 1).length)).toBe(0));
+    // The router wakes Muse without a socket, and a check-in must not send the
+    // same notice again: the router holds the notified state.
+    expect(await runInDurableObject(routerStub(), (_instance, state) => state.getWebSockets().length)).toBe(1);
+    expect(await runDurableObjectAlarm(muse)).toBe(true);
     await tool("/muse/mcp", "list_agents");
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(notices).toHaveLength(2);

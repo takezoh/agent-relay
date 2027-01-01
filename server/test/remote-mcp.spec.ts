@@ -1,8 +1,8 @@
 /**
  * The Remote MCP device through the real Worker: an MCP client posts to
- * /<device>/mcp, the MCP host relays each tool call to the router over
- * its own device socket, and a daemon-like test device on /device/ws is on the
- * other side.
+ * /<device>/mcp, the MCP host relays each tool call to the router as one
+ * frame over the binding (no socket), and a daemon-like test device on
+ * /device/ws is on the other side.
  */
 
 import { env, reset, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
@@ -202,16 +202,36 @@ describe("the 7-day rule", () => {
 });
 
 describe("router link", () => {
-  it("reconnects when the router closed its socket", async () => {
-    await withLaptop(async () => {
+  function museDevice(devices: Frame[]): Frame | undefined {
+    return devices.find((device) => device.device_id === "cf:remote-mcp");
+  }
+
+  it("holds no socket to the router and is listed as connected while it checks in", async () => {
+    await withLaptop(async (laptop) => {
       expect((await museTool("list_agents")).isError).toBe(false);
+      expect(await runInDurableObject(routerStub(), (_instance, state) => state.getWebSockets().length)).toBe(1);
+      const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_devices"));
+      expect(museDevice(listed.devices as Frame[])).toMatchObject({ connected: true, stale: false, stale_reasons: [] });
+    });
+  });
+
+  it("is gone once it stops checking in for longer than the grace, and back after its next alarm", async () => {
+    await withLaptop(async (laptop) => {
+      expect((await museTool("list_agents")).isError).toBe(false);
+      const old = new Date(Date.now() - 601_000).toISOString();
       await runInDurableObject(routerStub(), (_instance, state) => {
-        for (const socket of state.getWebSockets("cf:remote-mcp")) socket.close(1001, "test");
+        state.storage.sql.exec(`UPDATE relay_devices SET last_seen = ? WHERE device_id = 'cf:remote-mcp'`, old);
       });
-      // The next calls may race the close; the device reconnects on demand.
-      let result = await museTool("list_agents");
-      if (result.isError) result = await museTool("list_agents");
-      expect(result.isError, JSON.stringify(result.structured)).toBe(false);
+      expect(errorCode(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "anyone?" }))).toBe(
+        "device_unreachable",
+      );
+      expect(museDevice(okResult(await laptop.call(BOT_DEVELOPER, "list_devices")).devices as Frame[])).toBeUndefined();
+
+      expect(await runDurableObjectAlarm(remoteMcpStub())).toBe(true);
+      const back = museDevice(okResult(await laptop.call(BOT_DEVELOPER, "list_devices")).devices as Frame[]);
+      expect(back).toMatchObject({ connected: true, stale_reasons: [] });
+      expect(Date.parse(String(back?.last_seen))).toBeGreaterThan(Date.parse(old));
+      okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "welcome back" }));
     });
   });
 });

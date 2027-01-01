@@ -16,7 +16,7 @@ Remote MCP host                              Daemon host
 ┌─ Cloudflare Worker (server/) ─────────────┐   daemon/ (Go, one per computer)
 │ RemoteMcpDevice DO instances              │         │ WSS /device/ws
 │   independent device hosts                │         │ (Access Service Token)
-│        │ internal WebSocket (DO binding)  │         │
+│        │ one frame per request (binding)  │         │
 │        ▼                                  │         │
 │ MessageRouter DO  "router"  ◀─────────────┼─────────┘
 │   devices, Agents, inboxes, read state    │
@@ -24,7 +24,7 @@ Remote MCP host                              Daemon host
 └───────────────────────────────────────────┘
 ```
 
-- **Router** (`server/src/router/`). One `MessageRouter` Durable Object named `router`. It keeps the device directory, each device's Agent list, the messages, and read state. It has no public MCP endpoint: every caller is a device on a WebSocket.
+- **Router** (`server/src/router/`). One `MessageRouter` Durable Object named `router`. It keeps the device directory, each device's Agent list, the messages, and read state. It has no public MCP endpoint: every caller is a device, on a WebSocket or, inside the Worker, one frame per request.
 - **Device mounts** (`server/src/mounts/mcp/`). `/<device>/mcp` serves the MCP surface of one device. The device implementations live under `server/src/devices/`; their concrete behavior, addresses and tool surfaces are in [`docs/devices.md`](docs/devices.md).
 - **Device hosts**. The daemon process (`daemon/`) runs one `relayd` per computer, hosts a device, provides the Local MCP server, and connects to the router over WSS. The server process (`RemoteMcpDevice`) hosts a device per `/<device>/mcp`. The router sees the Device, not the host.
 - **Attachments and handoff surfaces** (`server/src/surfaces/`). `/cap/transfers/...` serves capability-scoped uploads and downloads. Handoff is an opt-in surface, not part of the device contract.
@@ -58,7 +58,7 @@ protocol/        Frames, JSON Schema, fixtures, tools.json
 - **Sender**: a message comes from an Agent or from the device itself. The sender is tagged (`kind: agent | device`) with the device id always present, so nothing has to be inferred from an address string. A device sends and never receives: it has no inbox, no read position and no reply target.
 - **Delivery port**: the device's own mechanism for handing a message to its Agent, such as a bot chat or an email. The router never sees the port; it only stores messages and notifies the device.
 - **Delivery** is storing the message in the recipient's inbox, inside `send_message`. There is no queue and no retry state on the router. Only an Agent receives.
-- **notify** tells a connected device that one of its Agents has a message the device has not notified yet. It is a hint. The router sends it after each stored message and again after every `hello`.
+- **notify** tells a connected device that one of its Agents has a message the device has not notified yet. It is a hint. The router sends it after each stored message (over the socket, or as a wake-up of a Remote MCP device's object) and again after every `hello`.
 - **Notification** is the recipient device's own record: `mark_notified(message_id)` moves a message from `delivered` to `notified`, once per message (a device may deliver out of order, so there is no position). The device scans `list_messages` with `unnotified_only`.
 - **Read state** is the recipient's cumulative read position plus per-message receipts. `acknowledge(message_id)` advances the position to that message; it and every earlier message are read. `mark_read(message_id)` marks only that message, leaving earlier messages unread. The message field `state` (`delivered`, `notified` or `read`) is the whole of it. A device that sent a message cannot see its state, because reading is the recipient's.
 - **Retention**: messages are deleted 7 days after they were created, read or not. An MCP Agent stops being declared 7 days after its last call; the next call declares it again. An upload that never completes is closed at its deadline; attachment bytes are removed when the transfer closes or the message is acknowledged.

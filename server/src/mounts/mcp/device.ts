@@ -20,7 +20,6 @@ export interface DeviceContext {
   wake(): Promise<void>;
   /** Record one Agent call in the host registry, without a router call. */
   touch(agentId: string, now: string): void;
-  ensureLink(): Promise<unknown>;
   waitUntil(promise: Promise<unknown>): void;
 }
 
