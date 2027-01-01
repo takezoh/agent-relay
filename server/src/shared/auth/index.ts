@@ -18,8 +18,9 @@
  * The device id always comes from the verified credential, never from a frame
  * (design F10): `ws:<client id>`. The authentication mode is a property of the
  * whole deployment, so it is not part of the id. Several computers may share
- * one Service Token, so the daemon also sends a host name in `X-Relay-Host` on
- * `/device/ws`; it is folded into the id as `ws:<client id>:<host>`. The host
+ * one Service Token, so a device also sends a host name in `X-Relay-Host` on
+ * the device routes (`/device/ws`, `/device/frames`, `/device/tools`); it is
+ * folded into the id as `ws:<client id>:<host>`. The host
  * name is a label within one token, not a credential, so it is never read on
  * `/mcp`. On `/mcp` the identity only decides whether the caller may use the
  * Remote MCP device; the Agent is the path.
@@ -29,14 +30,14 @@ import { constantTimeEqual } from "../identity.js";
 
 /** A verified caller. */
 export interface Principal {
-  /** `ws:<client id>[:<host>]`; meaningful for `/device/ws` only. */
+  /** `ws:<client id>[:<host>]`; meaningful for the device routes only. */
   deviceId: string;
   /** Access service token id (or user email / subject for a user token). */
   clientId: string;
   via: "stub" | "access-jwt";
 }
 
-/** Prefix of every device id derived from an Access credential on `/device/ws`. */
+/** Prefix of every device id derived from an Access credential on the device routes. */
 export const DEVICE_ID_PREFIX = "ws";
 
 export type DeviceAuthMode = "reject" | "stub" | "access-jwt";
@@ -87,7 +88,7 @@ export type DeviceAuthDecision =
   | { ok: true; identity: Principal & Pick<VerifiedAccessIdentity, "email" | "subject"> }
   | { ok: false; status: number; code: string; message: string };
 
-/** Stable host name of the computer running the daemon (device route only). */
+/** Stable host name of the device within its Service Token (device routes only). */
 export const HOST_HEADER = "x-relay-host";
 /** RFC 1123 label style: letters, digits, '.', '_' or '-'; 1-63 characters. */
 const HOST_NAME_PATTERN = /^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$/;
@@ -147,7 +148,7 @@ export function deviceIdFor(clientId: string, host?: string): string {
 
 export interface AuthenticateInput {
   headers: HeaderSource;
-  /** Raw `X-Relay-Host` value; pass it only for `/device/ws`. */
+  /** Raw `X-Relay-Host` value; pass it only for the device routes. */
   host?: string;
   mode?: unknown;
   config?: DeviceAuthConfig;

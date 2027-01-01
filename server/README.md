@@ -67,11 +67,13 @@ env.d.ts                Env type. Secrets are optional so the Worker can start a
 |---|---|---|---|
 | `GET /healthz` | anyone | none | the Worker |
 | `GET /device/ws` (WebSocket) | a daemon | Access Service Token, audience `ACCESS_AUD_DEVICE` | `MessageRouter` `/ws`, with device id `ws:<client id>[:<host>]` |
+| `POST /device/frames` | a device without a socket | same | `MessageRouter` `/inbound`, one `call` frame, same device id |
+| `PUT`, `DELETE /device/tools` | a device without a socket | same | `MessageRouter` `/tools`: its tools, delivery target and target secret, same device id |
 | `POST /muse/mcp` | Muse | `ACCESS_AUD_MUSE` | `cf:remote-mcp/muse` |
 | `POST /duet/mcp` | Duet | `ACCESS_AUD_DUET` | `cf:duet/duet` |
 | `POST /dots/mcp` | Dots | `ACCESS_AUD_DOTS` and `DOTS_ACCESS_SUBJECTS` | `cf:dots:<SHA-256 of verified subject>/dots` |
 
-- Every device route is under `/device/`, which one Access application (path `/device/*`) protects. Only `/device/ws` exists today. The v1 path `/ws/device` was removed with protocol v1 and returns 404.
+- Every device route is under `/device/`, which one Access application (path `/device/*`) protects. `X-Relay-Host` is folded into the device id on each of them, so a device keeps its id whether it holds a socket or speaks HTTP. The v1 path `/ws/device` was removed with protocol v1 and returns 404.
 - `/mcp` alone returns 404 `agent_required`. An agent id is 1–63 characters of `[a-z0-9_-]`, starting with a letter or digit; anything else is `invalid_agent_path`.
 - MCP is Streamable HTTP with JSON responses only: one JSON-RPC message per POST. Other methods return 405.
 - The router's `/ws` is not routed from outside. The Worker entry reaches it after authenticating a daemon, and the Remote MCP device reaches it through the Durable Object binding. Either way the caller sets `x-relay-device`, and that is the only place a device id comes from.

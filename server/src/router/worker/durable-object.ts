@@ -42,11 +42,13 @@ import { newMessageId, retentionCutoff } from "../domain/messaging.js";
 import { resyncTargets } from "../domain/notify.js";
 import { MAX_TOOL_CALLS_PER_DEVICE } from "../../contract/tools.js";
 import { createSqlStore, resetLegacyStore, SCHEMA } from "./store.js";
-import type { StorePort } from "../ports/store.js";
+import type { DeviceTarget, StorePort } from "../ports/store.js";
 
 /** Set by the trusted caller (Worker entry or Remote MCP device): the device id. */
 /** How many expired messages one frame deletes at most. */
 export const RETENTION_SWEEP_LIMIT = 200;
+/** What a device may choose as the secret for its delivery target. */
+const TARGET_SECRET = /^[\x21-\x7e]{32,256}$/;
 
 type RefreshWaiter = (outcome: RefreshOutcome) => void;
 
@@ -130,7 +132,7 @@ export class MessageRouter extends DurableObject<Env> {
       return json({ ok: true }, 200);
     }
     const body = (await request.json().catch(() => null)) as
-      | { url?: unknown; tools?: unknown }
+      | { url?: unknown; secret?: unknown; tools?: unknown }
       | null;
     const url = typeof body?.url === "string" ? body.url.trim() : "";
     let parsed: URL;
@@ -142,10 +144,20 @@ export class MessageRouter extends DurableObject<Env> {
     if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "" || url.length > 512) {
       return json({ error: { code: "invalid_url", message: "url must be an absolute https URL." } }, 400);
     }
+    const secret = typeof body?.secret === "string" ? body.secret : "";
+    if (!TARGET_SECRET.test(secret)) {
+      return json(
+        { error: { code: "invalid_secret", message: "secret must be 32-256 printable ASCII characters without spaces." } },
+        400,
+      );
+    }
     // A device reached only over HTTP still exists: register it so directory
     // entries, reachability and tool lists have a row to hang from.
     this.store.upsertDevice({ device_id: deviceId, connected_at: now, last_seen: now });
-    this.store.setDeviceTarget(deviceId, url, now);
+    this.store.setDeviceTarget(deviceId, { url, secret }, now);
+    // Over HTTP a device can declare no Agents (only a call is delivered), so
+    // without a socket its Agent list is empty as of now, not unknown.
+    if (this.openSockets(deviceId).length === 0) this.store.replaceAgents(deviceId, [], now);
     if (Array.isArray(body?.tools)) {
       this.store.replaceDeviceTools(deviceId, body.tools as never, 0, now);
     }
@@ -153,11 +165,11 @@ export class MessageRouter extends DurableObject<Env> {
   }
 
   /** One tool call over HTTP: the device answers in the response, or it is unknown. */
-  private async callToolOverHttp(target: string, request: ToolCallRequest): Promise<ToolCallOutcome> {
-    const response = await fetch(target, {
+  private async callToolOverHttp(target: DeviceTarget, request: ToolCallRequest): Promise<ToolCallOutcome> {
+    const response = await fetch(target.url, {
       method: "POST",
       redirect: "manual",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: `Bearer ${target.secret}` },
       body: JSON.stringify({
         type: "tool_call",
         call_id: newToolCallId(),

@@ -1,7 +1,8 @@
-import { reset, SELF } from "cloudflare:test";
+import { reset, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { carriesOverHttp } from "../src/router/domain/policy.js";
+import { resetLegacyStore, SCHEMA } from "../src/router/worker/store.js";
 import {
   authHeaders,
   BOT_DEVELOPER,
@@ -9,6 +10,7 @@ import {
   deviceIdFor,
   okResult,
   ORIGIN,
+  routerStub,
   sayHello,
   TEST_CLIENT_ID,
 } from "./helpers.js";
@@ -74,41 +76,94 @@ describe("what a delivery over HTTP may carry", () => {
 });
 
 describe("a device that declares where its tool calls go", () => {
-  it("answers a tool call over HTTP when it holds no socket", async () => {
-    const laptop = await connectDevice({ host: "laptop" });
-    await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
+  const SECRET = "router-only-secret-0123456789abcdef";
+  const PING = { name: "ping", description: "answers", inputSchema: { type: "object" } };
 
-    const declared = await SELF.fetch(`${ORIGIN}/device/tools`, {
+  function declare(body: Record<string, unknown>, host?: string) {
+    return SELF.fetch(`${ORIGIN}/device/tools`, {
       method: "PUT",
-      headers: { ...authHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({
-        url: "https://tools.example.com/call",
-        tools: [{ name: "ping", description: "answers", inputSchema: { type: "object" } }],
-      }),
+      headers: { ...authHeaders(), "content-type": "application/json", ...(host ? { "x-relay-host": host } : {}) },
+      body: JSON.stringify(body),
     });
-    expect(declared.status).toBe(200);
+  }
 
-    const seen: { tool?: string; caller?: string } = {};
+  it("answers a tool call over HTTP with its secret, under the id its socket would have", async () => {
+    const laptop = await connectDevice({ clientId: "laptop-client", host: "laptop", envOverrides: { DEVICE_AUTH_STUB_CLIENT_ID: "laptop-client" } });
+    await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
+    const declared = await declare({ url: "https://tools.example.com/call", secret: SECRET, tools: [PING] }, "slack-mcp");
+    expect(declared.status).toBe(200);
+    expect(await declared.text()).not.toContain(SECRET);
+
+    const device = deviceIdFor(TEST_CLIENT_ID, "slack-mcp");
+    const listed = okResult(await laptop.call(BOT_DEVELOPER, "list_devices"));
+    expect((listed.devices as { device_id: string }[]).find((entry) => entry.device_id === device)).toMatchObject({
+      connected: true,
+      stale: false,
+      stale_reasons: [],
+    });
+    const tools = okResult(await laptop.call(BOT_DEVELOPER, "get_device_tools", { device }));
+    expect(JSON.stringify([listed, tools])).not.toContain(SECRET);
+
+    const seen: { authorization?: string | null; tool?: string; caller?: string } = {};
     const stub = vi.spyOn(globalThis, "fetch").mockImplementation(async (_target, init) => {
       const frame = JSON.parse(String(init?.body));
+      seen.authorization = new Headers(init?.headers).get("authorization");
       seen.tool = frame.tool;
       seen.caller = frame.caller;
       return Response.json({ ok: true, result: { answered: true } });
     });
     try {
-      const answer = okResult(
-        await laptop.call(BOT_DEVELOPER, "call_device_tool", {
-          device: deviceIdFor(TEST_CLIENT_ID),
-          tool: "ping",
-          arguments: {},
-        }),
-      );
+      const answer = okResult(await laptop.call(BOT_DEVELOPER, "call_device_tool", { device, tool: "ping", arguments: {} }));
       expect(answer.result).toEqual({ answered: true });
-      expect(seen.tool).toBe("ping");
-      expect(seen.caller).toBe(`${deviceIdFor(TEST_CLIENT_ID, "laptop")}/${BOT_DEVELOPER}`);
+      expect(seen).toEqual({
+        authorization: `Bearer ${SECRET}`,
+        tool: "ping",
+        caller: `${deviceIdFor("laptop-client", "laptop")}/${BOT_DEVELOPER}`,
+      });
     } finally {
       stub.mockRestore();
       laptop.close();
     }
+  });
+
+  it("refuses a declaration without a usable secret and stores no target", async () => {
+    for (const secret of [undefined, "", "short", `${"x".repeat(31)} `, "x".repeat(257)]) {
+      const refused = await declare({ url: "https://tools.example.com/call", tools: [PING], ...(secret === undefined ? {} : { secret }) });
+      expect(refused.status).toBe(400);
+      expect(await refused.json<{ error: { code: string } }>()).toMatchObject({ error: { code: "invalid_secret" } });
+    }
+    const target = await runInDurableObject(routerStub(), (_instance, state) =>
+      state.storage.sql.exec("SELECT count(*) AS n FROM relay_device_targets").one().n);
+    expect(target).toBe(0);
+  });
+
+  it("sends over HTTP under the same device id as its socket", async () => {
+    const laptop = await connectDevice({ clientId: "laptop-client", host: "laptop", envOverrides: { DEVICE_AUTH_STUB_CLIENT_ID: "laptop-client" } });
+    await sayHello(laptop, [{ agent_id: BOT_DEVELOPER, name: "Developer" }]);
+    const response = await SELF.fetch(`${ORIGIN}/device/frames`, {
+      method: "POST",
+      headers: { ...authHeaders(), "content-type": "application/json", "x-relay-host": "slack-mcp" },
+      body: JSON.stringify({
+        type: "call", call_id: "c1", sender: { kind: "device" }, op: "send_message",
+        args: { to: `${deviceIdFor("laptop-client", "laptop")}/${BOT_DEVELOPER}`, body: "from slack" },
+      }),
+    });
+    const { frames } = await response.json<{ frames: { result: { message: { from: unknown } } }[] }>();
+    expect(frames[0]!.result.message.from).toEqual({ kind: "device", device_id: deviceIdFor(TEST_CLIENT_ID, "slack-mcp") });
+    laptop.close();
+  });
+
+  it("drops targets stored before they carried a secret", async () => {
+    await runInDurableObject(routerStub(), (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE relay_device_targets");
+      sql.exec("CREATE TABLE relay_device_targets (device_id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at TEXT NOT NULL)");
+      sql.exec("INSERT INTO relay_device_targets VALUES ('ws:old', 'https://old.example.com/', '2026-12-01T00:00:00.000Z')");
+      resetLegacyStore(sql);
+      for (const statement of SCHEMA) sql.exec(statement);
+      expect(sql.exec("SELECT name FROM pragma_table_info('relay_device_targets')").toArray().map((row) => row.name))
+        .toContain("secret");
+      expect(sql.exec("SELECT count(*) AS n FROM relay_device_targets").one().n).toBe(0);
+    });
   });
 });

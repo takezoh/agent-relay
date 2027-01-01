@@ -7,7 +7,7 @@
 import { sameSender, type Sender } from "../src/contract/agent.js";
 import type { MessageRecord } from "../src/router/domain/messaging.js";
 import type { ToolDefinition } from "../src/contract/tools.js";
-import type { AgentRow, DeviceRow, DeviceToolsRow, MessagePage, MessageQuery, StorePort } from "../src/router/ports/store.js";
+import type { AgentRow, DeviceRow, DeviceTarget, DeviceToolsRow, MessagePage, MessageQuery, StorePort } from "../src/router/ports/store.js";
 import type { AgentDecl } from "../src/contract/frames.js";
 
 export class MemoryStore implements StorePort {
@@ -90,22 +90,22 @@ export class MemoryStore implements StorePort {
     return row ? { ...row, tools: [...row.tools] } : null;
   }
 
-  private readonly targets = new Map<string, string>();
+  private readonly targets = new Map<string, DeviceTarget>();
   private readonly objects = new Map<string, string>();
 
   replaceDeviceTools(deviceId: string, tools: readonly ToolDefinition[], skipped: number, now: string): void {
     this.tools.set(deviceId, { tools: [...tools], updated_at: now, skipped });
   }
 
-  setDeviceTarget(deviceId: string, url: string, _now: string): void {
-    this.targets.set(deviceId, url);
+  setDeviceTarget(deviceId: string, target: DeviceTarget, _now: string): void {
+    this.targets.set(deviceId, { ...target });
   }
 
   clearDeviceTarget(deviceId: string): void {
     this.targets.delete(deviceId);
   }
 
-  deviceTarget(deviceId: string): string | undefined {
+  deviceTarget(deviceId: string): DeviceTarget | undefined {
     return this.targets.get(deviceId);
   }
 

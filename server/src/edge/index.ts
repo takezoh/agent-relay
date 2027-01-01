@@ -108,8 +108,11 @@ export default {
       : undefined;
     const decision = await authenticateDevice({
       headers: request.headers,
-      // The host name is a device label, read only on the daemon's route.
-      ...(route.kind === "device-ws" ? { host: request.headers.get(HOST_HEADER) ?? undefined } : {}),
+      // The host name is a device label, read on the device routes, so a device
+      // keeps its id whether it holds a socket or speaks HTTP.
+      ...(route.kind === "device-ws" || route.kind === "device-frames" || route.kind === "device-tools-declaration"
+        ? { host: request.headers.get(HOST_HEADER) ?? undefined }
+        : {}),
       ...authInputFromEnv(env),
       ...(verifyAccessJwt ? { verifyAccessJwt } : {}),
     });

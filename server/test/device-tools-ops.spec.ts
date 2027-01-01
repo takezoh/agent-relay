@@ -155,7 +155,7 @@ describe("call_device_tool", () => {
   it("calls a device that holds no socket but declared a target, until it stops checking in for longer than the grace", async () => {
     const h = harness();
     h.connected.delete(BOX);
-    h.store.setDeviceTarget(BOX, "https://box.example.com/tools", T0);
+    h.store.setDeviceTarget(BOX, { url: "https://box.example.com/tools", secret: "s".repeat(32) }, T0);
     h.now = at(600_000);
     const listed = ok(await h.call("get_device_tools", { device: BOX }));
     expect(listed.device).toMatchObject({ connected: true, reachable_until: at(600_000), stale_reasons: [] });
