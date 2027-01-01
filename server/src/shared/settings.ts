@@ -79,9 +79,11 @@ export function settingsProblems(settings: RelaySettings): string[] {
       `RELAY_MESSAGE_RETENTION_SECONDS (${settings.retentionSeconds}) must be at least RELAY_MCP_AGENT_IDLE_SECONDS (${settings.mcpAgentIdleSeconds}); otherwise unread messages can be deleted while their recipient is still declared.`,
     );
   }
-  if (settings.mcpKeepaliveSeconds >= settings.deviceGraceSeconds && settings.deviceGraceSeconds > 0) {
+  // A device without a socket is reachable only within the grace after it
+  // checks in, so a grace of 0 is refused too.
+  if (settings.mcpKeepaliveSeconds >= settings.deviceGraceSeconds) {
     problems.push(
-      `RELAY_MCP_KEEPALIVE_SECONDS (${settings.mcpKeepaliveSeconds}) must be below RELAY_DEVICE_GRACE_SECONDS (${settings.deviceGraceSeconds}); otherwise the Remote MCP device can drop out between checks.`,
+      `RELAY_MCP_KEEPALIVE_SECONDS (${settings.mcpKeepaliveSeconds}) must be below RELAY_DEVICE_GRACE_SECONDS (${settings.deviceGraceSeconds}); otherwise the Remote MCP device can drop out between check-ins.`,
     );
   }
   return problems;

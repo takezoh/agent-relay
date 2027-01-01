@@ -206,6 +206,38 @@ describe("router link", () => {
     return devices.find((device) => device.device_id === "cf:remote-mcp");
   }
 
+  it("declares its Agent on a request that never reaches the router", async () => {
+    await withLaptop(async (laptop) => {
+      expect((await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" })).status).toBe(200);
+      okResult(await laptop.call(BOT_DEVELOPER, "send_message", { to: MUSE, body: "right after initialize" }));
+    });
+  });
+
+  it("keeps its check-in alarm when requests that never reach the router keep coming", async () => {
+    expect((await museTool("list_agents")).isError).toBe(false);
+    const alarmAt = () => runInDurableObject(remoteMcpStub(), (_instance, state) => state.storage.getAlarm());
+    const first = await alarmAt();
+    expect(first).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await mcpPost("/muse/mcp", { jsonrpc: "2.0", id: 2, method: "tools/list" });
+    expect(await alarmAt()).toBe(first);
+  });
+
+  it("declares itself again when the router forgot it, and the call still succeeds", async () => {
+    await withLaptop(async (laptop) => {
+      expect((await museTool("list_agents")).isError).toBe(false);
+      const old = new Date(Date.now() - 601_000).toISOString();
+      await runInDurableObject(routerStub(), (_instance, state) => {
+        state.storage.sql.exec(`UPDATE relay_devices SET last_seen = ? WHERE device_id = 'cf:remote-mcp'`, old);
+      });
+      // Any frame sweeps the device past its grace.
+      okResult(await laptop.call(BOT_DEVELOPER, "list_devices"));
+      const listed = await museTool("list_agents");
+      expect(listed.isError, JSON.stringify(listed.structured)).toBe(false);
+      expect((listed.structured.agents as Frame[]).find((agent) => agent.self)?.agent).toBe(MUSE);
+    });
+  });
+
   it("holds no socket to the router and is listed as connected while it checks in", async () => {
     await withLaptop(async (laptop) => {
       expect((await museTool("list_agents")).isError).toBe(false);

@@ -33,7 +33,7 @@ import type { DeviceContext, DeviceRuntime } from "./device.js";
 import { readSettings, type RelaySettings } from "../../shared/settings.js";
 import { DEVICE_HEADER, NOTIFY_PATH, OBJECT_HEADER, PRINCIPAL_HEADER, ROUTER_NAME } from "../../router/client.js";
 import { callerWaitSeconds } from "../../contract/tools.js";
-import { encodeFrame, isHandoffOp, PROTOCOL_VERSION, type DeviceFrame, type RouterFrame } from "../../contract/frames.js";
+import { encodeFrame, isHandoffOp, PROTOCOL_VERSION, type CallError, type DeviceFrame, type Op, type RouterFrame } from "../../contract/frames.js";
 import { declarationChanged, declaredAgents, nextExpiryAt, type AgentEntry } from "./agents.js";
 import {
   handleJsonRpc,
@@ -160,6 +160,9 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       ...(this.runtime?.instructions ? { instructions: this.runtime.instructions } : {}),
     });
     await this.runtime?.onRequest?.();
+    // A request that never reached the router (initialize, events/subscribe)
+    // still registered its Agent: declare it before answering.
+    await this.declare().catch(() => undefined);
     if (response === null) return new Response(null, { status: 202, headers: mcpHeaders() });
     return json(response, 200, mcpHeaders());
   }
@@ -184,7 +187,21 @@ export class RemoteMcpDevice extends DurableObject<Env> {
   private async callTool(agentId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
     const op = toolOp(name);
     if (!op) return errorToolResult({ code: "unknown_tool", message: `No tool named ${name}.`, status: 400 });
+    let answer = await this.callRouter(agentId, op, args);
+    // The router forgets a device it has not seen within the grace. The call
+    // was refused before it ran, so declare again with hello and send it once more.
+    if (!answer.ok && answer.error.code === "unknown_agent" && answer.error.status === 403) {
+      this.sentDeclaration = null;
+      answer = await this.callRouter(agentId, op, args);
+    }
+    return answer.ok ? okToolResult(answer.result) : errorToolResult(answer.error);
+  }
 
+  private async callRouter(
+    agentId: string,
+    op: Op,
+    args: Record<string, unknown>,
+  ): Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; error: CallError }> {
     try {
       await this.declare();
     } catch (error) {
@@ -210,14 +227,15 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       (frame): frame is Extract<RouterFrame, { type: "call_result" }> =>
         frame.type === "call_result" && frame.call_id === callId,
     );
-    if (!result) {
-      return errorToolResult({
+    if (result) return result.ok ? { ok: true, result: result.result } : { ok: false, error: result.error };
+    return {
+      ok: false,
+      error: {
         code: "router_timeout",
         message: "The relay router did not answer in time; retry with the same idempotency_key.",
         status: 504,
-      });
-    }
-    return result.ok ? okToolResult(result.result) : errorToolResult(result.error);
+      },
+    };
   }
 
   // -------------------------------------------------------------- registry
@@ -341,16 +359,23 @@ export class RemoteMcpDevice extends DurableObject<Env> {
       return;
     }
     const keepalive = Date.parse(now) + settings.mcpKeepaliveSeconds * 1000;
-    await this.ctx.storage.setAlarm(Math.min(keepalive, expiry === null ? Infinity : Date.parse(expiry), dotsAlarm));
+    const next = Math.min(keepalive, expiry === null ? Infinity : Date.parse(expiry), dotsAlarm);
+    // Never postpone a pending alarm: requests that do not reach the router
+    // would otherwise hold off the check-in until the router forgets the device.
+    const pending = await this.ctx.storage.getAlarm();
+    await this.ctx.storage.setAlarm(pending !== null && pending > Date.now() && pending < next ? pending : next);
   }
 }
 
-function routerUnavailable(error: unknown): ToolResult {
-  return errorToolResult({
-    code: "router_unavailable",
-    message: `The relay router is not reachable right now (${error instanceof Error ? error.message : "send failed"}); retry with the same idempotency_key.`,
-    status: 503,
-  });
+function routerUnavailable(error: unknown): { ok: false; error: CallError } {
+  return {
+    ok: false,
+    error: {
+      code: "router_unavailable",
+      message: `The relay router is not reachable right now (${error instanceof Error ? error.message : "send failed"}); retry with the same idempotency_key.`,
+      status: 503,
+    },
+  };
 }
 
 function mcpHeaders(): Record<string, string> {

@@ -282,4 +282,8 @@ describe("settings", () => {
     const settings = readSettings({ RELAY_MCP_KEEPALIVE_SECONDS: "600" });
     expect(settingsProblems(settings)).toHaveLength(1);
   });
+
+  it("refuses a grace of 0, which no device without a socket could check in within", () => {
+    expect(settingsProblems(readSettings({ RELAY_DEVICE_GRACE_SECONDS: "0" }))).toHaveLength(1);
+  });
 });
