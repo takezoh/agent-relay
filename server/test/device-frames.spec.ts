@@ -2,7 +2,7 @@ import { reset, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { carriesOverHttp } from "../src/router/domain/policy.js";
-import { resetLegacyStore, SCHEMA } from "../src/router/worker/store.js";
+import { createSqlStore, resetLegacyStore, SCHEMA } from "../src/router/worker/store.js";
 import {
   authHeaders,
   BOT_DEVELOPER,
@@ -151,6 +151,22 @@ describe("a device that declares where its tool calls go", () => {
     const { frames } = await response.json<{ frames: { result: { message: { from: unknown } } }[] }>();
     expect(frames[0]!.result.message.from).toEqual({ kind: "device", device_id: deviceIdFor(TEST_CLIENT_ID, "slack-mcp") });
     laptop.close();
+  });
+
+  it("lets a version before secrets write a target after a rollback, and never calls it", async () => {
+    await runInDurableObject(routerStub(), (_instance, state) => {
+      const sql = state.storage.sql;
+      // The statement the version before secrets runs on each PUT /device/tools.
+      sql.exec(
+        `INSERT INTO relay_device_targets (device_id, url, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET url = excluded.url, updated_at = excluded.updated_at`,
+        "ws:rolled-back", "https://old.example.com/", "2026-12-01T00:00:00.000Z",
+      );
+      const store = createSqlStore(sql);
+      expect(store.deviceTarget("ws:rolled-back")).toBeUndefined();
+      store.setDeviceTarget("ws:rolled-back", { url: "https://new.example.com/", secret: SECRET }, "2026-12-01T00:00:01.000Z");
+      expect(store.deviceTarget("ws:rolled-back")).toEqual({ url: "https://new.example.com/", secret: SECRET });
+    });
   });
 
   it("drops targets stored before they carried a secret", async () => {

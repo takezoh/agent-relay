@@ -71,7 +71,7 @@ export const SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS relay_device_targets (
      device_id TEXT PRIMARY KEY,
      url TEXT NOT NULL,
-     secret TEXT NOT NULL,
+     secret TEXT,
      updated_at TEXT NOT NULL
    )`,
   `CREATE TABLE IF NOT EXISTS relay_device_objects (
@@ -308,7 +308,10 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       const row = sql
         .exec<SqlRow>(`SELECT url, secret FROM relay_device_targets WHERE device_id = ?`, deviceId)
         .toArray()[0];
-      return row ? { url: String(row.url), secret: String(row.secret) } : undefined;
+      // A row without a secret was written by a version before secrets (after a
+      // rollback): it is no target until the device declares again.
+      if (row === undefined || row.secret === null) return undefined;
+      return { url: String(row.url), secret: String(row.secret) };
     },
 
     setDeviceObject(deviceId, name, now) {
