@@ -9,6 +9,7 @@ import type { MessageRecord } from "../domain/messaging.js";
 import type {
   AgentRow,
   DeviceRow,
+  DeviceTarget,
   DeviceToolsRow,
   MessagePage,
   MessageQuery,
@@ -70,6 +71,7 @@ export const SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS relay_device_targets (
      device_id TEXT PRIMARY KEY,
      url TEXT NOT NULL,
+     secret TEXT,
      updated_at TEXT NOT NULL
    )`,
   `CREATE TABLE IF NOT EXISTS relay_device_objects (
@@ -286,12 +288,14 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       );
     },
 
-    setDeviceTarget(deviceId, url, now) {
+    setDeviceTarget(deviceId, target, now) {
       sql.exec(
-        `INSERT INTO relay_device_targets (device_id, url, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(device_id) DO UPDATE SET url = excluded.url, updated_at = excluded.updated_at`,
+        `INSERT INTO relay_device_targets (device_id, url, secret, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET url = excluded.url, secret = excluded.secret,
+           updated_at = excluded.updated_at`,
         deviceId,
-        url,
+        target.url,
+        target.secret,
         now,
       );
     },
@@ -300,11 +304,14 @@ export function createSqlStore(sql: SqlStorage): StorePort {
       sql.exec(`DELETE FROM relay_device_targets WHERE device_id = ?`, deviceId);
     },
 
-    deviceTarget(deviceId) {
+    deviceTarget(deviceId): DeviceTarget | undefined {
       const row = sql
-        .exec<SqlRow>(`SELECT url FROM relay_device_targets WHERE device_id = ?`, deviceId)
+        .exec<SqlRow>(`SELECT url, secret FROM relay_device_targets WHERE device_id = ?`, deviceId)
         .toArray()[0];
-      return row ? String(row.url) : undefined;
+      // A row without a secret was written by a version before secrets (after a
+      // rollback): it is no target until the device declares again.
+      if (row === undefined || row.secret === null) return undefined;
+      return { url: String(row.url), secret: String(row.secret) };
     },
 
     setDeviceObject(deviceId, name, now) {
@@ -478,6 +485,11 @@ function columnsOf(sql: SqlStorage, table: string): string[] {
  * The check is the shape itself, so this runs once and is a no-op afterwards.
  */
 export function resetLegacyStore(sql: SqlStorage): void {
+  // A target declared before targets carried a secret cannot be called so the
+  // device knows it is the router: drop them; each device declares again on
+  // its next PUT /device/tools.
+  const targets = columnsOf(sql, "relay_device_targets");
+  if (targets.length > 0 && !targets.includes("secret")) sql.exec(`DROP TABLE relay_device_targets`);
   const messages = columnsOf(sql, "relay_messages");
   const transfers = columnsOf(sql, "transfers");
   const legacy =

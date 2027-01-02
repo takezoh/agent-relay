@@ -19,6 +19,16 @@ export interface DeviceRow {
   agents_refresh_error?: string;
 }
 
+/**
+ * Where the router sends a tool call for a device that holds no socket, and
+ * the secret it presents there (`authorization: Bearer <secret>`), which the
+ * device chose so that it answers only the router.
+ */
+export interface DeviceTarget {
+  url: string;
+  secret: string;
+}
+
 export interface AgentRow {
   device_id: string;
   agent_id: string;
@@ -80,9 +90,9 @@ export interface StorePort {
    * Where the router delivers a tool call when this device has no socket.
    * Absent means the device is only reachable over its socket.
    */
-  setDeviceTarget(deviceId: string, url: string, now: string): void;
+  setDeviceTarget(deviceId: string, target: DeviceTarget, now: string): void;
   clearDeviceTarget(deviceId: string): void;
-  deviceTarget(deviceId: string): string | undefined;
+  deviceTarget(deviceId: string): DeviceTarget | undefined;
 
   /**
    * The object in this Worker that is this device (its Durable Object name),

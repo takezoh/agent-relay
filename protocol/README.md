@@ -127,6 +127,13 @@ The router decides a device's presence from that and from when it last saw the d
 
 A device that comes back sends `hello` (or declares its tools) and is listed again under the same id.
 
+### A device without a socket
+
+A device outside the Worker that holds no socket uses two HTTP routes, with the same Service Token and `X-Relay-Host` as `/device/ws`, so it has the same device id:
+
+- `POST /device/frames` delivers one `call` frame and answers `{ "frames": [...] }` with the `call_result`. Nothing else is delivered this way.
+- `PUT /device/tools` with `{ "url", "secret", "tools" }` declares its tools and where the router sends a tool call: an absolute `https` URL, and a secret of 32-256 printable ASCII characters without spaces that the device chose. The router posts each `tool_call` frame there with `authorization: Bearer <secret>` and reads the `tool_result` fields (`ok`, `result` or `error`) from the answer; any other answer is `device_offline`. The device answers nothing without that secret, so only the router reaches its tools and `caller` is what the router verified. The secret is never returned. Each `PUT` also counts as a check-in and declares an empty Agent list (an Agent cannot be declared over HTTP); repeat it within the grace to stay connected. `DELETE /device/tools` withdraws the target.
+
 The presence fields of `list_devices` and of `get_device_tools.device`:
 
 - `connected`: presence is connected, so a tool call or a notify reaches the device now. It is not "holds a socket": a routed device is connected while it keeps checking in.
